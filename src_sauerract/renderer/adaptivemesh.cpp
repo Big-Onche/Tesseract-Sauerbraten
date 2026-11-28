@@ -35,8 +35,10 @@ VARFP(adaptivemesh, 0, 0, 1, { renderer::adaptivemesh::invalidate(); allchanged(
 FVARFP(adaptivemesherror, 0.0f, 0.002f, 1.0f, { renderer::adaptivemesh::invalidate(); allchanged(); });
 VARFP(adaptivemeshmaxtris, 2, 8192, 1<<20, { renderer::adaptivemesh::invalidate(); allchanged(); });
 FVARFP(adaptivemeshfilter, 0.0f, 0.0f, 8.0f, { renderer::adaptivemesh::invalidate(); allchanged(); });
-// 0 off, 1 adaptive triangle outline and statistics, 2 seam constraints and transition statistics.
+// 0 off, 1 adaptive triangle outlines, 2 displacement height maps.
 VARP(adaptivemeshdebug, 0, 0, 2);
+extern bvec outlinecolour;
+extern int dtoutline;
 
 namespace renderer
 {
@@ -702,6 +704,18 @@ namespace renderer
             {
                 loopv(slot.sts) if(slot.sts[i].type == TEX_DEPTH) return i;
                 return -1;
+            }
+
+            static Texture *debugheighttexture(const elementset &element, bool &alphachannel)
+            {
+                VSlot &vslot = lookupvslot(element.texture);
+                int heightindex = vslot.slot ? depthtexture(*vslot.slot) : -1;
+                if(heightindex < 0) return NULL;
+                Slot::Tex &height = vslot.slot->sts[heightindex];
+                alphachannel = height.combined >= 0;
+                int textureindex = alphachannel ? height.combined : heightindex;
+                Texture *texture = vslot.slot->sts[textureindex].t;
+                return texture != notexture ? texture : NULL;
             }
 
             static Texture *diffusetexture(const Slot &slot)
@@ -1548,15 +1562,25 @@ namespace renderer
         {
             if(!::adaptivemesh || !adaptivemeshdebug) return;
 
-            GLint previouspolygonmode[2];
-            GLboolean previousdepthmask;
-            glGetIntegerv(GL_POLYGON_MODE, previouspolygonmode);
-            glGetBooleanv(GL_DEPTH_WRITEMASK, &previousdepthmask);
-            ldrnotextureshader->set();
+            Shader *heightshader = adaptivemeshdebug >= 2 ? lookupshaderbyname("adaptivemeshheight") : NULL;
+            if(adaptivemeshdebug >= 2 && (!heightshader || heightshader == nullshader)) return;
+
+            if(heightshader)
+            {
+                heightshader->set();
+                gle::enabletexcoord0();
+                glActiveTexture_(GL_TEXTURE0);
+                enablepolygonoffset(GL_POLYGON_OFFSET_FILL);
+            }
+            else
+            {
+                ldrnotextureshader->set();
+                gle::color(outlinecolour);
+                glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+                enablepolygonoffset(GL_POLYGON_OFFSET_LINE);
+                if(!dtoutline) glDisable(GL_DEPTH_TEST);
+            }
             gle::enablevertex();
-            gle::colorub(0, 0, 0);
-            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-            enablepolygonoffset(GL_POLYGON_OFFSET_LINE);
             glDepthMask(GL_FALSE);
 
             vtxarray *previous = NULL;
@@ -1571,23 +1595,78 @@ namespace renderer
                     gle::bindebo(va->ebuf);
                     const ::vertex *pointer = NULL;
                     gle::vertexpointer(sizeof(::vertex), pointer->pos.v);
+                    if(heightshader) gle::texcoord0pointer(sizeof(::vertex), pointer->tc.v, GL_FLOAT, 3);
                 }
                 int offset = 0;
-                loopi(elements)
+                for(int i = 0; i < elements;)
                 {
                     const elementset &element = va->texelems[i];
-                    if(element.adaptive && element.length)
-                        glDrawRangeElements_(GL_TRIANGLES, element.minvert, element.maxvert, element.length, GL_UNSIGNED_SHORT,
+                    if(!element.adaptive || !element.length)
+                    {
+                        offset += element.length;
+                        ++i;
+                        continue;
+                    }
+
+                    if(heightshader)
+                    {
+                        bool alphachannel = false;
+                        Texture *texture = debugheighttexture(element, alphachannel);
+                        if(!texture)
+                        {
+                            offset += element.length;
+                            ++i;
+                            continue;
+                        }
+
+                        int length = element.length;
+                        ushort minvert = element.minvert, maxvert = element.maxvert;
+                        while(++i < elements && va->texelems[i].adaptive && va->texelems[i].length)
+                        {
+                            bool nextalpha = false;
+                            Texture *nexttexture = debugheighttexture(va->texelems[i], nextalpha);
+                            if(nexttexture != texture || nextalpha != alphachannel) break;
+                            const elementset &next = va->texelems[i];
+                            length += next.length;
+                            minvert = min(minvert, next.minvert);
+                            maxvert = max(maxvert, next.maxvert);
+                        }
+                        glBindTexture(GL_TEXTURE_2D, texture->id);
+                        LOCALPARAMF(heightchannel, alphachannel ? 1.0f : 0.0f);
+                        glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, length, GL_UNSIGNED_SHORT,
                                              (ushort *)0 + va->eoffset + offset);
-                    offset += element.length;
+                        offset += length;
+                        continue;
+                    }
+
+                    int length = element.length;
+                    ushort minvert = element.minvert, maxvert = element.maxvert;
+                    while(++i < elements && va->texelems[i].adaptive && va->texelems[i].length)
+                    {
+                        const elementset &next = va->texelems[i];
+                        length += next.length;
+                        minvert = min(minvert, next.minvert);
+                        maxvert = max(maxvert, next.maxvert);
+                    }
+                    glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, length, GL_UNSIGNED_SHORT,
+                                         (ushort *)0 + va->eoffset + offset);
+                    offset += length;
                 }
                 previous = va;
             }
 
-            glDepthMask(previousdepthmask);
-            disablepolygonoffset(GL_POLYGON_OFFSET_LINE);
-            glPolygonMode(GL_FRONT, previouspolygonmode[0]);
-            glPolygonMode(GL_BACK, previouspolygonmode[1]);
+            glDepthMask(GL_TRUE);
+            if(heightshader)
+            {
+                disablepolygonoffset(GL_POLYGON_OFFSET_FILL);
+                gle::disabletexcoord0();
+            }
+            else
+            {
+                if(!dtoutline) glEnable(GL_DEPTH_TEST);
+                disablepolygonoffset(GL_POLYGON_OFFSET_LINE);
+                glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+            }
             gle::clearvbo();
             gle::clearebo();
             gle::disablevertex();
