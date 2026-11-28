@@ -69,9 +69,8 @@ namespace renderer
         void beginworld();
         void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<ushort> &indices);
         void prepareworld();
-        bool remesh(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices);
+        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices);
         void endworld(vector<::vertex> &vertices, vtxarray *va);
-        bool eligible(const VSlot &vslot, const VSlot *layer, int layermask);
         void renderdebug();
         float displacementmargin();
         const mesh &lastmesh();

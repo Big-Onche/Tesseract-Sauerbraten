@@ -1,10 +1,10 @@
 #include "engine.h"
+#include "../renderer/adaptivemesh.h"
 #include "../renderer/bvh.h"
 #include "../renderer/cortao.h"
 #include "../renderer/reflections.h"
 #include "../renderer/renderer.h"
 #include "../renderer/skylight.h"
-#include "../renderer/tesselation.h"
 #include "../renderer/volumetrics.h"
 
 namespace lightdebug
@@ -2023,7 +2023,7 @@ void cascadedshadowmap::getprojmatrix()
     updatesplitdist();
 
     // find z extent
-    float displacementmargin = renderer::tesselation::shadowmargin();
+    float displacementmargin = renderer::adaptivemesh::displacementmargin();
     float minz = lightview.project_bb(worldmin, worldmax) - displacementmargin,
           maxz = lightview.project_bb(worldmax, worldmin) + displacementmargin,
           zmargin = max((maxz - minz)*csmdepthmargin, 0.5f*(csmdepthrange - (maxz - minz)));
@@ -3336,7 +3336,6 @@ void viewlightscissor()
         int idx = entgroup[i];
         if(ents.inrange(idx) && ents[idx]->type == ET_LIGHT)
         {
-            extentity &e = *ents[idx];
             loopvj(lights) if(lights[j].ent == idx)
             {
                 lightinfo &l = lights[j];
@@ -4411,10 +4410,7 @@ void rendershadowmaps(int offset = 0)
         shadowspot = l.spot;
 
         findshadowvas(smalpha > 1 && alphashadow > (l.colorshadow() ? 0 : 1));
-        bool tessellatedcasters = renderer::tesselation::hasshadowcasters();
-        // Camera-adaptive patches can change without the light moving, so only these lights bypass static mesh and atlas reuse.
-        if(tessellatedcasters) sm.cacheable = 0;
-        shadowmesh *mesh = !tessellatedcasters && e ? findshadowmesh(l.ent, *e) : NULL;
+        shadowmesh *mesh = e ? findshadowmesh(l.ent, *e) : NULL;
         if(shadowtransparent)
         {
             sm.transparent = shadowtransparent;
@@ -4430,7 +4426,7 @@ void rendershadowmaps(int offset = 0)
 
         shadowcacheval *cached = NULL;
         int cachemask = 0;
-        if(smcache && !tessellatedcasters)
+        if(smcache)
         {
             int dynmask = smcache <= 1 ? (batcheddynamicmodels() | dynamicshadowvas()) : 0;
             cached = sm.cached;

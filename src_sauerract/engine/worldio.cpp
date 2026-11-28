@@ -3,7 +3,7 @@
 #include "engine.h"
 #include "acoustics.h"
 
-static const char *const tesscompatvar = "__sauerract_mapversion";
+static const char *const mapversioncompatvar = "__sauerract_mapversion";
 
 void validmapname(char *dst, const char *src, const char *prefix = NULL, const char *alt = "untitled", size_t maxlen = 100)
 {
@@ -1097,8 +1097,8 @@ bool save_world(const char *mname, bool nolms)
     });
 
     f->putchar(ID_VAR);
-    f->putlil<ushort>(strlen(tesscompatvar));
-    f->write(tesscompatvar, strlen(tesscompatvar));
+    f->putlil<ushort>(strlen(mapversioncompatvar));
+    f->write(mapversioncompatvar, strlen(mapversioncompatvar));
     f->putlil<int>(MAPVERSION);
 
     if(dbgvars) conoutf(CON_DEBUG, "wrote %d vars", hdr.numvars);
@@ -1208,8 +1208,8 @@ bool trynewmap(const char *mname, const char *cname) // sauerract | try to load 
 
     renderprogress(0, "loading vars...");
 
-    bool hastessformat = false;
-    int tessversion = hdr.version;
+    bool hasmapversioncompat = false;
+    int compatiblemapversion = hdr.version;
 
     loopi(hdr.numvars)
     {
@@ -1236,12 +1236,12 @@ bool trynewmap(const char *mname, const char *cname) // sauerract | try to load 
             }
             default: continue;
         }
-        if(!strcmp(name, tesscompatvar))
+        if(!strcmp(name, mapversioncompatvar))
         {
             if(type == ID_VAR)
             {
-                tessversion = val.getint();
-                hastessformat = true;
+                compatiblemapversion = val.getint();
+                hasmapversioncompat = true;
             }
             continue;
         }
@@ -1275,7 +1275,7 @@ bool trynewmap(const char *mname, const char *cname) // sauerract | try to load 
     }
     if(dbgvars) conoutf(CON_DEBUG, "read %d vars", hdr.numvars);
 
-    if(hastessformat) hdr.version = tessversion;
+    if(hasmapversioncompat) hdr.version = compatiblemapversion;
     setvar("mapversion", hdr.version, true, false);
 
     string gametype;

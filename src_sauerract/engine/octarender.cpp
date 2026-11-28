@@ -4,7 +4,6 @@
 #include "../renderer/bvh.h"
 #include "../renderer/skylight.h"
 #include "../renderer/adaptivemesh.h"
-#include "../renderer/tesselation.h"
 
 struct vboinfo
 {
@@ -470,20 +469,16 @@ struct vacollect : verthash
             renderer::adaptivemesh::registersurface(vslot, layer, k.layer, verts, t.tris);
         });
         renderer::adaptivemesh::prepareworld();
-        renderer::tesselation::beginremesh();
         enumeratekt(indices, sortkey, k, sortval, t,
         {
             VSlot &vslot = lookupvslot(k.tex, false);
             int oldlength = t.tris.length();
             int maxindices = USHRT_MAX - (worldtris - oldlength);
             VSlot *layer = k.layertex != USHRT_MAX ? &lookupvslot(k.layertex, false) : NULL;
-            bool adaptivecandidate = renderer::adaptivemesh::eligible(vslot, layer, k.layer);
-            bool adaptive = renderer::adaptivemesh::remesh(vslot, layer, k.layer, verts, t.tris, maxindices);
-            t.adaptive = adaptivecandidate;
-            if(adaptive || (!adaptivecandidate && renderer::tesselation::remesh(vslot, layer, k.layer, verts, t.tris, maxindices)))
-                worldtris += t.tris.length() - oldlength;
+            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, maxindices);
+            t.adaptive = adaptive;
+            if(adaptive) worldtris += t.tris.length() - oldlength;
         });
-        renderer::tesselation::endremesh(verts, va);
         renderer::adaptivemesh::endworld(verts, va);
 
         va->verts = verts.length();
@@ -777,7 +772,6 @@ void addtris(VSlot &vslot, int orient, const sortkey &key, vertex *verts, int *i
                     float offset = (t.offset - offset1) * doffset;
                     vertex vt;
                     vt.pos = vec(d).mul(t.offset/8.0f).add(o);
-                    renderer::tesselation::marktjoint(vt.pos);
                     vt.tc.lerp(v1.tc, v2.tc, offset);
                     vt.norm.lerp(v1.norm, v2.norm, offset);
                     vt.tangent.lerp(v1.tangent, v2.tangent, offset);
@@ -1131,7 +1125,7 @@ void gencubeverts(cube &c, const ivec &co, int size, int csi)
     if(!(c.visible&0x80)) vismask &= c.visible;
     if(!vismask) return;
 
-    int tj = (filltjoints || renderer::tesselation::conforming() || renderer::adaptivemesh::conforming()) && c.ext ? c.ext->tjoints : -1, vis;
+    int tj = (filltjoints || renderer::adaptivemesh::conforming()) && c.ext ? c.ext->tjoints : -1, vis;
     loopi(6) if(vismask&(1<<i) && (vis = visibletris(c, i, co, size)))
     {
         vec pos[MAXFACEVERTS];
@@ -1233,7 +1227,6 @@ vtxarray *newva(const ivec &o, int size)
 void destroyva(vtxarray *va, bool reparent)
 {
     renderer::worldbvh::invalidate(va);
-    renderer::tesselation::invalidateseams(va);
     wverts -= va->verts;
     wtris -= va->tris + va->blends + va->alphatris + va->decaltris;
     allocva--;
@@ -1734,7 +1727,7 @@ void findtjoints()
 
 void octarender()                               // creates va s for all leaf cubes that don't already have them
 {
-    if(renderer::tesselation::conforming() || renderer::adaptivemesh::conforming())
+    if(renderer::adaptivemesh::conforming())
     {
         // A changed octree edge may split a patch in an otherwise unchanged VA. Rebuild the source topology as one transaction.
         // This runs only on geometry edits/recalculation, never during rendering.
@@ -1749,7 +1742,6 @@ void octarender()                               // creates va s for all leaf cub
     updateva(worldroot, ivec(0, 0, 0), worldsize/2, csi-1);
     loadprogress = 0;
     flushvbo();
-    renderer::tesselation::finishseams();
     renderer::worldbvh::sync();
 
     explicitsky = 0;
@@ -1793,7 +1785,6 @@ void allchanged(bool load)
 {
     if(mainmenu && !isconnected()) load = false;
     if(load) initlights();
-    renderer::tesselation::resetremeshstats();
     renderprogress(0, "clearing vertex arrays...");
     clearvas(worldroot);
     resetqueries();
@@ -1801,7 +1792,7 @@ void allchanged(bool load)
     if(load) initenvmaps();
     entitiesinoctanodes();
     tjoints.setsize(0);
-    if(filltjoints && !renderer::tesselation::conforming() && !renderer::adaptivemesh::conforming()) findtjoints();
+    if(filltjoints && !renderer::adaptivemesh::conforming()) findtjoints();
     octarender();
     if(load) precachetextures();
     setupmaterials();

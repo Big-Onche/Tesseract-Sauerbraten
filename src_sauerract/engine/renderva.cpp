@@ -2,11 +2,10 @@
 
 #include "engine.h"
 #include "../renderer/adaptivemesh.h"
-#include "../renderer/tesselation.h"
 
-static inline void drawtris(GLsizei numindices, const GLvoid *indices, ushort minvert, ushort maxvert, GLenum mode = GL_TRIANGLES)
+static inline void drawtris(GLsizei numindices, const GLvoid *indices, ushort minvert, ushort maxvert)
 {
-    glDrawRangeElements_(mode, minvert, maxvert, numindices, GL_UNSIGNED_SHORT, indices);
+    glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, numindices, GL_UNSIGNED_SHORT, indices);
     glde++;
 }
 
@@ -155,13 +154,13 @@ static inline void findvisiblevas(vector<vtxarray *> &vas)
     {
         vtxarray &v = *vas[i];
         int prevvfc = v.curvfc;
-        int tessmargin = int(ceilf(renderer::tesselation::displacementmargin()));
-        v.curvfc = fullvis ? VFC_FULL_VISIBLE : (tessmargin > 0 ?
-                   isvisiblebb(ivec(v.o).sub(tessmargin), ivec(v.size + 2*tessmargin, v.size + 2*tessmargin, v.size + 2*tessmargin)) :
-                   isvisiblecube(v.o, v.size));
+        ivec visiblemin(v.o), visiblemax(v.o.x + v.size, v.o.y + v.size, v.o.z + v.size);
+        visiblemin.min(v.geommin);
+        visiblemax.max(v.geommax);
+        v.curvfc = fullvis ? VFC_FULL_VISIBLE : isvisiblebb(visiblemin, ivec(visiblemax).sub(visiblemin));
         if(v.curvfc != VFC_NOT_VISIBLE)
         {
-            if(!renderer::tesselation::displacing() && pvsoccluded(v.o, v.size))
+            if(pvsoccluded(v.geommin, v.geommax))
             {
                 v.curvfc += PVS_FULL_VISIBLE - VFC_FULL_VISIBLE;
                 continue;
@@ -929,16 +928,12 @@ static inline void getshadowvabb(vtxarray &v, ivec &bbmin, ivec &bbmax, bool tra
     if(v.children.length() || v.mapmodels.length()) { bbmin = v.bbmin; bbmax = v.bbmax; }
     else { bbmin = v.geommin; bbmax = v.geommax; }
     if(transparent && v.alphatris) { bbmin.min(v.alphamin); bbmax.max(v.alphamax); }
-    int margin = int(ceilf(renderer::tesselation::shadowmargin()));
-    if(margin > 0) { bbmin.sub(margin); bbmax.add(margin); }
 }
 
 static inline void getshadowalphabb(vtxarray &v, ivec &bbmin, ivec &bbmax)
 {
     bbmin = v.alphamin;
     bbmax = v.alphamax;
-    int margin = int(ceilf(renderer::tesselation::shadowmargin()));
-    if(margin > 0) { bbmin.sub(margin); bbmax.add(margin); }
 }
 
 void findshadowvas(vector<vtxarray *> &vas, bool transparent)
@@ -947,7 +942,7 @@ void findshadowvas(vector<vtxarray *> &vas, bool transparent)
     {
         vtxarray &v = *vas[i];
         float dist = vadist(&v, shadoworigin);
-        if(dist < shadowradius + renderer::tesselation::shadowmargin() || !smdistcull)
+        if(dist < shadowradius || !smdistcull)
         {
             ivec bbmin, bbmax;
             getshadowvabb(v, bbmin, bbmax, transparent);
@@ -1020,7 +1015,7 @@ void findspotshadowvas(vector<vtxarray *> &vas, bool transparent)
     {
         vtxarray &v = *vas[i];
         float dist = vadist(&v, shadoworigin);
-        if(dist < shadowradius + renderer::tesselation::shadowmargin() || !smdistcull)
+        if(dist < shadowradius || !smdistcull)
         {
             ivec bbmin, bbmax;
             getshadowvabb(v, bbmin, bbmax, transparent);
@@ -1057,35 +1052,26 @@ void findshadowvas(bool transparent)
     sortshadowvas();
 }
 
-static void rendertessellatedshadowworld();
-
 void rendershadowmapworld()
 {
-    if(renderer::tesselation::shadowsenabled() && renderer::tesselation::hasshadowcasters())
+    SETSHADER(smworld);
+    gle::enablevertex();
+    vtxarray *prev = NULL;
+    for(vtxarray *va = shadowva; va; va = va->rnext) if(va->tris && va->shadowmask&(1<<shadowside))
     {
-        rendertessellatedshadowworld();
-    }
-    else
-    {
-        SETSHADER(smworld);
-        gle::enablevertex();
-        vtxarray *prev = NULL;
-        for(vtxarray *va = shadowva; va; va = va->rnext) if(va->tris && va->shadowmask&(1<<shadowside))
+        if(!prev || va->vbuf != prev->vbuf)
         {
-            if(!prev || va->vbuf != prev->vbuf)
-            {
-                gle::bindvbo(va->vbuf);
-                gle::bindebo(va->ebuf);
-                const vertex *ptr = 0;
-                gle::vertexpointer(sizeof(vertex), ptr->pos.v);
-            }
-
-            if(!smnodraw) drawvatris(va, 3*va->tris, 0);
-            xtravertsva += va->verts;
-            prev = va;
+            gle::bindvbo(va->vbuf);
+            gle::bindebo(va->ebuf);
+            const vertex *ptr = 0;
+            gle::vertexpointer(sizeof(vertex), ptr->pos.v);
         }
-        gle::disablevertex();
+
+        if(!smnodraw) drawvatris(va, 3*va->tris, 0);
+        xtravertsva += va->verts;
+        prev = va;
     }
+    gle::disablevertex();
 
     // Sky faces are sunlight portals in Sauerbraten. They may close local
     // point-light shadow maps, but must never become CSM sun occluders.
@@ -1179,7 +1165,7 @@ struct renderstate
     int alphaing;
     bool shadowing;
     GLuint vbuf;
-    bool vattribs, vquery, tessellating, tesseligible;
+    bool vattribs, vquery;
     vec colorscale;
     float alphascale;
     float refractscale;
@@ -1193,8 +1179,8 @@ struct renderstate
     vec2 texgenscroll;
     int texgenorient, texgenmillis;
 
-    renderstate() : colormask(true), depthmask(true), alphaing(0), vbuf(0), vattribs(false), vquery(false), tessellating(false),
-        tesseligible(false), colorscale(1, 1, 1), alphascale(0), refractscale(0), refractcolor(1, 1, 1), blend(false), blendx(-1),
+    renderstate() : colormask(true), depthmask(true), alphaing(0), vbuf(0), vattribs(false), vquery(false), colorscale(1, 1, 1),
+        alphascale(0), refractscale(0), refractcolor(1, 1, 1), blend(false), blendx(-1),
         blendy(-1), globals(-1), tmu(-1), layertexture(-1), layermask(-1), slot(NULL), texgenslot(NULL), vslot(NULL), texgenvslot(NULL),
         texgenscroll(0, 0), texgenorient(-1), texgenmillis(lastmillis)
     {
@@ -1254,12 +1240,8 @@ struct geombatch
     int offset;
     vtxarray *va;
     int next, batch;
-    bool adaptiveeligible, tesseligible;
-
     geombatch(const elementset &es, int offset, vtxarray *va)
-      : es(es), vslot(lookupvslot(es.texture)), offset(offset), va(va), next(-1), batch(-1), adaptiveeligible(es.adaptive),
-        tesseligible(renderer::tesselation::eligible(vslot, es.layertexture != USHRT_MAX ? &lookupvslot(es.layertexture) : NULL, es.layer,
-                                                     va->geommin, va->geommax, adaptiveeligible))
+      : es(es), vslot(lookupvslot(es.texture)), offset(offset), va(va), next(-1), batch(-1)
     {}
 
     int compare(const geombatch &b) const
@@ -1289,10 +1271,6 @@ struct geombatch
         if(vslot.slot->params.length() > b.vslot.slot->params.length()) return 1;
         if(es.orient < b.es.orient) return -1;
         if(es.orient > b.es.orient) return 1;
-        if(tesseligible < b.tesseligible) return -1;
-        if(tesseligible > b.tesseligible) return 1;
-        if(adaptiveeligible < b.adaptiveeligible) return -1;
-        if(adaptiveeligible > b.adaptiveeligible) return 1;
         return 0;
     }
 };
@@ -1479,8 +1457,7 @@ static void changeslottmus(renderstate &cur, int pass, Slot &slot, VSlot &vslot)
         Texture *diffuse = slot.sts.empty() ? notexture : slot.sts[0].t;
         bindslottex(cur, TEX_DIFFUSE, diffuse);
 
-        if(pass == RENDERPASS_GBUFFER || pass == RENDERPASS_SHADOW ||
-           (pass == RENDERPASS_SMALPHA && renderer::tesselation::shadowsenabled()))
+        if(pass == RENDERPASS_GBUFFER || pass == RENDERPASS_SHADOW)
         {
             if(msaasamples) GLOBALPARAMF(hashid, vslot.index);
 
@@ -1535,8 +1512,7 @@ static void changeslottmus(renderstate &cur, int pass, Slot &slot, VSlot &vslot)
         }
     }
 
-    if((pass == RENDERPASS_GBUFFER || pass == RENDERPASS_SHADOW ||
-        (pass == RENDERPASS_SMALPHA && renderer::tesselation::shadowsenabled())) && vslot.detail)
+    if((pass == RENDERPASS_GBUFFER || pass == RENDERPASS_SHADOW) && vslot.detail)
     {
         VSlot &detail = lookupvslot(vslot.detail);
         loopvj(detail.slot->sts)
@@ -1606,38 +1582,13 @@ static inline void changeshader(renderstate &cur, int pass, geombatch &b)
 {
     VSlot &vslot = b.vslot;
     Slot &slot = *vslot.slot;
-    cur.tessellating = false;
-    cur.tesseligible = b.tesseligible;
     if(pass == RENDERPASS_SHADOW)
-    {
-        Shader *shader = b.tesseligible ? renderer::tesselation::shadowshader(vslot,
-            b.es.layertexture != USHRT_MAX ? &lookupvslot(b.es.layertexture) : NULL, b.es.layer) : NULL;
-        if(shader)
-        {
-            shader->set();
-            renderer::tesselation::setparams(slot, vslot,
-                                             b.es.layertexture != USHRT_MAX ? &lookupvslot(b.es.layertexture) : NULL, b.es.layer);
-            cur.tessellating = true;
-        }
-        else useshaderbyname("smworld")->set();
-    }
+        useshaderbyname("smworld")->set();
     else if(pass == RENDERPASS_SMALPHA)
     {
-        Shader *shader = b.tesseligible ? renderer::tesselation::shadowshader(vslot,
-            b.es.layertexture != USHRT_MAX ? &lookupvslot(b.es.layertexture) : NULL, b.es.layer, true) : NULL;
-        if(shader)
-        {
-            shader->set();
-            renderer::tesselation::setparams(slot, vslot,
-                                             b.es.layertexture != USHRT_MAX ? &lookupvslot(b.es.layertexture) : NULL, b.es.layer);
-            cur.tessellating = true;
-        }
-        else
-        {
-            extern Shader *smalphaworldshader;
-            if(slot.texmask&(1<<TEX_ALPHA)) smalphaworldshader->setvariant(0, slot.texmask&(1<<TEX_NORMAL) ? 1 : 0, slot, vslot);
-            else smalphaworldshader->set(slot, vslot);
-        }
+        extern Shader *smalphaworldshader;
+        if(slot.texmask&(1<<TEX_ALPHA)) smalphaworldshader->setvariant(0, slot.texmask&(1<<TEX_NORMAL) ? 1 : 0, slot, vslot);
+        else smalphaworldshader->set(slot, vslot);
     }
     else if(pass == RENDERPASS_RSM)
     {
@@ -1646,20 +1597,8 @@ static inline void changeshader(renderstate &cur, int pass, geombatch &b)
         else rsmworldshader->set(slot, vslot);
     }
     else if(cur.alphaing) slot.shader->setvariant(cur.alphaing > 1 && vslot.refractscale > 0 ? 1 : 0, 1, slot, vslot);
-    else
-    {
-        Shader *shader = pass == RENDERPASS_GBUFFER && b.tesseligible ? renderer::tesselation::worldshader(slot) : NULL;
-        if(shader)
-        {
-            if(b.es.layer&LAYER_BOTTOM) shader->setvariant(0, 0, slot, vslot);
-            else shader->set(slot, vslot);
-            renderer::tesselation::setparams(slot, vslot,
-                                             b.es.layertexture != USHRT_MAX ? &lookupvslot(b.es.layertexture) : NULL, b.es.layer);
-            cur.tessellating = true;
-        }
-        else if(b.es.layer&LAYER_BOTTOM) slot.shader->setvariant(0, 0, slot, vslot);
-        else slot.shader->set(slot, vslot);
-    }
+    else if(b.es.layer&LAYER_BOTTOM) slot.shader->setvariant(0, 0, slot, vslot);
+    else slot.shader->set(slot, vslot);
     cur.globals = GlobalShaderParamState::nextversion;
 }
 
@@ -1676,19 +1615,16 @@ static inline void updateshader(T &cur)
 static void renderbatch(renderstate &cur, int pass, geombatch &b)
 {
     gbatches++;
-    bool wireframe = cur.tessellating && renderer::tesselation::beginwireframe();
     for(geombatch *curbatch = &b;; curbatch = &geombatches[curbatch->batch])
     {
         ushort len = curbatch->es.length;
         if(len)
         {
-            drawtris(len, (ushort *)0 + curbatch->va->eoffset + curbatch->offset, curbatch->es.minvert, curbatch->es.maxvert,
-                     cur.tessellating ? GL_PATCHES : GL_TRIANGLES);
+            drawtris(len, (ushort *)0 + curbatch->va->eoffset + curbatch->offset, curbatch->es.minvert, curbatch->es.maxvert);
             vtris += len/3;
         }
         if(curbatch->batch < 0) break;
     }
-    if(wireframe) renderer::tesselation::endwireframe();
 }
 
 static void resetbatches()
@@ -1721,8 +1657,7 @@ static void renderbatches(renderstate &cur, int pass)
         if(cur.vbuf != b.va->vbuf) changevbuf(cur, pass, b.va);
         if(pass == RENDERPASS_GBUFFER || pass == RENDERPASS_RSM || pass == RENDERPASS_SMALPHA || pass == RENDERPASS_SHADOW)
             changebatchtmus(cur, pass, b);
-        if(cur.vslot != &b.vslot || cur.tesseligible != b.tesseligible || cur.layertexture != b.es.layertexture ||
-           cur.layermask != b.es.layer)
+        if(cur.vslot != &b.vslot || cur.layertexture != b.es.layertexture || cur.layermask != b.es.layer)
         {
             changeslottmus(cur, pass, *b.vslot.slot, b.vslot);
             if(cur.texgenorient != b.es.orient || (cur.texgenorient < O_ANY && cur.texgenvslot != &b.vslot)) changetexgen(cur, b.es.orient, *b.vslot.slot, b.vslot);
@@ -1862,27 +1797,12 @@ void cleanupgeom(renderstate &cur)
     if(cur.vbuf) disablevbuf(cur);
 }
 
-static void rendertessellatedshadowworld()
-{
-    renderer::tesselation::beginshadow();
-    renderstate cur;
-    setupgeom(cur);
-    resetbatches();
-    for(vtxarray *va = shadowva; !smnodraw && va; va = va->rnext) if(va->tris && va->shadowmask&(1<<shadowside))
-        renderva(cur, va, RENDERPASS_SHADOW);
-    if(geombatches.length()) renderbatches(cur, RENDERPASS_SHADOW);
-    cleanupgeom(cur);
-    renderer::tesselation::endshadow();
-}
-
 VAR(oqgeom, 0, 1, 1);
 
 void rendergeom()
 {
-    // The regular Z prepass contains undisplaced triangles and cannot safely occlude displaced G-buffer geometry.
-    bool doOQ = oqfrags && oqgeom && !drawtex && !renderer::tesselation::displacing(), multipassing = false;
+    bool doOQ = oqfrags && oqgeom && !drawtex, multipassing = false;
     renderstate cur;
-    renderer::tesselation::beginworld();
 
     int blends = 0;
     if(doOQ)
@@ -1900,7 +1820,7 @@ void rendergeom()
                 va->occluded = va->query && va->query->owner == va && checkquery(va->query) ? min(va->occluded+1, int(OCCLUDE_BB)) : OCCLUDE_NOTHING;
                 va->query = newquery(va);
                 if(!va->query || !va->occluded)
-                    va->occluded = (!renderer::tesselation::displacing() && pvsoccluded(va->geommin, va->geommax)) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
+                    va->occluded = pvsoccluded(va->geommin, va->geommax) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
                 if(va->occluded >= OCCLUDE_GEOM)
                 {
                     if(va->query)
@@ -1915,7 +1835,7 @@ void rendergeom()
             else
             {
                 va->query = NULL;
-                va->occluded = (!renderer::tesselation::displacing() && pvsoccluded(va->geommin, va->geommax)) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
+                va->occluded = pvsoccluded(va->geommin, va->geommax) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
                 if(va->occluded >= OCCLUDE_GEOM) continue;
             }
 
@@ -1953,7 +1873,7 @@ void rendergeom()
             }
             else
             {
-                va->occluded = (!renderer::tesselation::displacing() && pvsoccluded(va->geommin, va->geommax)) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
+                va->occluded = pvsoccluded(va->geommin, va->geommax) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
                 if(va->occluded >= OCCLUDE_GEOM) continue;
             }
 
@@ -1969,7 +1889,7 @@ void rendergeom()
         for(vtxarray *va = visibleva; va; va = va->next) if(va->texs)
         {
             va->query = NULL;
-            va->occluded = (!renderer::tesselation::displacing() && pvsoccluded(va->geommin, va->geommax)) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
+            va->occluded = pvsoccluded(va->geommin, va->geommax) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
             if(va->occluded >= OCCLUDE_GEOM) continue;
             blends += va->blends;
             renderva(cur, va, RENDERPASS_GBUFFER);
@@ -2003,7 +1923,6 @@ void rendergeom()
     if(multipassing) glDepthFunc(GL_LESS);
 
     cleanupgeom(cur);
-    renderer::tesselation::endworld();
 
     if(!doOQ)
     {
@@ -2209,7 +2128,6 @@ void renderalphageom(int side)
 
 void renderalphashadow(bool cullside)
 {
-    renderer::tesselation::beginshadow();
     resetbatches();
 
     renderstate cur;
@@ -2236,7 +2154,6 @@ void renderalphashadow(bool cullside)
     glCullFace(GL_BACK);
 
     cleanupgeom(cur);
-    renderer::tesselation::endshadow();
 }
 
 CVARP(explicitskycolour, 0x800080);

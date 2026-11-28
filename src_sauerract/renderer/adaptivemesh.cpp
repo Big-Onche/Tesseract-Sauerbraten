@@ -38,10 +38,6 @@ FVARFP(adaptivemeshfilter, 0.0f, 0.0f, 8.0f, { renderer::adaptivemesh::invalidat
 // 0 off, 1 adaptive triangle outline and statistics, 2 seam constraints and transition statistics.
 VARP(adaptivemeshdebug, 0, 0, 2);
 
-extern int tesselationdisplacement;
-extern int tesselationdebug;
-extern float tesselationscale;
-
 namespace renderer
 {
     namespace adaptivemesh
@@ -722,8 +718,7 @@ namespace renderer
 
             static bool supportedmaterial(const VSlot &vslot)
             {
-                if(!::adaptivemesh || !tesselationdisplacement || tesselationscale <= 0.0f || !vslot.slot || !vslot.slot->shader ||
-                   vslot.scroll != vec2(0, 0))
+                if(!::adaptivemesh || !vslot.slot || !vslot.slot->shader || vslot.scroll != vec2(0, 0))
                     return false;
                 const Slot &slot = *vslot.slot;
                 Texture *diffuse = diffusetexture(slot);
@@ -940,8 +935,8 @@ namespace renderer
                 if(!diffuse || !parallax) return false;
                 float worldperuv = vslot.scale*(diffuse->xs + diffuse->ys)/(2.0f*TEX_SCALE);
                 if(tessscale) worldperuv *= max(tessscale[0], 0.0f);
-                scale = parallax[0]*worldperuv*tesselationscale;
-                bias = parallax[1]*worldperuv*tesselationscale;
+                scale = parallax[0]*worldperuv;
+                bias = parallax[1]*worldperuv;
                 return std::isfinite(scale) && std::isfinite(bias);
             }
 
@@ -1367,7 +1362,7 @@ namespace renderer
             }
         }
 
-        bool remesh(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices)
+        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices)
         {
             if(indices.empty()) return false;
             const VSlot *primary = projectionvslot(vslot, layer, layermask);
@@ -1549,14 +1544,9 @@ namespace renderer
             }
         }
 
-        bool eligible(const VSlot &vslot, const VSlot *layer, int layermask)
-        {
-            return projectionvslot(vslot, layer, layermask) != NULL;
-        }
-
         void renderdebug()
         {
-            if(!::adaptivemesh || (!adaptivemeshdebug && tesselationdebug != 1)) return;
+            if(!::adaptivemesh || !adaptivemeshdebug) return;
 
             GLint previouspolygonmode[2];
             GLboolean previousdepthmask;

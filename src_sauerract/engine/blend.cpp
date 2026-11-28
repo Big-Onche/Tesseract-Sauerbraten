@@ -1,5 +1,4 @@
 #include "engine.h"
-#include "../renderer/tesselation.h"
 
 enum
 {
@@ -869,7 +868,6 @@ void updateblendtextures(int x1, int y1, int x2, int y2)
         uy2 = (min(y2, worldsize) + (1<<BM_SCALE)-1) >> BM_SCALE;
     if(ux1 >= ux2 || uy1 >= uy2) return;
     updateblendtextures(blendmap.type, blendmap, 0, 0, bmsize, ux1, uy1, ux2-ux1, uy2-uy1);
-    renderer::tesselation::invalidateblendseams();
 }
 
 void clearblendtextures()
