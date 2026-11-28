@@ -103,6 +103,9 @@
     <ClCompile Include="..\renderer\skylight.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\adaptivemesh.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\tesselation.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
@@ -283,6 +286,9 @@
       <Filter>shared</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\skylight.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\adaptivemesh.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\tesselation.h">

@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "../renderer/bvh.h"
 #include "../renderer/skylight.h"
+#include "../renderer/adaptivemesh.h"
 #include "../renderer/tesselation.h"
 
 struct vboinfo
@@ -272,8 +273,9 @@ static inline uint hthash(const decalkey &k)
 struct sortval
 {
      vector<ushort> tris;
+     bool adaptive;
 
-     sortval() {}
+     sortval() : adaptive(false) {}
 };
 
 struct vacollect : verthash
@@ -460,6 +462,14 @@ struct vacollect : verthash
         optimize();
         gendecals();
 
+        renderer::adaptivemesh::beginworld();
+        enumeratekt(indices, sortkey, k, sortval, t,
+        {
+            VSlot &vslot = lookupvslot(k.tex, false);
+            VSlot *layer = k.layertex != USHRT_MAX ? &lookupvslot(k.layertex, false) : NULL;
+            renderer::adaptivemesh::registersurface(vslot, layer, k.layer, verts, t.tris);
+        });
+        renderer::adaptivemesh::prepareworld();
         renderer::tesselation::beginremesh();
         enumeratekt(indices, sortkey, k, sortval, t,
         {
@@ -467,9 +477,14 @@ struct vacollect : verthash
             int oldlength = t.tris.length();
             int maxindices = USHRT_MAX - (worldtris - oldlength);
             VSlot *layer = k.layertex != USHRT_MAX ? &lookupvslot(k.layertex, false) : NULL;
-            if(renderer::tesselation::remesh(vslot, layer, k.layer, verts, t.tris, maxindices)) worldtris += t.tris.length() - oldlength;
+            bool adaptivecandidate = renderer::adaptivemesh::eligible(vslot, layer, k.layer);
+            bool adaptive = renderer::adaptivemesh::remesh(vslot, layer, k.layer, verts, t.tris, maxindices);
+            t.adaptive = adaptivecandidate;
+            if(adaptive || (!adaptivecandidate && renderer::tesselation::remesh(vslot, layer, k.layer, verts, t.tris, maxindices)))
+                worldtris += t.tris.length() - oldlength;
         });
         renderer::tesselation::endremesh(verts, va);
+        renderer::adaptivemesh::endworld(verts, va);
 
         va->verts = verts.length();
         va->tris = worldtris/3;
@@ -554,6 +569,7 @@ struct vacollect : verthash
                 e.orient = k.orient;
                 e.layer = k.layer;
                 e.envmap = k.envmap;
+                e.adaptive = t.adaptive;
                 ushort *startbuf = curbuf;
                 e.minvert = USHRT_MAX;
                 e.maxvert = 0;
@@ -611,6 +627,7 @@ struct vacollect : verthash
                 e.layertexture = USHRT_MAX;
                 e.reuse = k.reuse;
                 e.envmap = k.envmap;
+                e.adaptive = false;
                 ushort *startbuf = curbuf;
                 e.minvert = USHRT_MAX;
                 e.maxvert = 0;
@@ -1114,7 +1131,7 @@ void gencubeverts(cube &c, const ivec &co, int size, int csi)
     if(!(c.visible&0x80)) vismask &= c.visible;
     if(!vismask) return;
 
-    int tj = (filltjoints || renderer::tesselation::conforming()) && c.ext ? c.ext->tjoints : -1, vis;
+    int tj = (filltjoints || renderer::tesselation::conforming() || renderer::adaptivemesh::conforming()) && c.ext ? c.ext->tjoints : -1, vis;
     loopi(6) if(vismask&(1<<i) && (vis = visibletris(c, i, co, size)))
     {
         vec pos[MAXFACEVERTS];
@@ -1717,7 +1734,7 @@ void findtjoints()
 
 void octarender()                               // creates va s for all leaf cubes that don't already have them
 {
-    if(renderer::tesselation::conforming())
+    if(renderer::tesselation::conforming() || renderer::adaptivemesh::conforming())
     {
         // A changed octree edge may split a patch in an otherwise unchanged VA. Rebuild the source topology as one transaction.
         // This runs only on geometry edits/recalculation, never during rendering.
@@ -1784,7 +1801,7 @@ void allchanged(bool load)
     if(load) initenvmaps();
     entitiesinoctanodes();
     tjoints.setsize(0);
-    if(filltjoints && !renderer::tesselation::conforming()) findtjoints();
+    if(filltjoints && !renderer::tesselation::conforming() && !renderer::adaptivemesh::conforming()) findtjoints();
     octarender();
     if(load) precachetextures();
     setupmaterials();

@@ -9,6 +9,7 @@ struct elementset
         ushort reuse;
     };
     ushort length, minvert, maxvert;
+    bool adaptive;
 };
 
 enum

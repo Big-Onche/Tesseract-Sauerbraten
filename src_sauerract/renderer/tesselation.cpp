@@ -1,4 +1,5 @@
 #include "tesselation.h"
+#include "adaptivemesh.h"
 
 PFNGLPATCHPARAMETERIPROC glPatchParameteri_ = NULL;
 
@@ -19,11 +20,19 @@ VARFP(tesselationmax, 1, 64, 64,
 FVARP(tesselationpixels, 1.0f, 8.0f, 256.0f);
 FVARP(tesselationtexels, 1.0f, 8.0f, 256.0f);
 FVARP(tesselationworld, 1.0f, 32.0f, 4096.0f);
-FVARFP(tesselationscale, 0.0f, 1.0f, 16.0f, clearshadowcache());
+FVARFP(tesselationscale, 0.0f, 1.0f, 16.0f,
+{
+    clearshadowcache();
+    if(::adaptivemesh) allchanged();
+});
 FVARFP(tesselationheightlod, 0.0f, 0.0f, 12.0f, clearshadowcache());
 VARP(tesselationautolod, 0, 1, 1);
 FVARP(tesselationlodbias, -4.0f, -0.5f, 4.0f);
-VARFP(tesselationdisplacement, 0, 1, 1, clearshadowcache());
+VARFP(tesselationdisplacement, 0, 1, 1,
+{
+    clearshadowcache();
+    if(::adaptivemesh) allchanged();
+});
 FVARFP(tesselationdistance, 0.0f, 256.0f, 1048576.0f, clearshadowcache());
 FVARFP(tesselationfade, 0.0f, 128.0f, 1048576.0f, clearshadowcache());
 VARFP(tesselationseams, 0, 1, 1,
@@ -232,8 +241,9 @@ namespace renderer
             }
         }
 
-        bool eligible(const VSlot &vslot, const VSlot *other, int layermask, const ivec &bbmin, const ivec &bbmax)
+        bool eligible(const VSlot &vslot, const VSlot *other, int layermask, const ivec &bbmin, const ivec &bbmax, bool adaptivegeometry)
         {
+            if(adaptivegeometry) return false;
             const VSlot *base, *layer;
             resolvelayers(vslot, other, layermask, base, layer);
             bool displaced = (base->slot && candisplace(*base->slot)) || (layer && layer->slot && candisplace(*layer->slot));
@@ -662,7 +672,7 @@ namespace renderer
                     VSlot &vslot = lookupvslot(va->texelems[i].texture);
                     elementset &es = va->texelems[i];
                     if(eligible(vslot, es.layertexture != USHRT_MAX ? &lookupvslot(es.layertexture) : NULL, es.layer,
-                                va->geommin, va->geommax)) return true;
+                                va->geommin, va->geommax, es.adaptive)) return true;
                 }
             }
             return false;

@@ -1,6 +1,7 @@
 // rendergl.cpp: core opengl rendering stuff
 
 #include "engine.h"
+#include "../renderer/adaptivemesh.h"
 #include "../renderer/reflections.h"
 #include "../renderer/tesselation.h"
 #include "../renderer/volumetrics.h"
@@ -2616,6 +2617,9 @@ void gl_drawview()
     GLERROR;
 
     rendervolumetric(fogmat != MAT_AIR);
+    GLERROR;
+
+    renderer::adaptivemesh::renderdebug();
     GLERROR;
 
     if(editmode)

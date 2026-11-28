@@ -13,7 +13,7 @@ namespace renderer
         bool conforming();
         bool displacing();
         bool shadowsenabled();
-        bool eligible(const VSlot &vslot, const VSlot *layer, int layermask, const ivec &bbmin, const ivec &bbmax);
+        bool eligible(const VSlot &vslot, const VSlot *layer, int layermask, const ivec &bbmin, const ivec &bbmax, bool adaptivegeometry = false);
         Shader *worldshader(Slot &slot);
         Shader *shadowshader(VSlot &vslot, VSlot *layer, int layermask, bool transparent = false);
         bool hasshadowcasters();

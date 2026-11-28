@@ -1,6 +1,7 @@
 // renderva.cpp: handles the occlusion and rendering of vertex arrays
 
 #include "engine.h"
+#include "../renderer/adaptivemesh.h"
 #include "../renderer/tesselation.h"
 
 static inline void drawtris(GLsizei numindices, const GLvoid *indices, ushort minvert, ushort maxvert, GLenum mode = GL_TRIANGLES)
@@ -1253,12 +1254,12 @@ struct geombatch
     int offset;
     vtxarray *va;
     int next, batch;
-    bool tesseligible;
+    bool adaptiveeligible, tesseligible;
 
     geombatch(const elementset &es, int offset, vtxarray *va)
-      : es(es), vslot(lookupvslot(es.texture)), offset(offset), va(va), next(-1), batch(-1),
+      : es(es), vslot(lookupvslot(es.texture)), offset(offset), va(va), next(-1), batch(-1), adaptiveeligible(es.adaptive),
         tesseligible(renderer::tesselation::eligible(vslot, es.layertexture != USHRT_MAX ? &lookupvslot(es.layertexture) : NULL, es.layer,
-                                                     va->geommin, va->geommax))
+                                                     va->geommin, va->geommax, adaptiveeligible))
     {}
 
     int compare(const geombatch &b) const
@@ -1290,6 +1291,8 @@ struct geombatch
         if(es.orient > b.es.orient) return 1;
         if(tesseligible < b.tesseligible) return -1;
         if(tesseligible > b.tesseligible) return 1;
+        if(adaptiveeligible < b.adaptiveeligible) return -1;
+        if(adaptiveeligible > b.adaptiveeligible) return 1;
         return 0;
     }
 };
