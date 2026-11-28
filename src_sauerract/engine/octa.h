@@ -10,6 +10,7 @@ struct elementset
     };
     ushort length, minvert, maxvert;
     bool adaptive;
+    uchar adaptivestate;
 };
 
 enum

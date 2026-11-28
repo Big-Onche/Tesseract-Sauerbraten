@@ -273,8 +273,9 @@ struct sortval
 {
      vector<ushort> tris;
      bool adaptive;
+     uchar adaptivestate;
 
-     sortval() : adaptive(false) {}
+     sortval() : adaptive(false), adaptivestate(renderer::adaptivemesh::DEBUG_INELIGIBLE) {}
 };
 
 struct vacollect : verthash
@@ -475,8 +476,10 @@ struct vacollect : verthash
             int oldlength = t.tris.length();
             int maxindices = USHRT_MAX - (worldtris - oldlength);
             VSlot *layer = k.layertex != USHRT_MAX ? &lookupvslot(k.layertex, false) : NULL;
-            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, maxindices);
+            int adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
+            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, maxindices, adaptivestate);
             t.adaptive = adaptive;
+            t.adaptivestate = adaptivestate;
             if(adaptive) worldtris += t.tris.length() - oldlength;
         });
         renderer::adaptivemesh::endworld(verts, va);
@@ -565,6 +568,7 @@ struct vacollect : verthash
                 e.layer = k.layer;
                 e.envmap = k.envmap;
                 e.adaptive = t.adaptive;
+                e.adaptivestate = t.adaptivestate;
                 ushort *startbuf = curbuf;
                 e.minvert = USHRT_MAX;
                 e.maxvert = 0;
@@ -623,6 +627,7 @@ struct vacollect : verthash
                 e.reuse = k.reuse;
                 e.envmap = k.envmap;
                 e.adaptive = false;
+                e.adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
                 ushort *startbuf = curbuf;
                 e.minvert = USHRT_MAX;
                 e.maxvert = 0;

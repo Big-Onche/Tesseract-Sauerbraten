@@ -19,6 +19,14 @@ namespace renderer
             STOP_INVALID_INPUT
         };
 
+        enum debugstate
+        {
+            DEBUG_INELIGIBLE = 0,
+            DEBUG_APPLIED,
+            DEBUG_PARTIAL,
+            DEBUG_FAILED
+        };
+
         struct options
         {
             float maxerror, filter, displacementscale;
@@ -69,7 +77,8 @@ namespace renderer
         void beginworld();
         void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<ushort> &indices);
         void prepareworld();
-        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices);
+        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices,
+                         int &debugstate);
         void endworld(vector<::vertex> &vertices, vtxarray *va);
         void renderdebug();
         float displacementmargin();

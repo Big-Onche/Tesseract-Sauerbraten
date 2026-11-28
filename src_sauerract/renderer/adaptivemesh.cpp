@@ -102,8 +102,13 @@ namespace renderer
 
             struct worldstatistics
             {
-                int surfaces, originaltriangles, adaptivetriangles, generationmillis, sharededges, constrainededges, constrainedvertices,
-                    materialboundaries, uvboundaries, transitiontriangles;
+                enum { REASON_NONE = 0, REASON_DISABLED, REASON_NO_SLOT, REASON_NO_SHADER, REASON_SCROLLING, REASON_NO_HEIGHTMAP,
+                       REASON_NO_DIFFUSE, REASON_NO_DISPLACEMENT, REASON_HEIGHTMAP_LOAD, REASON_INVALID_UV, REASON_DEGENERATE_NORMAL,
+                       REASON_VERTEX_LIMIT, REASON_INDEX_LIMIT, REASON_EMPTY_PROJECTION, REASON_COUNT };
+
+                int surfaces, adaptedsurfaces, partialbatches, failedsurfaces, ineligiblesurfaces, heightmappedsurfaces, sourcebatches,
+                    originaltriangles, adaptivetriangles, fallbacktriangles, generationmillis, sharededges, constrainededges, constrainedvertices,
+                    materialboundaries, uvboundaries, transitiontriangles, reasons[REASON_COUNT];
                 size_t memorybytes;
                 float mindisplacement, maxdisplacement;
 
@@ -111,8 +116,10 @@ namespace renderer
 
                 void reset()
                 {
-                    surfaces = originaltriangles = adaptivetriangles = generationmillis = sharededges = constrainededges = constrainedvertices = 0;
-                    materialboundaries = uvboundaries = transitiontriangles = 0;
+                    surfaces = adaptedsurfaces = partialbatches = failedsurfaces = ineligiblesurfaces = heightmappedsurfaces = sourcebatches = 0;
+                    originaltriangles = adaptivetriangles = fallbacktriangles = generationmillis = 0;
+                    sharededges = constrainededges = constrainedvertices = materialboundaries = uvboundaries = transitiontriangles = 0;
+                    memset(reasons, 0, sizeof(reasons));
                     memorybytes = 0;
                     mindisplacement = maxdisplacement = 0;
                 }
@@ -191,10 +198,10 @@ namespace renderer
                 const vector<ushort> *indices;
                 float coverage;
                 int sourceindices;
-                bool adaptive;
+                bool adaptive, cachehit;
 
-                batchrequest(const vector<ushort> *indices, float coverage, int sourceindices, bool adaptive)
-                    : indices(indices), coverage(coverage), sourceindices(sourceindices), adaptive(adaptive) {}
+                batchrequest(const vector<ushort> *indices, float coverage, int sourceindices, bool adaptive, bool cachehit)
+                    : indices(indices), coverage(coverage), sourceindices(sourceindices), adaptive(adaptive), cachehit(cachehit) {}
             };
 
             static std::vector<materialmesh> materialmeshes;
@@ -730,13 +737,41 @@ namespace renderer
                 layer = !other ? NULL : (layermask&LAYER_TOP ? other : &vslot);
             }
 
-            static bool supportedmaterial(const VSlot &vslot)
+            static const char *reasonname(int reason)
             {
-                if(!::adaptivemesh || !vslot.slot || !vslot.slot->shader || vslot.scroll != vec2(0, 0))
-                    return false;
+                static const char *const names[worldstatistics::REASON_COUNT] =
+                {
+                    "none", "adaptive meshing disabled", "missing slot", "missing shader", "animated texture scroll", "no heightmap",
+                    "no diffuse texture", "no displacement parameters", "heightmap load/generation failed",
+                    "invalid or degenerate UV domain", "degenerate displacement normal", "vertex capacity exhausted",
+                    "index capacity exhausted", "empty clipped projection"
+                };
+                return reason >= 0 && reason < worldstatistics::REASON_COUNT ? names[reason] : "unknown";
+            }
+
+            static void reportbatchfailure(const VSlot &vslot, int surfaces, int reason, bool attempted)
+            {
+                if(adaptivemeshdebug < 1) return;
+                loopi(surfaces)
+                    conoutf(attempted ? CON_WARN : CON_INFO, "adaptive surface: vslot %d slot %d triangle %d %s: %s",
+                            vslot.index, vslot.slot ? vslot.slot->index : -1, i, attempted ? "failed" : "skipped", reasonname(reason));
+            }
+
+            static bool supportedmaterial(const VSlot &vslot, int *reason = NULL)
+            {
+                int result = worldstatistics::REASON_NONE;
+                if(!::adaptivemesh) result = worldstatistics::REASON_DISABLED;
+                else if(!vslot.slot) result = worldstatistics::REASON_NO_SLOT;
+                else if(!vslot.slot->shader) result = worldstatistics::REASON_NO_SHADER;
+                else if(!vslot.scroll.iszero()) result = worldstatistics::REASON_SCROLLING;
+                else if(depthtexture(*vslot.slot) < 0) result = worldstatistics::REASON_NO_HEIGHTMAP;
+                else if(!diffusetexture(*vslot.slot) || diffusetexture(*vslot.slot) == notexture) result = worldstatistics::REASON_NO_DIFFUSE;
+                else if(!findmaterialparam(*vslot.slot, vslot, "parallaxscale")) result = worldstatistics::REASON_NO_DISPLACEMENT;
+                if(reason) *reason = result;
+                if(result != worldstatistics::REASON_NONE) return false;
                 const Slot &slot = *vslot.slot;
                 Texture *diffuse = diffusetexture(slot);
-                return depthtexture(slot) >= 0 && diffuse && diffuse != notexture && findmaterialparam(slot, vslot, "parallaxscale");
+                return diffuse && diffuse != notexture;
             }
 
             static materialmesh *findmaterialmesh(const Slot *slot)
@@ -782,20 +817,37 @@ namespace renderer
                 return entry;
             }
 
-            static const VSlot *projectionvslot(const VSlot &vslot, const VSlot *other, int layermask)
+            static const VSlot *projectionvslot(const VSlot &vslot, const VSlot *other, int layermask, int *reason = NULL, bool *cachehit = NULL)
             {
                 const VSlot *base, *layer;
                 materiallayers(vslot, other, layermask, base, layer);
-                if(supportedmaterial(*base))
+                int basereason = worldstatistics::REASON_NONE, layerreason = worldstatistics::REASON_NONE;
+                if(supportedmaterial(*base, &basereason))
                 {
+                    materialmesh *cached = findmaterialmesh(base->slot);
+                    bool hit = cached && cached->source == materialfilename(*base->slot, base->slot->sts[depthtexture(*base->slot)]);
                     materialmesh &material = loadmaterialmesh(*base);
-                    if(material.valid && !material.geometry.indices.empty()) return base;
+                    if(material.valid && !material.geometry.indices.empty())
+                    {
+                        if(cachehit) *cachehit = hit;
+                        return base;
+                    }
+                    basereason = worldstatistics::REASON_HEIGHTMAP_LOAD;
                 }
-                if(layer && supportedmaterial(*layer))
+                if(layer && supportedmaterial(*layer, &layerreason))
                 {
+                    materialmesh *cached = findmaterialmesh(layer->slot);
+                    bool hit = cached && cached->source == materialfilename(*layer->slot, layer->slot->sts[depthtexture(*layer->slot)]);
                     materialmesh &material = loadmaterialmesh(*layer);
-                    if(material.valid && !material.geometry.indices.empty()) return layer;
+                    if(material.valid && !material.geometry.indices.empty())
+                    {
+                        if(cachehit) *cachehit = hit;
+                        return layer;
+                    }
+                    layerreason = worldstatistics::REASON_HEIGHTMAP_LOAD;
                 }
+                if(reason)
+                    *reason = layer && basereason == worldstatistics::REASON_NO_HEIGHTMAP ? layerreason : basereason;
                 return NULL;
             }
 
@@ -1267,30 +1319,25 @@ namespace renderer
         void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<ushort> &indices)
         {
             if(!::adaptivemesh || indices.empty()) return;
-            const VSlot *primary = projectionvslot(vslot, layer, layermask);
+            bool cachehit = false;
+            const VSlot *primary = projectionvslot(vslot, layer, layermask, NULL, &cachehit);
             float coverage = 0.0f;
-            bool valid = primary != NULL;
-            for(int i = 0; valid && i + 2 < indices.length(); i += 3)
+            int validsurfaces = 0;
+            for(int i = 0; primary && i + 2 < indices.length(); i += 3)
             {
                 if(!vertices.inrange(indices[i]) || !vertices.inrange(indices[i + 1]) || !vertices.inrange(indices[i + 2]))
-                {
-                    valid = false;
-                    break;
-                }
+                    continue;
                 const ::vertex &a = vertices[indices[i]], &b = vertices[indices[i + 1]], &c = vertices[indices[i + 2]];
                 int dimension = clamp(int(a.tc.z), 0, 2);
                 float area = 0.5f*fabsf(uvarea(materialuv(*primary, a.pos, dimension), materialuv(*primary, b.pos, dimension),
                                                 materialuv(*primary, c.pos, dimension)));
-                if(!std::isfinite(area) || area <= 1e-10f)
-                {
-                    valid = false;
-                    break;
-                }
+                if(!std::isfinite(area) || area <= 1e-10f) continue;
                 coverage += area;
+                validsurfaces++;
             }
-            valid = valid && std::isfinite(coverage) && coverage > 1e-10f;
+            bool valid = primary && validsurfaces > 0 && std::isfinite(coverage) && coverage > 1e-10f;
             worldsourcevertices = max(worldsourcevertices, vertices.length());
-            worldbatches.push_back(batchrequest(&indices, coverage, indices.length(), valid));
+            worldbatches.push_back(batchrequest(&indices, coverage, indices.length(), valid, cachehit));
 
             if(layermask&LAYER_BOTTOM && layer) return;
             const VSlot *base, *secondary;
@@ -1376,135 +1423,263 @@ namespace renderer
             }
         }
 
-        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices)
+        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices,
+                         int &debugstate)
         {
+            debugstate = DEBUG_INELIGIBLE;
             if(indices.empty()) return false;
-            const VSlot *primary = projectionvslot(vslot, layer, layermask);
-            if(!primary) return false;
+
+            int start = getclockmillis(), originaltriangles = indices.length()/3, eligibilityreason = worldstatistics::REASON_NONE;
+            worldstats.sourcebatches++;
+            worldstats.surfaces += originaltriangles;
+            worldstats.originaltriangles += originaltriangles;
+            bool cachehit = false;
+            for(size_t i = 0; i < worldbatches.size(); ++i) if(worldbatches[i].indices == &indices)
+            {
+                cachehit = worldbatches[i].cachehit;
+                break;
+            }
+            const VSlot *primary = projectionvslot(vslot, layer, layermask, &eligibilityreason);
+            if(!primary)
+            {
+                worldstats.ineligiblesurfaces += originaltriangles;
+                worldstats.reasons[eligibilityreason] += originaltriangles;
+                reportbatchfailure(vslot, originaltriangles, eligibilityreason, false);
+                return false;
+            }
+
+            worldstats.heightmappedsurfaces += originaltriangles;
             materialmesh &material = loadmaterialmesh(*primary);
-
             float amplitudescale, amplitudebias;
-            if(!displacementparams(*primary, amplitudescale, amplitudebias)) return false;
+            if(!displacementparams(*primary, amplitudescale, amplitudebias))
+            {
+                worldstats.failedsurfaces += originaltriangles;
+                worldstats.reasons[worldstatistics::REASON_NO_DISPLACEMENT] += originaltriangles;
+                debugstate = DEBUG_FAILED;
+                reportbatchfailure(*primary, originaltriangles, worldstatistics::REASON_NO_DISPLACEMENT, true);
+                return false;
+            }
 
-            int start = getclockmillis(), originaltriangles = indices.length()/3;
             int availablevertices = max(USHRT_MAX - vertices.length(), 0);
             std::map<const vector<ushort> *, int>::const_iterator allocation = worldbatchbudgets.find(&indices);
             int tilebudget = allocation != worldbatchbudgets.end() ? allocation->second : adaptivemeshmaxtris;
             const mesh &geometry = budgetmesh(material, tilebudget);
-            if(geometry.indices.empty()) return false;
+            if(geometry.indices.empty())
+            {
+                worldstats.failedsurfaces += originaltriangles;
+                worldstats.reasons[worldstatistics::REASON_HEIGHTMAP_LOAD] += originaltriangles;
+                debugstate = DEBUG_FAILED;
+                reportbatchfailure(*primary, originaltriangles, worldstatistics::REASON_HEIGHTMAP_LOAD, true);
+                return false;
+            }
+
             std::vector<::vertex> projectedvertices;
             std::vector<uint> projectedindices;
+            std::vector<ushort> fallbackindices;
             std::map<projectedkey, uint> vertexmap;
             projectedvertices.reserve(min(size_t(originaltriangles)*geometry.vertices.size(), size_t(availablevertices)));
             projectedindices.reserve(min(size_t(maxindices), size_t(originaltriangles)*geometry.indices.size()));
+            int appliedsources = 0, failedsources = 0;
 
             for(int sourceindex = 0; sourceindex < originaltriangles; ++sourceindex)
             {
-                const ::vertex *source[3] = { &vertices[indices[sourceindex*3]], &vertices[indices[sourceindex*3 + 1]],
-                                              &vertices[indices[sourceindex*3 + 2]] };
-                int dimension = clamp(int(source[0]->tc.z), 0, 2);
-                vec2 sourceuv[3] = { materialuv(*primary, source[0]->pos, dimension), materialuv(*primary, source[1]->pos, dimension),
-                                     materialuv(*primary, source[2]->pos, dimension) };
-                float area = uvarea(sourceuv[0], sourceuv[1], sourceuv[2]);
-                if(fabsf(area) <= 1e-10f) return false;
-                float winding = area < 0.0f ? -1.0f : 1.0f;
-                int minx = int(floorf(min(sourceuv[0].x, min(sourceuv[1].x, sourceuv[2].x)))),
-                    maxx = int(ceilf(max(sourceuv[0].x, max(sourceuv[1].x, sourceuv[2].x)))) - 1,
-                    miny = int(floorf(min(sourceuv[0].y, min(sourceuv[1].y, sourceuv[2].y)))),
-                    maxy = int(ceilf(max(sourceuv[0].y, max(sourceuv[1].y, sourceuv[2].y)))) - 1;
-                maxx = max(maxx, minx);
-                maxy = max(maxy, miny);
+                int sourceoffset = sourceindex*3, failurereason = worldstatistics::REASON_NONE;
+                size_t vertexstart = projectedvertices.size(), indexstart = projectedindices.size();
+                int constrainedstart = worldstats.constrainedvertices, transitionstart = worldstats.transitiontriangles;
+                std::vector<projectedkey> addedkeys;
+                vec2 uvmin(0, 0), uvmax(0, 0);
 
-                for(int tiley = miny; tiley <= maxy; ++tiley) for(int tilex = minx; tilex <= maxx; ++tilex)
+                if(!vertices.inrange(indices[sourceoffset]) || !vertices.inrange(indices[sourceoffset + 1]) ||
+                   !vertices.inrange(indices[sourceoffset + 2]))
+                    failurereason = worldstatistics::REASON_INVALID_UV;
+
+                const ::vertex *source[3] = { NULL, NULL, NULL };
+                vec2 sourceuv[3];
+                if(failurereason == worldstatistics::REASON_NONE)
                 {
-                    for(size_t meshindex = 0; meshindex + 2 < geometry.indices.size(); meshindex += 3)
-                    {
-                        std::vector<clipvertex> polygon;
-                        polygon.reserve(6);
-                        loopk(3)
-                        {
-                            const renderer::adaptivemesh::vertex &input = geometry.vertices[geometry.indices[meshindex + k]];
-                            polygon.push_back(clipvertex(vec2(input.texcoord).add(vec2(float(tilex), float(tiley))), input.height));
-                        }
-                        loopk(3)
-                        {
-                            clipedge(polygon, sourceuv[k], sourceuv[(k + 1)%3], winding);
-                            if(polygon.size() < 3) break;
-                        }
-                        if(polygon.size() < 3) continue;
+                    loopk(3) source[k] = &vertices[indices[sourceoffset + k]];
+                    int dimension = clamp(int(source[0]->tc.z), 0, 2);
+                    loopk(3) sourceuv[k] = materialuv(*primary, source[k]->pos, dimension);
+                    float area = uvarea(sourceuv[0], sourceuv[1], sourceuv[2]);
+                    loopk(3) if(!std::isfinite(sourceuv[k].x) || !std::isfinite(sourceuv[k].y)) failurereason = worldstatistics::REASON_INVALID_UV;
+                    if(!std::isfinite(area) || fabsf(area) <= 1e-10f) failurereason = worldstatistics::REASON_INVALID_UV;
+                }
 
-                        std::vector<uint> polygonindices;
-                        std::vector<bool> polygonconstraints;
-                        polygonindices.reserve(polygon.size());
-                        polygonconstraints.reserve(polygon.size());
-                        for(size_t polygonindex = 0; polygonindex < polygon.size(); ++polygonindex)
-                        {
-                            const clipvertex &clipped = polygon[polygonindex];
-                            vec weights;
-                            if(!barycentric(clipped.uv, sourceuv, weights)) return false;
-                            ::vertex output;
-                            output.pos = vec(source[0]->pos).mul(weights.x).add(vec(source[1]->pos).mul(weights.y))
-                                .add(vec(source[2]->pos).mul(weights.z));
-                            bool constrained = constrainvertex(output.pos, source) || repeatboundary(clipped.uv, geometry);
-                            vec displacementnormal = decodednormal(source[0]->norm).mul(weights.x)
-                                .add(decodednormal(source[1]->norm).mul(weights.y)).add(decodednormal(source[2]->norm).mul(weights.z));
-                            if(displacementnormal.squaredlen() <= 1e-20f)
-                                displacementnormal.cross(vec(source[1]->pos).sub(source[0]->pos), vec(source[2]->pos).sub(source[0]->pos));
-                            if(displacementnormal.squaredlen() <= 1e-20f) return false;
-                            displacementnormal.normalize();
-                            float displacement = constrained ? 0.0f : clipped.height*amplitudescale + amplitudebias;
-                            output.pos.add(vec(displacementnormal).mul(displacement));
-                            output.tc = vec(source[0]->tc).mul(weights.x).add(vec(source[1]->tc).mul(weights.y))
-                                .add(vec(source[2]->tc).mul(weights.z));
-                            projectedkey key(output.pos, displacementnormal, vec2(output.tc.x, output.tc.y));
-                            std::map<projectedkey, uint>::iterator found = vertexmap.find(key);
-                            if(found != vertexmap.end())
+                if(failurereason == worldstatistics::REASON_NONE)
+                {
+                    uvmin = uvmax = sourceuv[0];
+                    loopk(3) { uvmin.min(sourceuv[k]); uvmax.max(sourceuv[k]); }
+                    float area = uvarea(sourceuv[0], sourceuv[1], sourceuv[2]), winding = area < 0.0f ? -1.0f : 1.0f;
+                    int minx = int(floorf(uvmin.x)), maxx = max(int(ceilf(uvmax.x)) - 1, int(floorf(uvmin.x))),
+                        miny = int(floorf(uvmin.y)), maxy = max(int(ceilf(uvmax.y)) - 1, int(floorf(uvmin.y)));
+
+                    for(int tiley = miny; tiley <= maxy && failurereason == worldstatistics::REASON_NONE; ++tiley)
+                        for(int tilex = minx; tilex <= maxx && failurereason == worldstatistics::REASON_NONE; ++tilex)
+                            for(size_t meshindex = 0; meshindex + 2 < geometry.indices.size(); meshindex += 3)
                             {
-                                polygonindices.push_back(found->second);
-                                polygonconstraints.push_back(constrained);
-                                continue;
+                                std::vector<clipvertex> polygon;
+                                polygon.reserve(6);
+                                loopk(3)
+                                {
+                                    const renderer::adaptivemesh::vertex &input = geometry.vertices[geometry.indices[meshindex + k]];
+                                    polygon.push_back(clipvertex(vec2(input.texcoord).add(vec2(float(tilex), float(tiley))), input.height));
+                                }
+                                loopk(3)
+                                {
+                                    clipedge(polygon, sourceuv[k], sourceuv[(k + 1)%3], winding);
+                                    if(polygon.size() < 3) break;
+                                }
+                                if(polygon.size() < 3) continue;
+
+                                std::vector<uint> polygonindices;
+                                std::vector<bool> polygonconstraints;
+                                polygonindices.reserve(polygon.size());
+                                polygonconstraints.reserve(polygon.size());
+                                for(size_t polygonindex = 0; polygonindex < polygon.size(); ++polygonindex)
+                                {
+                                    const clipvertex &clipped = polygon[polygonindex];
+                                    vec weights;
+                                    if(!barycentric(clipped.uv, sourceuv, weights))
+                                    {
+                                        failurereason = worldstatistics::REASON_INVALID_UV;
+                                        break;
+                                    }
+                                    ::vertex output;
+                                    output.pos = vec(source[0]->pos).mul(weights.x).add(vec(source[1]->pos).mul(weights.y))
+                                        .add(vec(source[2]->pos).mul(weights.z));
+                                    bool constrained = constrainvertex(output.pos, source) || repeatboundary(clipped.uv, geometry);
+                                    vec displacementnormal = decodednormal(source[0]->norm).mul(weights.x)
+                                        .add(decodednormal(source[1]->norm).mul(weights.y)).add(decodednormal(source[2]->norm).mul(weights.z));
+                                    if(displacementnormal.squaredlen() <= 1e-20f)
+                                        displacementnormal.cross(vec(source[1]->pos).sub(source[0]->pos), vec(source[2]->pos).sub(source[0]->pos));
+                                    if(displacementnormal.squaredlen() <= 1e-20f)
+                                    {
+                                        failurereason = worldstatistics::REASON_DEGENERATE_NORMAL;
+                                        break;
+                                    }
+                                    displacementnormal.normalize();
+                                    float displacement = constrained ? 0.0f : clipped.height*amplitudescale + amplitudebias;
+                                    output.pos.add(vec(displacementnormal).mul(displacement));
+                                    output.tc = vec(source[0]->tc).mul(weights.x).add(vec(source[1]->tc).mul(weights.y))
+                                        .add(vec(source[2]->tc).mul(weights.z));
+                                    projectedkey key(output.pos, displacementnormal, vec2(output.tc.x, output.tc.y));
+                                    std::map<projectedkey, uint>::iterator found = vertexmap.find(key);
+                                    if(found != vertexmap.end())
+                                    {
+                                        polygonindices.push_back(found->second);
+                                        polygonconstraints.push_back(constrained);
+                                        continue;
+                                    }
+                                    output.norm = source[0]->norm;
+                                    output.tangent = source[0]->tangent;
+                                    if(vertices.length() + projectedvertices.size() >= USHRT_MAX)
+                                    {
+                                        failurereason = worldstatistics::REASON_VERTEX_LIMIT;
+                                        break;
+                                    }
+                                    uint outputindex = uint(projectedvertices.size());
+                                    projectedvertices.push_back(output);
+                                    vertexmap[key] = outputindex;
+                                    addedkeys.push_back(key);
+                                    polygonindices.push_back(outputindex);
+                                    polygonconstraints.push_back(constrained);
+                                    if(constrained) worldstats.constrainedvertices++;
+                                }
+                                if(failurereason != worldstatistics::REASON_NONE) break;
+                                for(size_t polygonindex = 1; polygonindex + 1 < polygonindices.size(); ++polygonindex)
+                                {
+                                    uint triangle[3] = { polygonindices[0], polygonindices[polygonindex], polygonindices[polygonindex + 1] };
+                                    const vec &a = projectedvertices[triangle[0]].pos, &b = projectedvertices[triangle[1]].pos,
+                                              &c = projectedvertices[triangle[2]].pos;
+                                    vec generatednormal, sourcenormal;
+                                    generatednormal.cross(vec(b).sub(a), vec(c).sub(a));
+                                    sourcenormal.cross(vec(source[1]->pos).sub(source[0]->pos), vec(source[2]->pos).sub(source[0]->pos));
+                                    if(generatednormal.squaredlen() <= 1e-16f) continue;
+                                    if(generatednormal.dot(sourcenormal) < 0.0f) swap(triangle[1], triangle[2]);
+                                    if(projectedindices.size() + fallbackindices.size() + 3 > size_t(maxindices))
+                                    {
+                                        failurereason = worldstatistics::REASON_INDEX_LIMIT;
+                                        break;
+                                    }
+                                    projectedindices.push_back(triangle[0]);
+                                    projectedindices.push_back(triangle[1]);
+                                    projectedindices.push_back(triangle[2]);
+                                    if(polygonconstraints[0] || polygonconstraints[polygonindex] || polygonconstraints[polygonindex + 1])
+                                        worldstats.transitiontriangles++;
+                                }
+                                if(failurereason != worldstatistics::REASON_NONE) break;
                             }
-                            output.norm = source[0]->norm;
-                            output.tangent = source[0]->tangent;
-                            if(vertices.length() + projectedvertices.size() >= USHRT_MAX) return false;
-                            uint outputindex = uint(projectedvertices.size());
-                            projectedvertices.push_back(output);
-                            vertexmap[key] = outputindex;
-                            polygonindices.push_back(outputindex);
-                            polygonconstraints.push_back(constrained);
-                            if(constrained) worldstats.constrainedvertices++;
-                        }
-                        for(size_t polygonindex = 1; polygonindex + 1 < polygonindices.size(); ++polygonindex)
+                    if(failurereason == worldstatistics::REASON_NONE && projectedindices.size() == indexstart)
+                        failurereason = worldstatistics::REASON_EMPTY_PROJECTION;
+                }
+
+                if(failurereason != worldstatistics::REASON_NONE)
+                {
+                    for(size_t i = 0; i < addedkeys.size(); ++i) vertexmap.erase(addedkeys[i]);
+                    projectedvertices.resize(vertexstart);
+                    projectedindices.resize(indexstart);
+                    worldstats.constrainedvertices = constrainedstart;
+                    worldstats.transitiontriangles = transitionstart;
+                    loopk(3) fallbackindices.push_back(indices[sourceoffset + k]);
+                    worldstats.failedsurfaces++;
+                    worldstats.fallbacktriangles++;
+                    worldstats.reasons[failurereason]++;
+                    failedsources++;
+                    if(adaptivemeshdebug >= 1)
+                        conoutf(CON_WARN, "adaptive surface: vslot %d slot %d triangle %d failed: %s, UV [%.6g %.6g]-[%.6g %.6g]",
+                                primary->index, primary->slot ? primary->slot->index : -1, sourceindex, reasonname(failurereason),
+                                uvmin.x, uvmin.y, uvmax.x, uvmax.y);
+                }
+                else
+                {
+                    appliedsources++;
+                    worldstats.adaptedsurfaces++;
+                    if(adaptivemeshdebug >= 1)
+                    {
+                        const vec &first = projectedvertices[projectedindices[indexstart]].pos;
+                        vec projectedmin(first), projectedmax(first);
+                        for(size_t i = indexstart + 1; i < projectedindices.size(); ++i)
                         {
-                            uint triangle[3] = { polygonindices[0], polygonindices[polygonindex], polygonindices[polygonindex + 1] };
-                            const vec &a = projectedvertices[triangle[0]].pos, &b = projectedvertices[triangle[1]].pos,
-                                      &c = projectedvertices[triangle[2]].pos;
-                            vec generatednormal, sourcenormal;
-                            generatednormal.cross(vec(b).sub(a), vec(c).sub(a));
-                            sourcenormal.cross(vec(source[1]->pos).sub(source[0]->pos), vec(source[2]->pos).sub(source[0]->pos));
-                            if(generatednormal.squaredlen() <= 1e-16f) continue;
-                            if(generatednormal.dot(sourcenormal) < 0.0f) swap(triangle[1], triangle[2]);
-                            if(projectedindices.size() + 3 > size_t(maxindices)) return false;
-                            projectedindices.push_back(triangle[0]);
-                            projectedindices.push_back(triangle[1]);
-                            projectedindices.push_back(triangle[2]);
-                            if(polygonconstraints[0] || polygonconstraints[polygonindex] || polygonconstraints[polygonindex + 1])
-                                worldstats.transitiontriangles++;
+                            projectedmin.min(projectedvertices[projectedindices[i]].pos);
+                            projectedmax.max(projectedvertices[projectedindices[i]].pos);
                         }
+                        conoutf(CON_INFO, "adaptive surface: vslot %d slot %d triangle %d applied, cache %s, UV [%.6g %.6g]-[%.6g %.6g], "
+                                "bounds [%.6g %.6g %.6g]-[%.6g %.6g %.6g], %d triangles", primary->index,
+                                primary->slot ? primary->slot->index : -1, sourceindex, cachehit ? "hit" : "miss", uvmin.x, uvmin.y, uvmax.x,
+                                uvmax.y, projectedmin.x, projectedmin.y, projectedmin.z, projectedmax.x, projectedmax.y, projectedmax.z,
+                                int((projectedindices.size() - indexstart)/3));
                     }
                 }
             }
 
-            if(projectedindices.empty() || projectedindices.size() > size_t(maxindices) || vertices.length() + projectedvertices.size() > USHRT_MAX)
+            if(!appliedsources)
+            {
+                debugstate = DEBUG_FAILED;
                 return false;
+            }
+            if(projectedindices.size() + fallbackindices.size() > size_t(maxindices) ||
+               vertices.length() + projectedvertices.size() > USHRT_MAX)
+            {
+                int reason = projectedindices.size() + fallbackindices.size() > size_t(maxindices) ? worldstatistics::REASON_INDEX_LIMIT :
+                             worldstatistics::REASON_VERTEX_LIMIT;
+                worldstats.adaptedsurfaces -= appliedsources;
+                worldstats.failedsurfaces += appliedsources;
+                worldstats.fallbacktriangles += appliedsources;
+                worldstats.reasons[reason] += appliedsources;
+                debugstate = DEBUG_FAILED;
+                reportbatchfailure(*primary, originaltriangles, reason, true);
+                return false;
+            }
+
             generateframes(projectedvertices, projectedindices);
             int vertexbase = vertices.length();
             for(size_t i = 0; i < projectedvertices.size(); ++i) vertices.add(projectedvertices[i]);
             indices.setsize(0);
             for(size_t i = 0; i < projectedindices.size(); ++i) indices.add(ushort(vertexbase + projectedindices[i]));
+            for(size_t i = 0; i < fallbackindices.size(); ++i) indices.add(fallbackindices[i]);
 
-            worldstats.surfaces++;
-            worldstats.originaltriangles += originaltriangles;
+            debugstate = failedsources ? DEBUG_PARTIAL : DEBUG_APPLIED;
+            if(failedsources) worldstats.partialbatches++;
             worldstats.adaptivetriangles += int(projectedindices.size()/3);
             worldstats.generationmillis += max(getclockmillis() - start, 0);
             worldstats.memorybytes += projectedvertices.size()*sizeof(::vertex) + projectedindices.size()*sizeof(ushort);
@@ -1523,7 +1698,7 @@ namespace renderer
             }
             float displacementa = geometry.minheight*amplitudescale + amplitudebias,
                   displacementb = geometry.maxheight*amplitudescale + amplitudebias;
-            if(worldstats.surfaces == 1)
+            if(worldstats.adaptedsurfaces == appliedsources)
             {
                 worldstats.mindisplacement = min(displacementa, displacementb);
                 worldstats.maxdisplacement = max(displacementa, displacementb);
@@ -1546,11 +1721,17 @@ namespace renderer
             }
             if(adaptivemeshdebug >= 1 && worldstats.surfaces)
             {
-                conoutf(CON_INFO, "adaptive world mesh: %d surfaces, %d original triangles, %d adaptive triangles, %d ms, %.3f KiB GPU geometry",
-                        worldstats.surfaces, worldstats.originaltriangles, worldstats.adaptivetriangles, worldstats.generationmillis,
+                conoutf(CON_INFO, "adaptive world mesh: %d source batches, %d surfaces, %d heightmapped, %d applied, %d failed, %d ineligible, "
+                        "%d partial batches", worldstats.sourcebatches, worldstats.surfaces, worldstats.heightmappedsurfaces,
+                        worldstats.adaptedsurfaces, worldstats.failedsurfaces, worldstats.ineligiblesurfaces, worldstats.partialbatches);
+                conoutf(CON_INFO, "adaptive world mesh: %d original triangles, %d generated triangles, %d fallback triangles, %d ms, "
+                        "%.3f KiB GPU geometry",
+                        worldstats.originaltriangles, worldstats.adaptivetriangles, worldstats.fallbacktriangles, worldstats.generationmillis,
                         worldstats.memorybytes/1024.0f);
                 conoutf(CON_INFO, "adaptive world mesh: displacement bounds [%.8g, %.8g]", worldstats.mindisplacement,
                         worldstats.maxdisplacement);
+                loopi(worldstatistics::REASON_COUNT) if(worldstats.reasons[i])
+                    conoutf(CON_INFO, "adaptive world mesh: %d surface(s): %s", worldstats.reasons[i], reasonname(i));
                 if(adaptivemeshdebug >= 2)
                     conoutf(CON_INFO, "adaptive seam mesh: %d shared edges, %d constrained edges, %d constrained vertices, %d transition triangles, "
                             "%d material boundaries, %d UV boundaries", worldstats.sharededges, worldstats.constrainededges,
@@ -1601,7 +1782,7 @@ namespace renderer
                 for(int i = 0; i < elements;)
                 {
                     const elementset &element = va->texelems[i];
-                    if(!element.adaptive || !element.length)
+                    if((heightshader && !element.adaptive) || !element.length)
                     {
                         offset += element.length;
                         ++i;
@@ -1639,9 +1820,16 @@ namespace renderer
                         continue;
                     }
 
+                    switch(element.adaptivestate)
+                    {
+                        case DEBUG_APPLIED: gle::colorub(64, 255, 64); break;
+                        case DEBUG_PARTIAL: gle::colorub(255, 224, 32); break;
+                        case DEBUG_FAILED: gle::colorub(255, 48, 48); break;
+                        default: gle::colorub(144, 144, 144); break;
+                    }
                     int length = element.length;
                     ushort minvert = element.minvert, maxvert = element.maxvert;
-                    while(++i < elements && va->texelems[i].adaptive && va->texelems[i].length)
+                    while(++i < elements && va->texelems[i].adaptivestate == element.adaptivestate && va->texelems[i].length)
                     {
                         const elementset &next = va->texelems[i];
                         length += next.length;
