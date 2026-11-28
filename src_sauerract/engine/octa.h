@@ -8,7 +8,8 @@ struct elementset
         struct { uchar orient, layer; };
         ushort reuse;
     };
-    ushort length, minvert, maxvert;
+    uint length;
+    ushort minvert, maxvert;
     bool adaptive;
     uchar adaptivestate;
 };
@@ -170,7 +171,8 @@ struct vtxarray
     vector<vtxarray *> children;
     vtxarray *next, *rnext;  // linked list of visible VOBs
     vertex *vdata;           // vertex data
-    ushort voffset, eoffset, skyoffset, decaloffset; // offset into vertex data
+    ushort voffset, skyoffset, decaloffset; // offset into vertex data
+    uint eoffset; // element buffers may contain more than 65535 16-bit indices
     ushort *edata, *skydata, *decaldata; // vertex indices
     GLuint vbuf, ebuf, skybuf, decalbuf, grassBuf; // VBOs
     ushort minvert, maxvert; // DRE info

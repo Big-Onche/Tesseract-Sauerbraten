@@ -119,6 +119,7 @@ static vtxarray *vasort[VASORTSIZE];
 static inline void addvisibleva(vtxarray *va)
 {
     float dist = vadist(va, camera1->o);
+    renderer::adaptivemesh::update(va, camera1->o);
     va->distance = int(dist); /*cv.dist(camera1->o) - va->size*SQRT3/2*/
 
     int hash = clamp(int(dist*VASORTSIZE/worldsize), 0, VASORTSIZE-1);
@@ -1617,7 +1618,7 @@ static void renderbatch(renderstate &cur, int pass, geombatch &b)
     gbatches++;
     for(geombatch *curbatch = &b;; curbatch = &geombatches[curbatch->batch])
     {
-        ushort len = curbatch->es.length;
+        GLsizei len = curbatch->es.length;
         if(len)
         {
             drawtris(len, (ushort *)0 + curbatch->va->eoffset + curbatch->offset, curbatch->es.minvert, curbatch->es.maxvert);
@@ -2440,7 +2441,7 @@ static void renderdecalbatch(decalrenderer &cur, int pass, decalbatch &b)
     gbatches++;
     for(decalbatch *curbatch = &b;; curbatch = &decalbatches[curbatch->batch])
     {
-        ushort len = curbatch->es.length;
+        GLsizei len = curbatch->es.length;
         if(len)
         {
             drawtris(len, (ushort *)0 + curbatch->va->decaloffset + curbatch->offset, curbatch->es.minvert, curbatch->es.maxvert);

@@ -35,6 +35,8 @@ VARFP(adaptivemesh, 0, 0, 1, { renderer::adaptivemesh::invalidate(); allchanged(
 FVARFP(adaptivemesherror, 0.0f, 0.002f, 1.0f, { renderer::adaptivemesh::invalidate(); allchanged(); });
 VARFP(adaptivemeshmaxtris, 2, 8192, 1<<20, { renderer::adaptivemesh::invalidate(); allchanged(); });
 FVARFP(adaptivemeshfilter, 0.0f, 0.0f, 8.0f, { renderer::adaptivemesh::invalidate(); allchanged(); });
+FVARP(adaptivemeshdistance, 0.0f, 128.0f, 1.0e6f);
+FVARP(adaptivemeshfadedistance, 0.0f, 32.0f, 1.0e6f);
 // 0 off, 1 adaptive triangle outlines, 2 displacement height maps.
 VARP(adaptivemeshdebug, 0, 0, 2);
 extern bvec outlinecolour;
@@ -204,14 +206,40 @@ namespace renderer
                     : indices(indices), coverage(coverage), sourceindices(sourceindices), adaptive(adaptive), cachehit(cachehit) {}
             };
 
+            struct fadedvertex
+            {
+                int index;
+                vec base, displaced;
+
+                fadedvertex(int index, const vec &base, const vec &displaced) : index(index), base(base), displaced(displaced) {}
+            };
+
+            struct cachedelement
+            {
+                std::vector<ushort> adaptiveindices, originalindices;
+            };
+
+            struct regioncache
+            {
+                std::vector<fadedvertex> vertices;
+                std::vector<cachedelement> elements;
+                int indexcapacity, activeindices, originalindices;
+                int updatedmillis, positionstate;
+                bool active;
+
+                regioncache() : indexcapacity(0), activeindices(0), originalindices(0), updatedmillis(-1), positionstate(-1), active(true) {}
+            };
+
             static std::vector<materialmesh> materialmeshes;
+            static std::map<vtxarray *, regioncache> regioncaches;
             static std::map<boundarykey, boundaryinfo> worldboundaries;
             static std::vector<batchrequest> worldbatches;
-            static std::map<const vector<ushort> *, int> worldbatchbudgets;
+            static std::vector<fadedvertex> worldfadedvertices;
             static int worldsourcevertices = 0;
             static worldstatistics worldstats;
             static bool worldboundsvalid = false;
             static vec worldboundsmin, worldboundsmax;
+            static int dynamicreportmillis = 0, dynamicreporthash = -1;
 
             static int edge(const point &a, const point &b, const point &c)
             {
@@ -1299,6 +1327,7 @@ namespace renderer
         void invalidate()
         {
             materialmeshes.clear();
+            regioncaches.clear();
         }
 
         bool conforming()
@@ -1312,7 +1341,7 @@ namespace renderer
             worldstats.reset();
             worldboundaries.clear();
             worldbatches.clear();
-            worldbatchbudgets.clear();
+            worldfadedvertices.clear();
             worldsourcevertices = 0;
         }
 
@@ -1375,31 +1404,6 @@ namespace renderer
 
         void prepareworld()
         {
-            int fixedindices = 0, adaptivesourcetriangles = 0, adaptivebatches = 0;
-            float totalcoverage = 0.0f;
-            for(size_t i = 0; i < worldbatches.size(); ++i)
-            {
-                const batchrequest &request = worldbatches[i];
-                if(request.adaptive)
-                {
-                    totalcoverage += request.coverage;
-                    adaptivesourcetriangles += request.sourceindices/3;
-                    adaptivebatches++;
-                }
-                else fixedindices += request.sourceindices;
-            }
-            if(adaptivebatches && totalcoverage > 0.0f)
-            {
-                int indexcapacity = max((USHRT_MAX - min(fixedindices, int(USHRT_MAX)))/3, 0);
-                int vertexcapacity = max(USHRT_MAX - worldsourcevertices, 0);
-                int trianglecapacity = min(indexcapacity, vertexcapacity);
-                int clippingreserve = min(trianglecapacity/2, adaptivesourcetriangles*2);
-                int detailcapacity = max(trianglecapacity - clippingreserve, adaptivebatches*2);
-                int tilebudget = clamp(int(detailcapacity/totalcoverage), 2, adaptivemeshmaxtris);
-                for(size_t i = 0; i < worldbatches.size(); ++i)
-                    if(worldbatches[i].adaptive) worldbatchbudgets[worldbatches[i].indices] = tilebudget;
-            }
-
             for(std::map<boundarykey, boundaryinfo>::iterator entry = worldboundaries.begin(); entry != worldboundaries.end(); ++entry)
             {
                 boundaryinfo &boundary = entry->second;
@@ -1461,9 +1465,7 @@ namespace renderer
             }
 
             int availablevertices = max(USHRT_MAX - vertices.length(), 0);
-            std::map<const vector<ushort> *, int>::const_iterator allocation = worldbatchbudgets.find(&indices);
-            int tilebudget = allocation != worldbatchbudgets.end() ? allocation->second : adaptivemeshmaxtris;
-            const mesh &geometry = budgetmesh(material, tilebudget);
+            const mesh &geometry = budgetmesh(material, adaptivemeshmaxtris);
             if(geometry.indices.empty())
             {
                 worldstats.failedsurfaces += originaltriangles;
@@ -1474,6 +1476,7 @@ namespace renderer
             }
 
             std::vector<::vertex> projectedvertices;
+            std::vector<vec> projectedbases;
             std::vector<uint> projectedindices;
             std::vector<ushort> fallbackindices;
             std::map<projectedkey, uint> vertexmap;
@@ -1547,6 +1550,7 @@ namespace renderer
                                     ::vertex output;
                                     output.pos = vec(source[0]->pos).mul(weights.x).add(vec(source[1]->pos).mul(weights.y))
                                         .add(vec(source[2]->pos).mul(weights.z));
+                                    vec baseposition(output.pos);
                                     bool constrained = constrainvertex(output.pos, source) || repeatboundary(clipped.uv, geometry);
                                     vec displacementnormal = decodednormal(source[0]->norm).mul(weights.x)
                                         .add(decodednormal(source[1]->norm).mul(weights.y)).add(decodednormal(source[2]->norm).mul(weights.z));
@@ -1579,6 +1583,7 @@ namespace renderer
                                     }
                                     uint outputindex = uint(projectedvertices.size());
                                     projectedvertices.push_back(output);
+                                    projectedbases.push_back(baseposition);
                                     vertexmap[key] = outputindex;
                                     addedkeys.push_back(key);
                                     polygonindices.push_back(outputindex);
@@ -1617,6 +1622,7 @@ namespace renderer
                 {
                     for(size_t i = 0; i < addedkeys.size(); ++i) vertexmap.erase(addedkeys[i]);
                     projectedvertices.resize(vertexstart);
+                    projectedbases.resize(vertexstart);
                     projectedindices.resize(indexstart);
                     worldstats.constrainedvertices = constrainedstart;
                     worldstats.transitiontriangles = transitionstart;
@@ -1673,7 +1679,11 @@ namespace renderer
 
             generateframes(projectedvertices, projectedindices);
             int vertexbase = vertices.length();
-            for(size_t i = 0; i < projectedvertices.size(); ++i) vertices.add(projectedvertices[i]);
+            for(size_t i = 0; i < projectedvertices.size(); ++i)
+            {
+                vertices.add(projectedvertices[i]);
+                worldfadedvertices.push_back(fadedvertex(vertexbase + int(i), projectedbases[i], projectedvertices[i].pos));
+            }
             indices.setsize(0);
             for(size_t i = 0; i < projectedindices.size(); ++i) indices.add(ushort(vertexbase + projectedindices[i]));
             for(size_t i = 0; i < fallbackindices.size(); ++i) indices.add(fallbackindices[i]);
@@ -1714,6 +1724,7 @@ namespace renderer
         void endworld(vector<::vertex> &vertices, vtxarray *va)
         {
             (void)vertices;
+            if(va && !worldfadedvertices.empty()) regioncaches[va].vertices = worldfadedvertices;
             if(worldboundsvalid && va)
             {
                 va->geommin.min(ivec(int(floorf(worldboundsmin.x)), int(floorf(worldboundsmin.y)), int(floorf(worldboundsmin.z))));
@@ -1737,6 +1748,160 @@ namespace renderer
                             "%d material boundaries, %d UV boundaries", worldstats.sharededges, worldstats.constrainededges,
                             worldstats.constrainedvertices, worldstats.transitiontriangles, worldstats.materialboundaries, worldstats.uvboundaries);
             }
+        }
+
+        void cacheelement(vtxarray *va, int index, const vector<ushort> &adaptiveindices, const vector<ushort> &originalindices)
+        {
+            if(!va || index < 0) return;
+            std::map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
+            if(found == regioncaches.end()) return;
+            regioncache &cache = found->second;
+            if(cache.elements.size() <= size_t(index)) cache.elements.resize(index + 1);
+            cachedelement &element = cache.elements[index];
+            if(adaptiveindices.length())
+                element.adaptiveindices.assign(adaptiveindices.getbuf(), adaptiveindices.getbuf() + adaptiveindices.length());
+            else element.adaptiveindices.clear();
+            if(originalindices.length())
+                element.originalindices.assign(originalindices.getbuf(), originalindices.getbuf() + originalindices.length());
+            else element.originalindices.clear();
+            cache.activeindices += adaptiveindices.length();
+            cache.originalindices += originalindices.length();
+        }
+
+        void finishworld(vtxarray *va, int indexcapacity)
+        {
+            if(!va) return;
+            std::map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
+            if(found == regioncaches.end()) return;
+            found->second.indexcapacity = indexcapacity;
+        }
+
+        static void selectindices(vtxarray *va, regioncache &cache, bool active)
+        {
+            if(!va->edata || !va->ebuf || !va->texelems) return;
+            ushort *output = va->edata + va->eoffset;
+            int offset = 0;
+            for(size_t i = 0; i < cache.elements.size(); ++i)
+            {
+                const cachedelement &cached = cache.elements[i];
+                const std::vector<ushort> &indices = active && va->texelems[i].adaptive ? cached.adaptiveindices : cached.originalindices;
+                va->texelems[i].minvert = USHRT_MAX;
+                va->texelems[i].maxvert = 0;
+                for(size_t index = 0; index < indices.size(); ++index)
+                {
+                    ushort vertex = indices[index] + va->voffset;
+                    output[offset + index] = vertex;
+                    va->texelems[i].minvert = min(va->texelems[i].minvert, vertex);
+                    va->texelems[i].maxvert = max(va->texelems[i].maxvert, vertex);
+                }
+                va->texelems[i].length = uint(indices.size());
+                offset += int(indices.size());
+            }
+            if(offset < cache.indexcapacity) memset(output + offset, 0, (cache.indexcapacity - offset)*sizeof(ushort));
+
+            int element = 0;
+            va->tris = 0;
+            loopi(va->texs) va->tris += va->texelems[element++].length/3;
+            va->blendtris = 0;
+            loopi(va->blends) va->blendtris += va->texelems[element++].length/3;
+            va->alphabacktris = 0;
+            loopi(va->alphaback) va->alphabacktris += va->texelems[element++].length/3;
+            va->alphafronttris = 0;
+            loopi(va->alphafront) va->alphafronttris += va->texelems[element++].length/3;
+            va->refracttris = 0;
+            loopi(va->refract) va->refracttris += va->texelems[element++].length/3;
+            va->alphatris = va->alphabacktris + va->alphafronttris + va->refracttris;
+
+            gle::bindebo(va->ebuf);
+            glBufferSubData_(GL_ELEMENT_ARRAY_BUFFER, va->eoffset*sizeof(ushort), cache.indexcapacity*sizeof(ushort), output);
+            gle::clearebo();
+            cache.active = active;
+        }
+
+        static void reportdynamicstatistics()
+        {
+            if(adaptivemeshdebug < 1 || totalmillis - dynamicreportmillis < 250) return;
+            int active = 0, vertices = 0, triangles = 0, batches = 0, fallback = 0;
+            size_t memory = 0;
+            for(std::map<vtxarray *, regioncache>::const_iterator entry = regioncaches.begin(); entry != regioncaches.end(); ++entry)
+            {
+                const vtxarray *va = entry->first;
+                const regioncache &cache = entry->second;
+                memory += cache.vertices.size()*sizeof(::vertex) + cache.indexcapacity*sizeof(ushort);
+                if(cache.active)
+                {
+                    active++;
+                    vertices += int(cache.vertices.size());
+                    for(size_t i = 0; i < cache.elements.size(); ++i) if(va->texelems && va->texelems[i].adaptive)
+                    {
+                        triangles += int(cache.elements[i].adaptiveindices.size()/3);
+                        batches++;
+                    }
+                }
+                else for(size_t i = 0; i < cache.elements.size(); ++i) if(va->texelems && va->texelems[i].adaptive)
+                    fallback += int(cache.elements[i].originalindices.size()/3);
+            }
+            uint hash = uint(active) ^ (uint(vertices)<<1) ^ (uint(triangles)<<3) ^ (uint(batches)<<5) ^ (uint(fallback)<<7);
+            if(int(hash) != dynamicreporthash)
+            {
+                conoutf(CON_INFO, "adaptive regions: %d active, %d cached, %d active vertices, %d active triangles, %d rendering batches, "
+                        "%.3f KiB cached GPU geometry, %d distance fallback surfaces, 0 index-capacity rejections", active,
+                        int(regioncaches.size()), vertices, triangles, batches, memory/1024.0f, fallback);
+                dynamicreporthash = int(hash);
+            }
+            dynamicreportmillis = totalmillis;
+        }
+
+        void update(vtxarray *va, const vec &position)
+        {
+            std::map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
+            if(found == regioncaches.end() || found->second.updatedmillis == totalmillis) return;
+            regioncache &cache = found->second;
+            cache.updatedmillis = totalmillis;
+
+            float maximum = max(adaptivemeshdistance, 0.0f), fadewidth = min(max(adaptivemeshfadedistance, 0.0f), maximum);
+            float regiondistance = position.dist_to_bb(va->geommin, va->geommax);
+            bool active = maximum > 0.0f && regiondistance <= maximum;
+            if(active != cache.active) selectindices(va, cache, active);
+            reportdynamicstatistics();
+            if(!active)
+            {
+                cache.positionstate = 0;
+                return;
+            }
+            if(cache.vertices.empty() || !va->vdata || !va->vbuf) return;
+
+            float fullradius = maximum - fadewidth;
+            float farthest = 0.0f;
+            loopi(8)
+            {
+                vec corner(i&1 ? va->geommax.x : va->geommin.x, i&2 ? va->geommax.y : va->geommin.y,
+                           i&4 ? va->geommax.z : va->geommin.z);
+                farthest = max(farthest, position.dist(corner));
+            }
+            int positionstate = farthest <= fullradius ? 2 : 1;
+            if(positionstate == 2 && cache.positionstate == 2) return;
+            int firstvertex = INT_MAX, lastvertex = -1;
+            for(size_t i = 0; i < cache.vertices.size(); ++i)
+            {
+                const fadedvertex &vertex = cache.vertices[i];
+                float distance = position.dist(vertex.base), fade = fadewidth > 0.0f ? clamp((maximum - distance)/fadewidth, 0.0f, 1.0f) :
+                             (distance <= fullradius ? 1.0f : 0.0f);
+                va->vdata[va->voffset + vertex.index].pos = vec(vertex.base).add(vec(vertex.displaced).sub(vertex.base).mul(fade));
+                firstvertex = min(firstvertex, vertex.index);
+                lastvertex = max(lastvertex, vertex.index);
+            }
+            if(lastvertex < firstvertex) return;
+            gle::bindvbo(va->vbuf);
+            glBufferSubData_(GL_ARRAY_BUFFER, (va->voffset + firstvertex)*sizeof(::vertex), (lastvertex - firstvertex + 1)*sizeof(::vertex),
+                             &va->vdata[va->voffset + firstvertex]);
+            gle::clearvbo();
+            cache.positionstate = positionstate;
+        }
+
+        void remove(vtxarray *va)
+        {
+            regioncaches.erase(va);
         }
 
         void renderdebug()

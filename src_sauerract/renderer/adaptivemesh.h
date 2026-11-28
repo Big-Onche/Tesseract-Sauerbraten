@@ -6,6 +6,7 @@
 #include <vector>
 
 extern int adaptivemesh;
+extern float adaptivemeshdistance, adaptivemeshfadedistance;
 
 namespace renderer
 {
@@ -80,6 +81,10 @@ namespace renderer
         bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices,
                          int &debugstate);
         void endworld(vector<::vertex> &vertices, vtxarray *va);
+        void cacheelement(vtxarray *va, int index, const vector<ushort> &adaptiveindices, const vector<ushort> &originalindices);
+        void finishworld(vtxarray *va, int indexcapacity);
+        void update(vtxarray *va, const vec &position);
+        void remove(vtxarray *va);
         void renderdebug();
         float displacementmargin();
         const mesh &lastmesh();

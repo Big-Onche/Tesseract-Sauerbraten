@@ -271,7 +271,7 @@ static inline uint hthash(const decalkey &k)
 
 struct sortval
 {
-     vector<ushort> tris;
+     vector<ushort> tris, originaltris;
      bool adaptive;
      uchar adaptivestate;
 
@@ -473,16 +473,19 @@ struct vacollect : verthash
         enumeratekt(indices, sortkey, k, sortval, t,
         {
             VSlot &vslot = lookupvslot(k.tex, false);
+            t.originaltris = t.tris;
             int oldlength = t.tris.length();
-            int maxindices = USHRT_MAX - (worldtris - oldlength);
             VSlot *layer = k.layertex != USHRT_MAX ? &lookupvslot(k.layertex, false) : NULL;
             int adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
-            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, maxindices, adaptivestate);
+            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, INT_MAX, adaptivestate);
             t.adaptive = adaptive;
             t.adaptivestate = adaptivestate;
             if(adaptive) worldtris += t.tris.length() - oldlength;
         });
         renderer::adaptivemesh::endworld(verts, va);
+        int indexcapacity = worldtris, originalworldtris = 0;
+        enumeratekt(indices, sortkey, k, sortval, t, { originalworldtris += t.originaltris.length(); });
+        indexcapacity = max(indexcapacity, originalworldtris);
 
         va->verts = verts.length();
         va->tris = worldtris/3;
@@ -495,7 +498,7 @@ struct vacollect : verthash
         if(va->verts)
         {
             if(vbosize[VBO_VBUF] + verts.length() > maxvbosize ||
-               vbosize[VBO_EBUF] + worldtris > USHRT_MAX ||
+               vbosize[VBO_EBUF] + indexcapacity > maxvbosize ||
                vbosize[VBO_SKYBUF] + skytris > USHRT_MAX ||
                vbosize[VBO_DECALBUF] + decaltris > USHRT_MAX)
                 flushvbo();
@@ -556,7 +559,8 @@ struct vacollect : verthash
         if(va->texs)
         {
             va->texelems = new elementset[va->texs];
-            ushort *edata = (ushort *)addvbo(va, VBO_EBUF, worldtris, sizeof(ushort)), *curbuf = edata;
+            ushort *edata = (ushort *)addvbo(va, VBO_EBUF, indexcapacity, sizeof(ushort)), *curbuf = edata;
+            memset(edata, 0, indexcapacity*sizeof(ushort));
             loopv(texs)
             {
                 const sortkey &k = texs[i];
@@ -569,6 +573,7 @@ struct vacollect : verthash
                 e.envmap = k.envmap;
                 e.adaptive = t.adaptive;
                 e.adaptivestate = t.adaptivestate;
+                renderer::adaptivemesh::cacheelement(va, i, t.tris, t.originaltris);
                 ushort *startbuf = curbuf;
                 e.minvert = USHRT_MAX;
                 e.maxvert = 0;
@@ -603,6 +608,7 @@ struct vacollect : verthash
                 loopvj(slot.sts) va->texmask |= 1<<slot.sts[j].type;
                 if(slot.shader->type&SHADER_ENVMAP) va->texmask |= 1<<TEX_ENVMAP;
             }
+            renderer::adaptivemesh::finishworld(va, indexcapacity);
         }
 
         va->alphatris = va->alphabacktris + va->alphafronttris + va->refracttris;
@@ -1232,6 +1238,7 @@ vtxarray *newva(const ivec &o, int size)
 void destroyva(vtxarray *va, bool reparent)
 {
     renderer::worldbvh::invalidate(va);
+    renderer::adaptivemesh::remove(va);
     wverts -= va->verts;
     wtris -= va->tris + va->blends + va->alphatris + va->decaltris;
     allocva--;
