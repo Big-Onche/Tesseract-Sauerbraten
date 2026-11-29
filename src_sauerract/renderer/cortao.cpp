@@ -28,7 +28,7 @@ namespace renderer
         VARP(cortaoquality, 0, 1, 4);
         FVAR(cortaoradius, 0.01f, 7.0f, 256.0f);
         FVAR(cortaomaxscreenratio, 0.01f, 0.2f, 0.5f);
-        FVARR(cortaostrength, 0.0f, 2.0f, 4.0f);
+        FVARR(cortaostrength, 0.0f, 1.0f, 4.0f);
         FVAR(cortaomipbias, -8.0f, -4.0f, 2.0f);
         FVAR(cortaonormalbias, 0.0f, 1.0f, 4.0f);
         FVAR(cortaoslopecompensation, 1.0f, 4.0f, 16.0f);
@@ -225,7 +225,7 @@ namespace renderer
 
         static const char *loadlut()
         {
-            static const char *filename = "packages/sauerract/cortao/24x24x16x16_R16_UINT.bin";
+            static const char *filename = "sauerract/cortao/24x24x16x16_R16_UINT.bin";
             static const int elements = 24*24*16, bytes = elements*sizeof(ushort);
             static string error;
             stream *file = openfile(filename, "rb");

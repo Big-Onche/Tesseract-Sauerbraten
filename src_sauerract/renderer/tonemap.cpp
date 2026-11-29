@@ -51,7 +51,7 @@ namespace renderer
         {
             if(lutattempted) return tonylut != 0;
             lutattempted = true;
-            stream *file = openfile("packages/sauerract/tonymmf.dds", "rb");
+            stream *file = openfile("sauerract/tonymmf.dds", "rb");
             if(!file)
             {
                 conoutf(CON_WARN, "postfx: Tony McMapface LUT is missing; using ACES Fitted");
