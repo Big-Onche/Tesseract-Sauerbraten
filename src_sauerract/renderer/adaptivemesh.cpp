@@ -40,6 +40,7 @@ extern int smbbcull, smdistcull;
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 
 extern int filltjoints;
 
@@ -54,6 +55,7 @@ namespace renderer
         static void generationchanged(bool rebuild);
         static void pendinggenerationchanged();
         static void scalechanged();
+        static void seamfadechanged();
     }
 }
 
@@ -69,8 +71,9 @@ FVARP(adaptivemeshdistance, 0.0f, 128.0f, 1.0e6f);
 FVARP(adaptivemeshfadedistance, 0.0f, 96.0f, 1.0e6f);
 FVARP(adaptivemeshhysteresis, 0.0f, 0.0f, 1.0e6f);
 FVARP(adaptivemeshprefetchdistance, 0.0f, 0.0f, 1.0e6f);
-// 0 off, 1 adaptive triangle outlines, 2 displacement height maps.
-VARP(adaptivemeshdebug, 0, 0, 2);
+FVARFP(adaptivemeshseamfade, 0.0f, 4.0f, 1024.0f, renderer::adaptivemesh::seamfadechanged());
+// 0 off, 1 adaptive triangle outlines, 2 displacement height maps, 3 seam edges.
+VARP(adaptivemeshdebug, 0, 0, 3);
 VAR(adaptivemeshprofile, 0, 0, 1);
 VARP(adaptivemeshthreads, 0, 0, 64);
 extern bvec outlinecolour;
@@ -113,11 +116,6 @@ namespace renderer
             static mesh inspectedmesh;
             static statistics inspectedstats;
 
-            enum projectionfailure
-            {
-                REASON_NONE, REASON_INVALID_UV, REASON_DEGENERATE_NORMAL, REASON_VERTEX_LIMIT, REASON_INDEX_LIMIT, REASON_EMPTY_PROJECTION
-            };
-
             struct boundarypoint
             {
                 int64_t coordinate[3];
@@ -125,7 +123,7 @@ namespace renderer
                 boundarypoint() { coordinate[0] = coordinate[1] = coordinate[2] = 0; }
                 boundarypoint(const vec &position)
                 {
-                    loopk(3) coordinate[k] = int64_t(floor(position[k]*4096.0f + 0.5f));
+                    loopk(3) coordinate[k] = int64_t(floor(double(position[k])*4096.0 + 0.5));
                 }
 
                 bool operator<(const boundarypoint &other) const
@@ -153,11 +151,24 @@ namespace renderer
                     if(endpoints[1] < endpoints[0]) swap(endpoints[0], endpoints[1]);
                 }
 
-                bool operator<(const boundarykey &other) const
+                bool operator==(const boundarykey &other) const
                 {
-                    if(endpoints[0] < other.endpoints[0]) return true;
-                    if(other.endpoints[0] < endpoints[0]) return false;
-                    return endpoints[1] < other.endpoints[1];
+                    return endpoints[0] == other.endpoints[0] && endpoints[1] == other.endpoints[1];
+                }
+            };
+
+            struct boundaryhash
+            {
+                size_t operator()(const boundarypoint &point) const
+                {
+                    size_t hash = 2166136261u;
+                    loopk(3) hash = (hash ^ size_t(point.coordinate[k]))*16777619u;
+                    return hash;
+                }
+
+                size_t operator()(const boundarykey &key) const
+                {
+                    return (*this)(key.endpoints[0])*16777619u ^ (*this)(key.endpoints[1]);
                 }
             };
 
@@ -240,29 +251,26 @@ namespace renderer
                 }
             };
 
+            enum boundarypolicy
+            {
+                BOUNDARY_CONTINUOUS, BOUNDARY_ATTENUATE, BOUNDARY_VANILLA, BOUNDARY_REGION
+            };
+
             struct boundaryincident
             {
                 const sourcemesh *source;
                 vec2 uv[2];
-                vec normal;
+                bvec4 normal[2];
+                vec planenormal;
                 float scale, bias;
-                bool adaptive;
-
-                boundaryincident() : source(NULL), scale(0), bias(0), adaptive(false) {}
-            };
-
-            enum boundarypolicy
-            {
-                BOUNDARY_CONTINUOUS,
-                BOUNDARY_ATTENUATE
+                bool reversed;
             };
 
             struct boundaryinfo
             {
-                std::vector<boundaryincident> incidents;
-                boundarypolicy policy;
-
-                boundaryinfo() : policy(BOUNDARY_ATTENUATE) {}
+                boundaryincident incidents[2];
+                uint count = 0, adaptive = 0;
+                boundarypolicy policy = BOUNDARY_ATTENUATE;
             };
 
             struct surfaceregistration
@@ -277,10 +285,11 @@ namespace renderer
 
             struct instance
             {
-                // The spare components hold amplitude, bias and the integer UV origin.
+                // The spare components hold amplitude, bias and the material UV offset.
                 vec4 origin, tangent, bitangent, normal;
+                vec2 tile;
             };
-            static_assert(sizeof(instance) == 4*sizeof(vec4), "ADM instance attribute layout");
+            static_assert(offsetof(instance, tile) == 4*sizeof(vec4), "ADM instance attribute layout");
 
             struct instancebounds
             {
@@ -310,14 +319,8 @@ namespace renderer
 
             struct instancebucket
             {
-                struct placement
-                {
-                    instance transform;
-                    int triangle;
-                };
-
                 instancebounds bounds;
-                std::vector<placement> instances;
+                std::vector<instance> instances;
             };
 
             using instancebuckets = std::map<std::tuple<bool, int, int, int>, instancebucket>;
@@ -343,10 +346,11 @@ namespace renderer
                 std::shared_ptr<sourceentry> source;
                 const Texture *heighttexture = NULL;
                 vec4 sgen[3], tgen[3];
-                std::vector<uchar> edges;
+                vec2 texelcenter;
+                std::vector<ushort> edges;
                 int first = 0;
                 float scale = 0, bias = 0;
-                bool instanceable = false;
+                bool instanceable = false, authoredprojection = true;
                 debugstate state = DEBUG_INELIGIBLE;
 
                 vec2 uv(const vec &position, int dimension) const
@@ -362,7 +366,9 @@ namespace renderer
                 std::vector<cachedelement> elements;
                 std::vector<instance> instances;
                 std::vector<elementset> draws;
+                std::vector<std::pair<uint, bool>> debugvertices;
                 size_t projectedbytes = 0, partialtiles = 0, boundaryindices = 0, visitedtriangles = 0;
+                size_t correctedvertices = 0, insertedvertices = 0, seamtriangles = 0;
                 uint64_t ticks = 0;
                 uint maxvert = 0;
             };
@@ -374,6 +380,8 @@ namespace renderer
                 regiongeometry mesh;
                 std::unique_ptr<geometryprofile::measurements> profile;
                 uint voffset = 0;
+                float seamfade = 0;
+                bool debugseams = false;
             };
 
             struct regioncache
@@ -381,6 +389,8 @@ namespace renderer
                 std::vector<surfacebatch> batches;
                 std::vector<cachedelement> elements;
                 std::vector<elementset> authored, draws;
+                std::vector<std::pair<::vertex, bool>> debugvertices;
+                size_t seamcount = 0, correctedvertices = 0, insertedvertices = 0, seamtriangles = 0;
                 std::shared_ptr<regionjob> job;
                 GLuint buffers[3] = {};
                 GLuint authoredvbo = 0, authoredebo = 0;
@@ -396,7 +406,6 @@ namespace renderer
 
             static std::unordered_map<const vtxarray *, regioncache> regioncaches;
             static uint64_t shadowrevision = 0;
-            static std::map<boundarykey, boundaryinfo> worldboundaries;
             static std::vector<surfaceregistration> surfaces;
             static float builddisplacementmargin = 0;
             static std::unordered_map<vtxarray *, float> candidates;
@@ -1230,6 +1239,7 @@ namespace renderer
                 size_t meshes = 0, vertices = 0, triangles = 0, sourcebytes = 0, diskbytes = 0;
                 size_t sourcegpu = 0, allocations = 0, complete = 0, partial = 0, instancegpu = 0, groupram = 0;
                 size_t boundarytriangles = 0, boundarygpu = 0, descriptorram = 0;
+                size_t seams = 0, corrected = 0, inserted = 0, extra = 0;
                 uint64_t generation = 0;
                 std::set<const sourceentry *> entries;
                 for(const auto &entry : sourcecache)
@@ -1238,6 +1248,10 @@ namespace renderer
                 for(const auto &region : regioncaches)
                 {
                     const regioncache &cache = region.second;
+                    seams += cache.seamcount;
+                    corrected += cache.correctedvertices;
+                    inserted += cache.insertedvertices;
+                    extra += cache.seamtriangles;
                     complete += cache.instancecount;
                     partial += cache.partialtiles;
                     instancegpu += cache.instancecount*sizeof(instance);
@@ -1246,7 +1260,7 @@ namespace renderer
                     generation += cache.generationticks;
                     descriptorram += cache.batches.capacity()*sizeof(surfacebatch) +
                                      (cache.authored.capacity() + cache.draws.capacity())*sizeof(elementset);
-                    for(const surfacebatch &batch : cache.batches) descriptorram += batch.edges.capacity();
+                    for(const surfacebatch &batch : cache.batches) descriptorram += batch.edges.capacity()*sizeof(ushort);
                     for(const cachedelement &element : cache.elements)
                     {
                         if(element.source) entries.insert(element.source.get());
@@ -1279,6 +1293,8 @@ namespace renderer
                         "%.3f MiB descriptor RAM, %.3f MiB peak projection memory",
                         uint(boundarytriangles), boundarygpu/1048576.0, descriptorram/1048576.0,
                         buildstats.peakprojection/1048576.0);
+                conoutf(CON_INFO, "adaptive seams: %u classified for correction, %u corrected vertices, "
+                        "%u inserted vertices, %u refinement triangles", uint(seams), uint(corrected), uint(inserted), uint(extra));
                 conoutf(CON_INFO, "adaptive streaming: %u regions ready, %u jobs preparing, %.0f source triangles visited in %.0f jobs",
                         uint(resident.size()), uint(preparing.size()), double(streamedtriangles), double(streamedjobs));
                 conoutf(CON_INFO, "adaptive ACM: %u ms loading, %u ms HMM, %u ms total build", buildstats.loading, buildstats.generating,
@@ -1507,8 +1523,10 @@ namespace renderer
                 vec2 uv;
                 float height;
                 uint source;
+                uchar edges, acmedges;
 
-                clipvertex(const vec2 &uv, float height, uint source = UINT_MAX) : uv(uv), height(height), source(source) {}
+                clipvertex(const vec2 &uv, float height, uint source = UINT_MAX, uchar edges = 0, uchar acmedges = 0)
+                    : uv(uv), height(height), source(source), edges(edges), acmedges(acmedges) {}
             };
 
             struct projectedkey
@@ -1548,59 +1566,74 @@ namespace renderer
                 }
             };
 
-            static float uvarea(const vec2 &a, const vec2 &b, const vec2 &c)
+            static double uvarea(const vec2 &a, const vec2 &b, const vec2 &c)
             {
-                return (b.x - a.x)*(c.y - a.y) - (b.y - a.y)*(c.x - a.x);
+                return (double(b.x) - a.x)*(double(c.y) - a.y) - (double(b.y) - a.y)*(double(c.x) - a.x);
             }
 
-            static bool insideedge(const vec2 &p, const vec2 &a, const vec2 &b, float winding)
+            static void clipedge(std::vector<clipvertex> &polygon, std::vector<clipvertex> &output, const vec2 &a, const vec2 &b, float winding,
+                                 uchar edge, const clipvertex *acm)
             {
-                return uvarea(a, b, p)*winding >= -1e-7f;
-            }
-
-            static clipvertex edgeintersection(const clipvertex &a, const clipvertex &b, const vec2 &c, const vec2 &d)
-            {
-                vec2 ab = vec2(b.uv).sub(a.uv), cd = vec2(d).sub(c);
-                float denominator = ab.x*cd.y - ab.y*cd.x;
-                float amount = 0.0f;
-                if(fabsf(denominator) > 1e-12f)
-                {
-                    vec2 ca = vec2(c).sub(a.uv);
-                    amount = clamp((ca.x*cd.y - ca.y*cd.x)/denominator, 0.0f, 1.0f);
-                }
-                return clipvertex(vec2(a.uv).add(vec2(ab).mul(amount)), a.height + (b.height - a.height)*amount);
-            }
-
-            static void clipedge(std::vector<clipvertex> &polygon, std::vector<clipvertex> &output, const vec2 &a, const vec2 &b, float winding)
-            {
-                if(polygon.empty()) return;
                 output.clear();
                 clipvertex previous = polygon.back();
-                bool previousinside = insideedge(previous.uv, a, b, winding);
-                for(size_t i = 0; i < polygon.size(); ++i)
+                double previousside = uvarea(a, b, previous.uv)*winding;
+                for(clipvertex current : polygon)
                 {
-                    const clipvertex &current = polygon[i];
-                    bool currentinside = insideedge(current.uv, a, b, winding);
-                    if(currentinside != previousinside) output.push_back(edgeintersection(previous, current, a, b));
-                    if(currentinside) output.push_back(current);
+                    double currentside = uvarea(a, b, current.uv)*winding;
+                    if((previousside < 0 && currentside > 0) || (previousside > 0 && currentside < 0))
+                    {
+                        uchar shared = previous.acmedges & current.acmedges;
+                        const clipvertex *start = &previous, *end = &current;
+                        double ds = previousside, de = currentside;
+                        // Recover the original ACM segment even when an earlier plane shortened it.
+                        loopk(3) if(shared & (1 << k))
+                        {
+                            start = &acm[k];
+                            end = &acm[(k + 1)%3];
+                            ds = uvarea(a, b, start->uv)*winding;
+                            de = uvarea(a, b, end->uv)*winding;
+                            if(ds == de)
+                            {
+                                start = &previous;
+                                end = &current;
+                                ds = previousside;
+                                de = currentside;
+                            }
+                            break;
+                        }
+                        if(end->uv.x < start->uv.x || (end->uv.x == start->uv.x && end->uv.y < start->uv.y))
+                        {
+                            swap(start, end);
+                            swap(ds, de);
+                        }
+                        double t = clamp(ds/(ds - de), 0.0, 1.0);
+                        vec2 uv(float(start->uv.x + (double(end->uv.x) - start->uv.x)*t),
+                                float(start->uv.y + (double(end->uv.y) - start->uv.y)*t));
+                        output.emplace_back(uv, float(start->height + (double(end->height) - start->height)*t), UINT_MAX,
+                                            (previous.edges & current.edges) | edge, shared);
+                    }
+                    if(currentside >= 0)
+                    {
+                        if(currentside == 0) current.edges |= edge;
+                        output.push_back(current);
+                    }
                     previous = current;
-                    previousinside = currentinside;
+                    previousside = currentside;
                 }
                 polygon.swap(output);
             }
 
-            static void queryuvindex(const sourcemesh &geometry, uint index, const vec2 &tile, const vec2 *uv, float winding,
-                                     std::vector<uint> &triangles)
+            static void queryuvindex(const sourcemesh &geometry, uint index, const vec2 *uv, float winding, std::vector<uint> &triangles)
             {
                 const sourcemesh::uvnode &node = geometry.uvnodes[index];
-                vec2 lo = vec2(node.lo).add(tile), hi = vec2(node.hi).add(tile);
+                const vec2 &lo = node.lo, &hi = node.hi;
                 bool contained = true;
                 loopk(3)
                 {
                     const vec2 &a = uv[k], &b = uv[(k + 1)%3];
                     bool positivex = -(b.y - a.y)*winding >= 0, positivey = (b.x - a.x)*winding >= 0;
-                    if(!insideedge(vec2(positivex ? hi.x : lo.x, positivey ? hi.y : lo.y), a, b, winding)) return;
-                    contained &= insideedge(vec2(positivex ? lo.x : hi.x, positivey ? lo.y : hi.y), a, b, winding);
+                    if(uvarea(a, b, vec2(positivex ? hi.x : lo.x, positivey ? hi.y : lo.y))*winding < 0) return;
+                    contained &= uvarea(a, b, vec2(positivex ? lo.x : hi.x, positivey ? lo.y : hi.y))*winding > 0;
                 }
                 if(contained)
                 {
@@ -1615,39 +1648,44 @@ namespace renderer
                     {
                         uint index = geometry.uvtriangles[i];
                         vec2 points[3];
-                        loopk(3) points[k] = vec2(geometry.vertices[geometry.indices[index*3 + k]].uv).add(tile);
+                        loopk(3) points[k] = geometry.vertices[geometry.indices[index*3 + k]].uv;
                         uint flags = 0;
                         loopk(3)
                         {
                             const vec2 &a = uv[k], &b = uv[(k + 1)%3];
-                            uint inside = 0;
-                            loopj(3) inside += insideedge(points[j], a, b, winding);
+                            uint inside = 0, strict = 0;
+                            loopj(3)
+                            {
+                                double side = uvarea(a, b, points[j])*winding;
+                                inside += side >= 0;
+                                strict += side > 0;
+                            }
                             if(!inside) break;
                             flags |= 1 << k;
-                            if(inside == 3) flags |= 1 << (k + 3);
+                            if(strict == 3) flags |= 1 << (k + 3);
                         }
                         if((flags&7) == 7) triangles.push_back((index << 1) | uint(flags == 63));
                     }
                     return;
                 }
-                queryuvindex(geometry, index + 1, tile, uv, winding, triangles);
-                queryuvindex(geometry, node.right, tile, uv, winding, triangles);
+                queryuvindex(geometry, index + 1, uv, winding, triangles);
+                queryuvindex(geometry, node.right, uv, winding, triangles);
             }
 
-            static const std::vector<uint> &clippingcandidates(const std::shared_ptr<sourceentry> &source, const vec2 &tile, const vec2 *uv,
-                                                               float winding, std::vector<uint> &scratch)
+            static const std::vector<uint> &clippingcandidates(const std::shared_ptr<sourceentry> &source, const vec2 *uv, float winding,
+                                                               std::vector<uint> &scratch)
             {
                 struct configuration
                 {
                     std::weak_ptr<sourceentry> source;
-                    vec2 tile, uv[3];
+                    vec2 uv[3];
                     std::vector<uint> triangles;
                 };
                 static thread_local configuration cache[32];
-                uint64_t hash = hashword(hashword(fnvoffset, floatbits(tile.x)), floatbits(tile.y));
+                uint64_t hash = fnvoffset;
                 loopk(3) hash = hashword(hashword(hash, floatbits(uv[k].x)), floatbits(uv[k].y));
                 configuration &saved = cache[hash % (sizeof(cache)/sizeof(cache[0]))];
-                if(saved.source.lock() == source && saved.tile == tile && saved.uv[0] == uv[0] && saved.uv[1] == uv[1] && saved.uv[2] == uv[2])
+                if(saved.source.lock() == source && saved.uv[0] == uv[0] && saved.uv[1] == uv[1] && saved.uv[2] == uv[2])
                     return saved.triangles;
 
                 const sourcemesh &geometry = source->geometry;
@@ -1657,12 +1695,11 @@ namespace renderer
                     for(uint i = 0; i < geometry.indices.size()/3; ++i) scratch.push_back(i << 1);
                     return scratch;
                 }
-                queryuvindex(geometry, 0, tile, uv, winding, scratch);
+                queryuvindex(geometry, 0, uv, winding, scratch);
                 std::sort(scratch.begin(), scratch.end());
                 if(scratch.size() <= 4096)
                 {
                     saved.source = source;
-                    saved.tile = tile;
                     loopk(3) saved.uv[k] = uv[k];
                     saved.triangles = scratch;
                 }
@@ -1674,14 +1711,10 @@ namespace renderer
                 return bvec(normal).tonormal();
             }
 
-            static bool barycentric(const vec2 &point, const vec2 *triangle, vec &weights)
+            static vec barycentric(const vec2 &point, const vec2 *triangle, double area)
             {
-                float area = uvarea(triangle[0], triangle[1], triangle[2]);
-                if(fabsf(area) <= 1e-10f) return false;
-                weights.x = uvarea(triangle[1], triangle[2], point)/area;
-                weights.y = uvarea(triangle[2], triangle[0], point)/area;
-                weights.z = 1.0f - weights.x - weights.y;
-                return true;
+                return vec(float(uvarea(triangle[1], triangle[2], point)/area), float(uvarea(triangle[2], triangle[0], point)/area),
+                           float(uvarea(triangle[0], triangle[1], point)/area));
             }
 
             static void generateframes(std::vector<::vertex> &vertices, const std::vector<uint> &indices)
@@ -1731,156 +1764,79 @@ namespace renderer
                 return finitefloat(scale) && finitefloat(bias);
             }
 
-            static vec2 materialuv(const VSlot &vslot, const vec &position, int dimension)
+            static constexpr ushort seamedges = 7, invalidprojection = 1 << 6;
+            static constexpr int boundarypolicyshift = 7;
+
+            static void displacementtexgen(const VSlot &vslot, int dim, vec4 &sgen, vec4 &tgen)
             {
-                vec4 sgen, tgen;
-                calctexgen(vslot, dimension, sgen, tgen);
-                return vec2(sgen.dot(position), tgen.dot(position));
+                if(!(vslot.slot->shader->type&SHADER_TRIPLANAR))
+                {
+                    calctexgen(vslot, dim, sgen, tgen);
+                    return;
+                }
+                // Select the authored face axis in the triplanar shader's projection.
+                Texture *texture = vslot.slot->sts[0].t;
+                float scale = TEX_SCALE/vslot.scale;
+                sgen = tgen = vec4(0, 0, 0, 0);
+                sgen[dim == 0 ? 1 : 0] = scale/texture->xs;
+                tgen[dim == 2 ? 1 : 2] = (dim == 2 ? scale : -scale)/texture->ys;
             }
 
-            static bool closeuv(const vec2 &a, const vec2 &b)
+            static void triangleuv(const surfacebatch &batch, const ::vertex *const *source, vec2 *uv)
             {
-                return fabsf(a.x - b.x) <= 1e-5f && fabsf(a.y - b.y) <= 1e-5f;
+                int dim = clamp(int(source[0]->tc.z), 0, 2);
+                loopk(3)
+                {
+                    uv[k] = batch.authoredprojection ? vec2(source[k]->tc.x, source[k]->tc.y) : batch.uv(source[k]->pos, dim);
+                    uv[k].sub(batch.texelcenter);
+                }
             }
 
-            static bool pointonsegment(const vec &point, const vec &a, const vec &b)
+            static bool invertibleuv(const vec2 *uv)
             {
-                vec edge = vec(b).sub(a), relative = vec(point).sub(a);
-                float length = edge.squaredlen();
-                if(length <= 1e-12f) return point.dist(a) <= 1e-5f;
-                float amount = relative.dot(edge)/length;
-                if(amount < -1e-5f || amount > 1.00001f) return false;
-                vec closest = vec(a).add(edge.mul(clamp(amount, 0.0f, 1.0f)));
-                return point.squaredist(closest) <= max(length*1e-10f, 1e-10f);
-            }
-
-            static bool attenuatededge(const vec &a, const vec &b)
-            {
-                std::map<boundarykey, boundaryinfo>::const_iterator found = worldboundaries.find(boundarykey(a, b));
-                return found != worldboundaries.end() && found->second.policy == BOUNDARY_ATTENUATE;
+                loopk(3) if(!finitefloat(uv[k].x) || !finitefloat(uv[k].y) || fabsf(uv[k].x) > (1 << 20) || fabsf(uv[k].y) > (1 << 20))
+                    return false;
+                float span = max(uv[0].squaredist(uv[1]), max(uv[1].squaredist(uv[2]), uv[2].squaredist(uv[0])));
+                return fabs(uvarea(uv[0], uv[1], uv[2])) > max(1e-10, double(span)*1e-7);
             }
 
             struct tilesurface
             {
-                vec2 uv[3];
-                vec origin, tangent, bitangent, normal, planenormal;
-                float winding = 0;
-                int partner = -1, diagonal = -1;
-                bool attenuated[3], valid = false;
+                vec2 uv[3], tilebase;
+                vec origin, tangent, bitangent, normal;
+                float winding;
             };
 
-            static std::vector<tilesurface> maketilesurfaces(const vector<::vertex> &vertices, const vector<uint> &indices,
-                                                             const surfacebatch &batch)
+            static vec tileposition(const tilesurface &surface, const vec2 &uv)
             {
-                std::vector<tilesurface> result(indices.length()/3);
-                std::map<std::pair<uint, uint>, std::pair<int, int>> edges;
-                loopi(int(result.size()))
-                {
-                    tilesurface &surface = result[i];
-                    const uint *vi = indices.getbuf() + 3*i;
-                    if(!vertices.inrange(size_t(vi[0])) || !vertices.inrange(size_t(vi[1])) || !vertices.inrange(size_t(vi[2]))) continue;
-                    const ::vertex &a = vertices[vi[0]], &b = vertices[vi[1]], &c = vertices[vi[2]];
-                    if(a.norm != b.norm || a.norm != c.norm || a.tc.z != b.tc.z || a.tc.z != c.tc.z) continue;
-                    int dimension = clamp(int(a.tc.z), 0, 2);
-                    bool validuv = true;
-                    loopk(3)
-                    {
-                        const ::vertex &v = vertices[vi[k]];
-                        surface.uv[k] = batch.uv(v.pos, dimension);
-                        const vec2 &uv = surface.uv[k];
-                        if(!finitefloat(uv.x) || !finitefloat(uv.y) || fabsf(uv.x) > (1 << 20) || fabsf(uv.y) > (1 << 20) ||
-                           uv != vec2(v.tc.x, v.tc.y)) validuv = false;
-                        surface.attenuated[k] = (batch.edges[i] & (1 << k)) != 0;
-                    }
-                    if(!validuv) continue;
-
-                    float area = uvarea(surface.uv[0], surface.uv[1], surface.uv[2]);
-                    if(!finitefloat(area) || fabsf(area) <= 1e-10f) continue;
-                    vec ab = vec(b.pos).sub(a.pos), ac = vec(c.pos).sub(a.pos);
-                    if(surface.planenormal.cross(ab, ac).squaredlen() <= 1e-20f) continue;
-                    surface.planenormal.normalize();
-                    surface.normal = decodednormal(a.norm);
-                    if(surface.normal.squaredlen() <= 1e-20f) surface.normal = surface.planenormal;
-                    else surface.normal.normalize();
-                    vec2 duv = vec2(surface.uv[1]).sub(surface.uv[0]), dv = vec2(surface.uv[2]).sub(surface.uv[0]);
-                    surface.tangent = vec(ab).mul(dv.y).sub(vec(ac).mul(duv.y)).div(area);
-                    surface.bitangent = vec(ac).mul(duv.x).sub(vec(ab).mul(dv.x)).div(area);
-                    surface.origin = a.pos;
-                    surface.winding = area < 0 ? -1.0f : 1.0f;
-                    surface.valid = true;
-
-                    loopk(3) if(!surface.attenuated[k] && surface.partner < 0)
-                    {
-                        uint start = vi[k], end = vi[(k + 1)%3];
-                        auto match = edges.find({ end, start });
-                        if(match == edges.end())
-                        {
-                            edges.emplace(std::make_pair(start, end), std::make_pair(i, k));
-                            continue;
-                        }
-                        int otherindex = match->second.first, edge = match->second.second;
-                        edges.erase(match);
-                        tilesurface &other = result[otherindex];
-                        if(other.partner >= 0 || other.attenuated[edge] || surface.winding != other.winding || surface.normal != other.normal ||
-                           surface.planenormal.dot(other.planenormal) < 0.999999f) continue;
-                        const uint *oi = indices.getbuf() + 3*otherindex;
-                        if(fabsf(surface.planenormal.dot(vec(vertices[oi[(edge + 2)%3]].pos).sub(a.pos))) > 1e-4f) continue;
-
-                        // Join only a convex, coplanar pair. Its diagonal no longer limits full tiles.
-                        const vec2 &left = surface.uv[(k + 2)%3], &right = other.uv[(edge + 2)%3];
-                        if(uvarea(left, surface.uv[k], right)*surface.winding <= 0 ||
-                           uvarea(right, surface.uv[(k + 1)%3], left)*surface.winding <= 0) continue;
-                        surface.partner = otherindex;
-                        surface.diagonal = k;
-                        other.partner = i;
-                        other.diagonal = edge;
-                    }
-                }
-                return result;
+                return vec(surface.origin).add(vec(surface.tangent).mul(uv.x)).add(vec(surface.bitangent).mul(uv.y));
             }
 
-            // Each signed edge reaches its extrema at opposite corners of the tile.
-            static void tileedge(const vec2 &a, const vec2 &b, const vec2 &tile, float winding, float &lo, float &hi)
-            {
-                float dx = -(b.y - a.y)*winding, dy = (b.x - a.x)*winding, area = uvarea(a, b, tile)*winding;
-                lo = area + min(dx, 0.0f) + min(dy, 0.0f);
-                hi = area + max(dx, 0.0f) + max(dy, 0.0f);
-            }
+            enum tilecoverage { TILE_OUTSIDE, TILE_PARTIAL, TILE_INTERIOR };
 
-            static bool completetile(const tilesurface &surface, const vec2 &tile)
-            {
-                loopk(3) if(k != surface.diagonal)
-                {
-                    const vec2 &a = surface.uv[k], &b = surface.uv[(k + 1)%3];
-                    float lo, hi;
-                    tileedge(a, b, tile, surface.winding, lo, hi);
-                    if(lo < 0 || (surface.attenuated[k] && lo <= 1e-5f*a.dist(b))) return false;
-                }
-                return true;
-            }
-
-            static bool intersectstile(const vec2 *uv, float winding, const vec2 &tile)
+            static tilecoverage classifytile(const vec2 *uv, float winding)
             {
                 loopk(2)
                 {
-                    if(max(uv[0][k], max(uv[1][k], uv[2][k])) <= tile[k] ||
-                       min(uv[0][k], min(uv[1][k], uv[2][k])) >= tile[k] + 1.0f) return false;
+                    if(max(uv[0][k], max(uv[1][k], uv[2][k])) <= 0 || min(uv[0][k], min(uv[1][k], uv[2][k])) >= 1) return TILE_OUTSIDE;
                 }
+                bool interior = true;
                 loopk(3)
                 {
-                    float lo, hi;
-                    tileedge(uv[k], uv[(k + 1)%3], tile, winding, lo, hi);
-                    if(hi <= 0) return false;
+                    // A signed edge reaches its extrema at opposite corners of the unit tile.
+                    const vec2 &a = uv[k], &b = uv[(k + 1)%3];
+                    double dx = -(double(b.y) - a.y)*winding, dy = (double(b.x) - a.x)*winding, area = uvarea(a, b, vec2(0, 0))*winding;
+                    if(area + max(dx, 0.0) + max(dy, 0.0) <= 0) return TILE_OUTSIDE;
+                    interior &= area + min(dx, 0.0) + min(dy, 0.0) > 0;
                 }
-                return true;
+                return interior ? TILE_INTERIOR : TILE_PARTIAL;
             }
 
             static void addinstance(instancebuckets &buckets, const tilesurface &surface, const vec2 &tile, const sourcemesh &mesh,
-                                    float scale, float bias, int triangle)
+                                    float scale, float bias, const vec2 &texelcenter)
             {
-                vec origin = vec(surface.origin).add(vec(surface.tangent).mul(tile.x - surface.uv[0].x))
-                    .add(vec(surface.bitangent).mul(tile.y - surface.uv[0].y));
-                vec center = vec(origin).add(vec(surface.tangent).add(surface.bitangent).mul(0.5f));
+                vec2 relative = vec2(tile).sub(surface.tilebase);
+                vec center = tileposition(surface, vec2(relative).add(vec2(0.5f, 0.5f)));
                 vec radius = vec(surface.tangent).abs().add(vec(surface.bitangent).abs()).mul(0.5f);
                 vec lo = vec(center).sub(radius), hi = vec(center).add(radius);
                 vec d0 = vec(surface.normal).mul(mesh.minheight*scale + bias), d1 = vec(surface.normal).mul(mesh.maxheight*scale + bias);
@@ -1898,28 +1854,82 @@ namespace renderer
                     bucket.bounds.offsetmin.min(offsetmin);
                     bucket.bounds.offsetmax.max(offsetmax);
                 }
-                bucket.instances.push_back({ { vec4(origin, scale), vec4(surface.tangent, bias), vec4(surface.bitangent, tile.x),
-                                               vec4(surface.normal, tile.y) }, triangle });
+                const vec4 bitangent(surface.bitangent, tile.x + texelcenter.x), normal(surface.normal, tile.y + texelcenter.y);
+                bucket.instances.push_back({ vec4(surface.origin, scale), vec4(surface.tangent, bias), bitangent, normal, relative });
             }
 
-            static bool constrainvertex(vec &position, const ::vertex *const *source, uchar edges)
+            struct seamtransition
             {
-                loopk(3)
+                float lengths[3], altitudes[3], width;
+                uchar edges, corners;
+
+                seamtransition(const ::vertex *const *source, const vec &normal, ushort flags, float width)
+                    : width(width), edges(flags & seamedges), corners((flags >> 3) & seamedges)
                 {
-                    const vec &a = source[k]->pos, &b = source[(k + 1)%3]->pos;
-                    if(!(edges & (1 << k)) || !pointonsegment(position, a, b)) continue;
-                    vec edge = vec(b).sub(a);
-                    float length = edge.squaredlen();
-                    if(length > 1e-12f)
+                    if(!edges && !corners) return;
+                    float area = normal.magnitude();
+                    loopk(3)
                     {
-                        float amount = clamp(vec(position).sub(a).dot(edge)/length, 0.0f, 1.0f);
-                        amount = floorf(amount*1048576.0f + 0.5f)/1048576.0f;
-                        position = vec(a).add(edge.mul(amount));
+                        lengths[k] = source[(k + 1)%3]->pos.dist(source[(k + 2)%3]->pos);
+                        altitudes[k] = area/lengths[k];
                     }
-                    else position = a;
-                    return true;
                 }
-                return false;
+
+                float ramp(float amount, float length) const
+                {
+                    if(amount <= 0) return 0;
+                    if(width <= 0) return 1;
+                    float t = clamp(amount*max(2.0f, length/width), 0.0f, 1.0f);
+                    return t*t*(3 - 2*t);
+                }
+
+                float weight(const vec &weights) const
+                {
+                    float result = 1;
+                    loopk(3)
+                    {
+                        int j = (k + 1)%3, l = (k + 2)%3;
+                        float sum = weights[j] + weights[l];
+                        if(sum <= 0)
+                        {
+                            if(corners & (1 << k)) return 0;
+                            continue;
+                        }
+                        if((corners & (1 << k)) || (edges & (1 << j)))
+                        {
+                            float a = max(weights[j], 0.0f), b = max(weights[l], 0.0f);
+                            float mix = a/(a + b);
+                            float length = lengths[j] + (lengths[l] - lengths[j])*mix;
+                            if(corners & (1 << k)) result = min(result, ramp(sum, length));
+                            if(edges & (1 << j))
+                            {
+                                // Use perpendicular width in the strip and the same corner ramp along neighboring edges.
+                                float span = length + (altitudes[k] - length)*(4*mix*(1 - mix));
+                                result = min(result, ramp(weights[k], span));
+                            }
+                        }
+                    }
+                    return result;
+                }
+            };
+
+            static void canonicaledge(const clipvertex &clipped, const vec2 *uv, const ::vertex *const *source, vec &weights, vec &position)
+            {
+                loopk(3) if(clipped.edges & (1 << k))
+                {
+                    int a = k, b = (k + 1)%3;
+                    if(boundarypoint(source[b]->pos) < boundarypoint(source[a]->pos)) swap(a, b);
+                    vec2 edge = vec2(uv[b]).sub(uv[a]);
+                    int axis = fabsf(edge.x) >= fabsf(edge.y) ? 0 : 1;
+                    float t = clamp(float((double(clipped.uv[axis]) - uv[a][axis])/(double(uv[b][axis]) - uv[a][axis])), 0.0f, 1.0f);
+                    if(clipped.edges & (1 << ((k + 2)%3))) t = a == k ? 0 : 1;
+                    if(clipped.edges & (1 << ((k + 1)%3))) t = a == k ? 1 : 0;
+                    weights = vec(0, 0, 0);
+                    weights[a] = 1 - t;
+                    weights[b] = t;
+                    position = t == 1 ? source[b]->pos : vec().lerp(source[a]->pos, source[b]->pos, t);
+                    return;
+                }
             }
 
             static bool previewmesh(const heightfield &field, const options &settings, const sourcemesh &source, stopreason stopped,
@@ -2176,98 +2186,137 @@ namespace renderer
             bakecanceled = false;
         }
 
-        static void registerboundaries(const surfaceregistration &surface)
-        {
-            if(surface.layermask&LAYER_BOTTOM && surface.layer) return;
-            const vector<::vertex> &vertices = *surface.vertices;
-            const vector<uint> &indices = *surface.indices;
-            const VSlot *primary = projectionvslot(*surface.vslot, surface.layer, surface.layermask);
-            boundaryincident material;
-            material.source = primary ? &regionsources.at(primary)->geometry : NULL;
-            material.adaptive = primary && displacementparams(*primary, material.scale, material.bias);
-
-            typedef std::pair<uint, uint> indexededge;
-            std::map<indexededge, int> edgeuses;
-            for(int i = 0; i + 2 < indices.length(); i += 3) loopk(3)
-            {
-                uint a = indices[i + k], b = indices[i + (k + 1)%3];
-                if(a > b) swap(a, b);
-                if(a != b) edgeuses[indexededge(a, b)]++;
-            }
-            for(std::map<indexededge, int>::const_iterator edge = edgeuses.begin(); edge != edgeuses.end(); ++edge)
-            {
-                if(edge->second != 1 || !vertices.inrange(size_t(edge->first.first)) || !vertices.inrange(size_t(edge->first.second))) continue;
-                const ::vertex &a = vertices[edge->first.first], &b = vertices[edge->first.second];
-                boundarypoint qa(a.pos), qb(b.pos);
-                if(qa == qb) continue;
-                boundaryincident incident = material;
-                bool reversed = qb < qa;
-                const ::vertex &first = reversed ? b : a, &second = reversed ? a : b;
-                int dimension = clamp(int(first.tc.z), 0, 2);
-                incident.uv[0] = primary ? materialuv(*primary, first.pos, dimension) : vec2(first.tc.x, first.tc.y);
-                incident.uv[1] = primary ? materialuv(*primary, second.pos, dimension) : vec2(second.tc.x, second.tc.y);
-                incident.normal = decodednormal(first.norm).add(decodednormal(second.norm));
-                if(incident.normal.squaredlen() > 1e-20f) incident.normal.normalize();
-                worldboundaries[boundarykey(a.pos, b.pos)].incidents.push_back(incident);
-            }
-        }
-
         static void prepareworld()
         {
-            {
-                geometryprofile::timer resources(geometryprofile::ADM_RESOURCES, surfaces.size(), !surfaces.empty());
-                for(const surfaceregistration &surface : surfaces)
-                {
-                    preparevslot(*surface.vslot);
-                    if(surface.layer) preparevslot(*surface.layer);
-                }
-                generateheightmaps();
-            }
-            if(bakecanceled || surfaces.empty()) return;
-            geometryprofile::timer edges(geometryprofile::ADM_EDGES);
+            geometryprofile::timer resources(geometryprofile::ADM_RESOURCES, surfaces.size(), !surfaces.empty());
             for(const surfaceregistration &surface : surfaces)
             {
-                edges.items += surface.indices->length()/3;
-                registerboundaries(surface);
+                preparevslot(*surface.vslot);
+                if(surface.layer) preparevslot(*surface.layer);
             }
-            for(std::map<boundarykey, boundaryinfo>::iterator entry = worldboundaries.begin(); entry != worldboundaries.end(); ++entry)
+            generateheightmaps();
+        }
+
+        static boundarypolicy classifyboundary(const boundaryinfo &edge)
+        {
+            // A region is uploaded and activated independently. Its exposed edges must also meet the authored mesh.
+            if(edge.count == 1) return BOUNDARY_REGION;
+            if(edge.adaptive != edge.count) return BOUNDARY_VANILLA;
+            if(edge.count != 2) return BOUNDARY_ATTENUATE;
+            const boundaryincident &a = edge.incidents[0], &b = edge.incidents[1];
+            if(a.reversed == b.reversed || a.source != b.source || a.scale != b.scale || a.bias != b.bias ||
+               a.normal[0] != b.normal[0] || a.normal[1] != b.normal[1] || a.planenormal.dot(b.planenormal) < 0.5f)
+                return BOUNDARY_ATTENUATE;
+
+            // Preserve the authored angle correction when the shared direction is stable on both faces.
+            loopk(2)
             {
-                boundaryinfo &boundary = entry->second;
-                boundary.policy = BOUNDARY_ATTENUATE;
-                if(boundary.incidents.size() == 2)
+                vec normal = decodednormal(a.normal[k]);
+                if(normal.dot(a.planenormal) < 0.25f || normal.dot(b.planenormal) < 0.25f) return BOUNDARY_ATTENUATE;
+            }
+            loopk(2)
+            {
+                double phase = double(a.uv[0][k]) - b.uv[0][k];
+                if(phase != round(phase) || phase != double(a.uv[1][k]) - b.uv[1][k]) return BOUNDARY_ATTENUATE;
+            }
+            return BOUNDARY_CONTINUOUS;
+        }
+
+        static void registerboundaries(regioncache &cache)
+        {
+            geometryprofile::timer edges(geometryprofile::ADM_EDGES);
+            std::unordered_map<boundarykey, boundaryinfo, boundaryhash> boundaries;
+            for(size_t i = 0; i < surfaces.size(); ++i)
+            {
+                const surfaceregistration &surface = surfaces[i];
+                const vector<::vertex> &vertices = *surface.vertices;
+                const vector<uint> &indices = *surface.indices;
+                surfacebatch &batch = cache.batches[i];
+                if(batch.source) batch.edges.resize(indices.length()/3);
+                edges.items += indices.length()/3;
+                for(int j = 0; j + 2 < indices.length(); j += 3)
                 {
-                    const boundaryincident &a = boundary.incidents[0], &b = boundary.incidents[1];
-                    bool materialmatch = a.adaptive && b.adaptive && a.source == b.source && fabsf(a.scale - b.scale) <= 1e-6f &&
-                                         fabsf(a.bias - b.bias) <= 1e-6f;
-                    vec2 delta = vec2(a.uv[0]).sub(b.uv[0]), period(roundf(delta.x), roundf(delta.y));
-                    bool uvmatch = closeuv(a.uv[0], vec2(b.uv[0]).add(period)) && closeuv(a.uv[1], vec2(b.uv[1]).add(period));
-                    bool coplanar = a.normal.squaredlen() > 1e-20f && b.normal.squaredlen() > 1e-20f && a.normal.dot(b.normal) >= 0.999f;
-                    if(materialmatch && uvmatch && coplanar) boundary.policy = BOUNDARY_CONTINUOUS;
+                    const ::vertex *source[] = { &vertices[indices[j]], &vertices[indices[j + 1]], &vertices[indices[j + 2]] };
+                    vec normal;
+                    normal.cross(vec(source[1]->pos).sub(source[0]->pos), vec(source[2]->pos).sub(source[0]->pos));
+                    bool valid = normal.squaredlen() > 1e-20f;
+                    vec2 uv[3];
+                    bool adaptive = false;
+                    if(batch.source)
+                    {
+                        triangleuv(batch, source, uv);
+                        adaptive = valid && invertibleuv(uv);
+                        if(!adaptive) batch.edges[j/3] = invalidprojection;
+                    }
+                    if(!valid || (surface.layermask&LAYER_BOTTOM && surface.layer)) continue;
+                    normal.normalize();
+                    loopk(3)
+                    {
+                        int next = (k + 1)%3;
+                        const vec &a = source[k]->pos, &b = source[next]->pos;
+                        boundarykey key(a, b);
+                        if(key.endpoints[0] == key.endpoints[1]) continue;
+                        boundaryinfo &edge = boundaries[key];
+                        if(adaptive)
+                        {
+                            ++edge.adaptive;
+                            bool reversed = boundarypoint(b) < boundarypoint(a);
+                            int first = reversed ? next : k, second = reversed ? k : next;
+                            if(edge.count < 2)
+                                edge.incidents[edge.count] = { &batch.source->geometry, { uv[first], uv[second] },
+                                    { source[first]->norm, source[second]->norm }, normal, batch.scale, batch.bias, reversed };
+                        }
+                        ++edge.count;
+                    }
+                }
+            }
+
+            std::unordered_set<boundarypoint, boundaryhash> corners;
+            for(auto &entry : boundaries)
+            {
+                boundaryinfo &edge = entry.second;
+                if(!edge.adaptive && edge.count != 1) continue;
+                edge.policy = classifyboundary(edge);
+                if(edge.policy == BOUNDARY_CONTINUOUS) continue;
+                corners.insert(entry.first.endpoints[0]);
+                corners.insert(entry.first.endpoints[1]);
+                if(edge.adaptive) ++cache.seamcount;
+            }
+
+            for(size_t i = 0; i < surfaces.size(); ++i)
+            {
+                surfacebatch &batch = cache.batches[i];
+                if(!batch.source) continue;
+                const vector<::vertex> &vertices = *surfaces[i].vertices;
+                const vector<uint> &indices = *surfaces[i].indices;
+                loopj(int(batch.edges.size()))
+                {
+                    ushort &flags = batch.edges[j];
+                    if(flags & invalidprojection) continue;
+                    loopk(3)
+                    {
+                        const vec &a = vertices[indices[j*3 + k]].pos, &b = vertices[indices[j*3 + (k + 1)%3]].pos;
+                        auto edge = boundaries.find(boundarykey(a, b));
+                        boundarypolicy policy = edge == boundaries.end() ? BOUNDARY_ATTENUATE : edge->second.policy;
+                        flags |= ushort(policy) << (boundarypolicyshift + 2*k);
+                        if(policy != BOUNDARY_CONTINUOUS) flags |= 1 << k;
+                        if(corners.count(boundarypoint(a))) flags |= 1 << (k + 3);
+                    }
                 }
             }
         }
 
         static bool triangulate(const surfacebatch &batch, vector<::vertex> &vertices, vector<uint> &indices, regiongeometry &output,
-                                size_t element, size_t &regionindices, const std::atomic<bool> &canceled)
+                                size_t element, size_t &regionindices, const regionjob &job)
         {
             if(!batch.source || indices.empty()) return false;
-            int maxindices = int(regionindexlimit - regionindices);
+            const std::atomic<bool> &canceled = job.canceled;
+            float seamfade = job.seamfade;
+            if(regionindices >= regionindexlimit) return false;
+            size_t maxindices = regionindexlimit - regionindices;
             int originaltriangles = indices.length()/3;
             const sourcemesh &geometry = batch.source->geometry;
             float amplitudescale = batch.scale, amplitudebias = batch.bias;
-            bool instanceable = batch.instanceable;
-            std::vector<tilesurface> tilesurfaces;
-            if(instanceable)
-            {
-                geometryprofile::timer classification(geometryprofile::ADM_CLASSIFY, originaltriangles);
-                tilesurfaces = maketilesurfaces(vertices, indices, batch);
-            }
-            std::vector<bool> instancedtriangles(tilesurfaces.size(), false), failedtriangles(tilesurfaces.size(), false);
-            struct boundaryrange
-            {
-                size_t offset, length, tiles;
-            };
-            std::vector<boundaryrange> boundaryranges(tilesurfaces.size());
             instancebuckets buckets;
             size_t instancecount = 0, partialtiles = 0;
             static constexpr size_t regioninstancelimit = 1 << 20;
@@ -2277,7 +2326,6 @@ namespace renderer
             std::vector<uint> projectedindices;
             std::vector<uint> fallbackindices;
             std::unordered_map<projectedkey, uint, projectedhash> vertexmap;
-            std::vector<projectedkey> addedkeys;
             std::vector<clipvertex> polygon, scratch;
             std::vector<uint> queryscratch;
             std::vector<uint> polygonindices;
@@ -2292,269 +2340,293 @@ namespace renderer
             polygonindices.reserve(6);
             int sourceindices = indices.length();
             uint64_t remainingvisits = trianglevisitlimit;
-            int appliedsources = 0, failedsources = 0;
+            int appliedsources = 0;
+            size_t correctedvertices = 0, insertedvertices = 0, seamtriangles = 0;
 
             for(int sourceindex = 0; sourceindex < originaltriangles; ++sourceindex)
             {
                 if(canceled.load(std::memory_order_relaxed)) return false;
                 int sourceoffset = sourceindex*3;
-                projectionfailure failurereason = REASON_NONE;
-                size_t remainingindices = sourceindices - sourceoffset - 3;
-                size_t vertexstart = projectedvertices.size(), indexstart = projectedindices.size();
-                size_t partialstart = partialtiles;
-                addedkeys.clear();
-                vec2 uvmin(0, 0), uvmax(0, 0);
-
-                if(!vertices.inrange(size_t(indices[sourceoffset])) || !vertices.inrange(size_t(indices[sourceoffset + 1])) ||
-                   !vertices.inrange(size_t(indices[sourceoffset + 2])))
-                    failurereason = REASON_INVALID_UV;
-
-                const ::vertex *source[3] = { NULL, NULL, NULL };
-                vec2 sourceuv[3];
-                if(failurereason == REASON_NONE)
+                ushort flags = batch.edges[sourceindex];
+                if(flags & invalidprojection)
                 {
-                    loopk(3) source[k] = &vertices[indices[sourceoffset + k]];
-                    int dimension = clamp(int(source[0]->tc.z), 0, 2);
-                    loopk(3) sourceuv[k] = batch.uv(source[k]->pos, dimension);
-                    float area = uvarea(sourceuv[0], sourceuv[1], sourceuv[2]);
-                    loopk(3) if(!finitefloat(sourceuv[k].x) || !finitefloat(sourceuv[k].y) ||
-                               fabsf(sourceuv[k].x) > (1 << 20) || fabsf(sourceuv[k].y) > (1 << 20))
-                        failurereason = REASON_INVALID_UV;
-                    if(!finitefloat(area) || fabsf(area) <= 1e-10f) failurereason = REASON_INVALID_UV;
+                    loopk(3) fallbackindices.push_back(indices[sourceoffset + k]);
+                    continue;
                 }
+                size_t remainingindices = sourceindices - sourceoffset - 3;
+                size_t indexstart = projectedindices.size(), instancestart = instancecount;
+                const ::vertex *source[3];
+                loopk(3) source[k] = &vertices[indices[sourceoffset + k]];
+                tilesurface surface;
+                vec2 *uv = surface.uv;
+                triangleuv(batch, source, uv);
+                double area = uvarea(uv[0], uv[1], uv[2]);
+                float winding = area < 0 ? -1.0f : 1.0f;
+                vec ab = vec(source[1]->pos).sub(source[0]->pos), ac = vec(source[2]->pos).sub(source[0]->pos), normal;
+                normal.cross(ab, ac);
+                vec planenormal = vec(normal).normalize(), normals[3];
+                loopk(3) normals[k] = decodednormal(source[k]->norm);
+                bool constantnormal = source[0]->norm == source[1]->norm && source[0]->norm == source[2]->norm;
+                vec direction = normals[0].squaredlen() > 1e-20f ? vec(normals[0]).normalize() : planenormal;
+                surface.normal = direction;
+                surface.winding = winding;
+                vec2 duv = vec2(uv[1]).sub(uv[0]), dv = vec2(uv[2]).sub(uv[0]);
+                surface.tangent = vec(ab).mul(dv.y).sub(vec(ac).mul(duv.y)).div(float(area));
+                surface.bitangent = vec(ac).mul(duv.x).sub(vec(ab).mul(dv.x)).div(float(area));
+                surface.tilebase = vec2(floorf(uv[0].x), floorf(uv[0].y));
+                vec2 relativeuv[3];
+                loopk(3) relativeuv[k] = vec2(uv[k]).sub(surface.tilebase);
+                surface.origin = vec(source[0]->pos).sub(vec(surface.tangent).mul(relativeuv[0].x))
+                    .sub(vec(surface.bitangent).mul(relativeuv[0].y));
+                double relativearea = uvarea(relativeuv[0], relativeuv[1], relativeuv[2]);
+                if(relativearea*winding <= 0) return false;
+                seamtransition transition(source, normal, flags, seamfade);
 
-                if(failurereason == REASON_NONE)
+                vec2 uvmin = uv[0], uvmax = uv[0];
+                loopk(2) { uvmin.min(uv[k + 1]); uvmax.max(uv[k + 1]); }
+                int minx = int(floorf(uvmin.x)), maxx = max(int(ceilf(uvmax.x)) - 1, minx),
+                    miny = int(floorf(uvmin.y)), maxy = max(int(ceilf(uvmax.y)) - 1, miny);
+                uint64_t tiles = uint64_t(maxx - minx + 1)*(maxy - miny + 1);
+                if(tiles > remainingtiles) return false;
+                remainingtiles -= tiles;
+
+                for(int tiley = miny; tiley <= maxy; ++tiley) for(int tilex = minx; tilex <= maxx; ++tilex)
                 {
-                    uvmin = uvmax = sourceuv[0];
-                    loopk(3) { uvmin.min(sourceuv[k]); uvmax.max(sourceuv[k]); }
-                    float area = uvarea(sourceuv[0], sourceuv[1], sourceuv[2]), winding = area < 0.0f ? -1.0f : 1.0f;
-                    const tilesurface *surface = instanceable && tilesurfaces[sourceindex].valid ? &tilesurfaces[sourceindex] : NULL;
-                    const tilesurface *partner = surface && surface->partner >= 0 ? &tilesurfaces[surface->partner] : NULL;
-                    bool owner = !partner || sourceindex < surface->partner;
-                    if(partner && owner) loopk(3) { uvmin.min(partner->uv[k]); uvmax.max(partner->uv[k]); }
-                    int minx = int(floorf(uvmin.x)), maxx = max(int(ceilf(uvmax.x)) - 1, int(floorf(uvmin.x))),
-                        miny = int(floorf(uvmin.y)), maxy = max(int(ceilf(uvmax.y)) - 1, int(floorf(uvmin.y)));
+                    if(canceled.load(std::memory_order_relaxed)) return false;
+                    vec2 tile{ float(tilex), float(tiley) }, localuv[3];
+                    loopk(3) localuv[k] = vec2(uv[k]).sub(tile);
+                    tilecoverage coverage = classifytile(localuv, winding);
+                    if(coverage == TILE_OUTSIDE) continue;
 
-                    uint64_t tiles = uint64_t(maxx - minx + 1)*(maxy - miny + 1), meshtriangles = geometry.indices.size()/3;
-                    if(tiles > remainingtiles) failurereason = REASON_INDEX_LIMIT;
-                    else remainingtiles -= tiles;
-
-                    for(int tiley = miny; tiley <= maxy && failurereason == REASON_NONE; ++tiley)
-                        for(int tilex = minx; tilex <= maxx && failurereason == REASON_NONE; ++tilex)
+                    vec2 relativetile = vec2(tile).sub(surface.tilebase);
+                    bool affected = false;
+                    if(flags)
+                    {
+                        vec center = tileposition(surface, vec2(relativetile).add(vec2(0.5f, 0.5f)));
+                        float reach = seamfade + 0.5f*(surface.tangent.magnitude() + surface.bitangent.magnitude());
+                        loopk(3)
                         {
-                            if(canceled.load(std::memory_order_relaxed)) return false;
-                            vec2 tile{ float(tilex), float(tiley) };
-                            Uint64 classificationstart = geometryprofile::collecting ? SDL_GetPerformanceCounter() : 0;
-                            if(surface && completetile(*surface, tile) && (!partner || completetile(*partner, tile)))
+                            const vec &a = source[k]->pos, &b = source[(k + 1)%3]->pos;
+                            if(flags & (1 << k))
                             {
-                                if(owner)
-                                {
-                                    if(existinginstances + instancecount >= regioninstancelimit)
-                                    {
-                                        failurereason = REASON_INDEX_LIMIT;
-                                        break;
-                                    }
-                                    addinstance(buckets, *surface, tile, geometry, amplitudescale, amplitudebias, sourceindex);
-                                    ++instancecount;
-                                }
-                                instancedtriangles[sourceindex] = true;
-                                if(partner) instancedtriangles[surface->partner] = true;
-                                if(classificationstart)
-                                    geometryprofile::record(geometryprofile::ADM_CLASSIFY, SDL_GetPerformanceCounter() - classificationstart, 1);
-                                continue;
+                                vec edge = vec(b).sub(a).normalize(), relative = vec(center).sub(a);
+                                affected |= relative.project(edge).squaredlen() <= reach*reach;
                             }
-                            bool intersects = intersectstile(sourceuv, winding, tile);
-                            if(classificationstart)
-                                geometryprofile::record(geometryprofile::ADM_CLASSIFY, SDL_GetPerformanceCounter() - classificationstart, 1);
-                            if(!intersects) continue;
-                            if(remainingvisits < meshtriangles)
-                            {
-                                failurereason = REASON_INDEX_LIMIT;
-                                break;
-                            }
-                            remainingvisits -= meshtriangles;
-                            if(!partner || owner || !intersectstile(partner->uv, partner->winding, tile)) ++partialtiles;
-                            geometryprofile::timer boundary(geometryprofile::ADM_BOUNDARY);
-                            const auto &candidates = clippingcandidates(batch.source, tile, sourceuv, winding, queryscratch);
-                            output.visitedtriangles += candidates.size();
-                            ++tileid;
-                            for(uint candidate : candidates)
-                            {
-                                size_t meshindex = size_t(candidate >> 1)*3;
-                                ++boundary.items;
-                                // Sample inner phases to keep the profiler out of most triangle visits.
-                                bool sampled = (meshindex/3 + tilex + tiley) % 64 == 0;
-                                geometryprofile::timer clipping(geometryprofile::ADM_CLIP, 1, sampled);
-                                polygon.clear();
-                                loopk(3)
-                                {
-                                    uint source = geometry.indices[meshindex + k];
-                                    const sourcemesh::vertex &input = geometry.vertices[source];
-                                    polygon.emplace_back(vec2(input.uv).add(tile), input.height, source);
-                                }
-                                if(!(candidate&1)) loopk(3)
-                                {
-                                    clipedge(polygon, scratch, sourceuv[k], sourceuv[(k + 1)%3], winding);
-                                    if(polygon.size() < 3) break;
-                                }
-                                if(clipping.start)
-                                {
-                                    geometryprofile::record(geometryprofile::ADM_CLIP, SDL_GetPerformanceCounter() - clipping.start, 1);
-                                    clipping.start = 0;
-                                }
-                                if(polygon.size() < 3) continue;
+                            if(flags & (1 << (k + 3))) affected |= center.squaredist(a) <= reach*reach;
+                        }
+                    }
+                    // A full instance cannot straddle an authored edge. A clipped neighbor could insert
+                    // a vertex at its intersection with the tile perimeter and evaluate distance fade there.
+                    if(batch.instanceable && constantnormal && !affected && coverage == TILE_INTERIOR)
+                    {
+                        if(existinginstances + instancecount >= regioninstancelimit) return false;
+                        addinstance(buckets, surface, tile, geometry, amplitudescale, amplitudebias, batch.texelcenter);
+                        ++instancecount;
+                        continue;
+                    }
 
-                                geometryprofile::timer projection(geometryprofile::ADM_PROJECT, polygon.size(), sampled);
-                                polygonindices.clear();
-                                for(size_t polygonindex = 0; polygonindex < polygon.size(); ++polygonindex)
-                                {
-                                    const clipvertex &clipped = polygon[polygonindex];
-                                    cachedprojection *cached = clipped.source != UINT_MAX ? &tilevertices[clipped.source] : NULL;
-                                    if(cached && cached->tile == tileid)
-                                    {
-                                        polygonindices.push_back(cached->index);
-                                        continue;
-                                    }
-                                    vec weights;
-                                    if(!barycentric(clipped.uv, sourceuv, weights))
-                                    {
-                                        failurereason = REASON_INVALID_UV;
-                                        break;
-                                    }
-                                    ::vertex output;
-                                    output.pos = vec(source[0]->pos).mul(weights.x).add(vec(source[1]->pos).mul(weights.y))
-                                        .add(vec(source[2]->pos).mul(weights.z));
-                                    bool constrained = constrainvertex(output.pos, source, batch.edges[sourceindex]);
-                                    output.basepos = output.pos;
-                                    vec displacementnormal = decodednormal(source[0]->norm).mul(weights.x)
-                                        .add(decodednormal(source[1]->norm).mul(weights.y)).add(decodednormal(source[2]->norm).mul(weights.z));
-                                    if(displacementnormal.squaredlen() <= 1e-20f)
-                                        displacementnormal.cross(vec(source[1]->pos).sub(source[0]->pos), vec(source[2]->pos).sub(source[0]->pos));
-                                    if(displacementnormal.squaredlen() <= 1e-20f)
-                                    {
-                                        failurereason = REASON_DEGENERATE_NORMAL;
-                                        break;
-                                    }
-                                    displacementnormal.normalize();
-                                    float displacement = constrained ? 0.0f : clipped.height*amplitudescale + amplitudebias;
-                                    output.pos.add(vec(displacementnormal).mul(displacement));
-                                    output.tc = vec(source[0]->tc).mul(weights.x).add(vec(source[1]->tc).mul(weights.y))
-                                        .add(vec(source[2]->tc).mul(weights.z));
-                                    projectedkey key(output.pos, displacementnormal, vec2(output.tc.x, output.tc.y));
-                                    auto found = vertexmap.find(key);
-                                    if(found != vertexmap.end())
-                                    {
-                                        if(cached) *cached = { tileid, found->second };
-                                        polygonindices.push_back(found->second);
-                                        continue;
-                                    }
-                                    if(size_t(vertices.length()) + projectedvertices.size() >= regionvertexlimit)
-                                    {
-                                        failurereason = REASON_VERTEX_LIMIT;
-                                        break;
-                                    }
-                                    output.norm = source[0]->norm;
-                                    output.tangent = source[0]->tangent;
-                                    uint outputindex = uint(projectedvertices.size());
-                                    if(cached) *cached = { tileid, outputindex };
-                                    projectedvertices.push_back(output);
-                                    vertexmap[key] = outputindex;
-                                    addedkeys.push_back(key);
-                                    polygonindices.push_back(outputindex);
-                                }
-                                if(failurereason != REASON_NONE) break;
-                                for(size_t polygonindex = 1; polygonindex + 1 < polygonindices.size(); ++polygonindex)
-                                {
-                                    uint triangle[3] = { polygonindices[0], polygonindices[polygonindex], polygonindices[polygonindex + 1] };
-                                    const vec &a = projectedvertices[triangle[0]].pos, &b = projectedvertices[triangle[1]].pos,
-                                              &c = projectedvertices[triangle[2]].pos;
-                                    vec generatednormal, sourcenormal;
-                                    generatednormal.cross(vec(b).sub(a), vec(c).sub(a));
-                                    sourcenormal.cross(vec(source[1]->pos).sub(source[0]->pos), vec(source[2]->pos).sub(source[0]->pos));
-                                    if(generatednormal.squaredlen() <= 1e-16f) continue;
-                                    if(generatednormal.dot(sourcenormal) < 0.0f) swap(triangle[1], triangle[2]);
-                                    if(projectedindices.size() + fallbackindices.size() + 3 + remainingindices > size_t(maxindices))
-                                    {
-                                        failurereason = REASON_INDEX_LIMIT;
-                                        break;
-                                    }
-                                    projectedindices.push_back(triangle[0]);
-                                    projectedindices.push_back(triangle[1]);
-                                    projectedindices.push_back(triangle[2]);
-                                }
-                                if(failurereason != REASON_NONE) break;
+                    ++partialtiles;
+                    geometryprofile::timer boundary(geometryprofile::ADM_BOUNDARY);
+                    const auto &candidates = clippingcandidates(batch.source, localuv, winding, queryscratch);
+                    if(remainingvisits < candidates.size()) return false;
+                    remainingvisits -= candidates.size();
+                    output.visitedtriangles += candidates.size();
+                    ++tileid;
+                    double localarea = uvarea(localuv[0], localuv[1], localuv[2]);
+                    if(localarea*winding <= 0) return false;
+
+                    auto projectvertex = [&](const clipvertex &clipped, bool refinement = false) -> uint
+                    {
+                        cachedprojection *cached = clipped.source != UINT_MAX ? &tilevertices[clipped.source] : NULL;
+                        if(cached && cached->tile == tileid) return cached->index;
+                        vec2 sample = vec2(relativetile).add(clipped.uv);
+                        vec weights = barycentric(sample, relativeuv, relativearea);
+                        ::vertex vertex;
+                        vertex.basepos = tileposition(surface, sample);
+                        if(clipped.edges) canonicaledge(clipped, localuv, source, weights, vertex.basepos);
+                        vec displacementnormal = direction;
+                        if(!constantnormal)
+                        {
+                            displacementnormal = vec(normals[0]).mul(weights.x).add(vec(normals[1]).mul(weights.y))
+                                .add(vec(normals[2]).mul(weights.z));
+                            if(displacementnormal.squaredlen() > 1e-20f) displacementnormal.normalize();
+                            else displacementnormal = planenormal;
+                        }
+                        float weight = affected ? transition.weight(weights) : 1.0f;
+                        float displacement = (clipped.height*amplitudescale + amplitudebias)*weight;
+                        vertex.pos = vec(vertex.basepos).add(vec(displacementnormal).mul(displacement));
+                        const vec &tc = source[0]->tc;
+                        vertex.tc = vec(tc).add(vec(source[1]->tc).sub(tc).mul(weights.y)).add(vec(source[2]->tc).sub(tc).mul(weights.z));
+                        if(batch.authoredprojection)
+                        {
+                            vertex.tc.x = (tile.x + batch.texelcenter.x) + clipped.uv.x;
+                            vertex.tc.y = (tile.y + batch.texelcenter.y) + clipped.uv.y;
+                        }
+                        projectedkey key(vertex.basepos, displacementnormal, vec2(vertex.tc.x, vertex.tc.y));
+                        auto found = vertexmap.find(key);
+                        if(found != vertexmap.end() && projectedvertices[found->second].pos == vertex.pos &&
+                           projectedvertices[found->second].basepos == vertex.basepos)
+                        {
+                            if(cached) *cached = { tileid, found->second };
+                            return found->second;
+                        }
+                        if(size_t(vertices.length()) + projectedvertices.size() >= regionvertexlimit) return UINT_MAX;
+                        vertex.norm = source[0]->norm;
+                        vertex.tangent = source[0]->tangent;
+                        uint index = uint(projectedvertices.size());
+                        if(cached) *cached = { tileid, index };
+                        projectedvertices.push_back(vertex);
+                        if(found == vertexmap.end()) vertexmap.emplace(key, index);
+                        bool corrected = weight < 1 || clipped.edges;
+                        if(corrected) ++correctedvertices;
+                        if(clipped.source == UINT_MAX) ++insertedvertices;
+                        if(job.debugseams && (corrected || refinement) && output.debugvertices.size() < 2048)
+                            output.debugvertices.emplace_back(uint(vertices.length()) + index, refinement);
+                        return index;
+                    };
+
+                    auto emit = [&](uint a, uint b, uint c)
+                    {
+                        if(projectedindices.size() + fallbackindices.size() + 3 + remainingindices > maxindices) return false;
+                        projectedindices.push_back(a);
+                        projectedindices.push_back(b);
+                        projectedindices.push_back(c);
+                        return true;
+                    };
+
+                    for(uint candidate : candidates)
+                    {
+                        size_t meshindex = size_t(candidate >> 1)*3;
+                        ++boundary.items;
+                        bool sampled = (meshindex/3 + tilex + tiley) % 64 == 0;
+                        polygon.clear();
+                        {
+                            geometryprofile::timer clipping(geometryprofile::ADM_CLIP, 1, sampled);
+                            loopk(3)
+                            {
+                                uint index = geometry.indices[meshindex + k];
+                                const sourcemesh::vertex &input = geometry.vertices[index];
+                                polygon.emplace_back(input.uv, input.height, index, 0, (1 << k) | (1 << ((k + 2)%3)));
+                            }
+                            const clipvertex acm[] = { polygon[0], polygon[1], polygon[2] };
+                            if(!(candidate&1)) loopk(3)
+                            {
+                                clipedge(polygon, scratch, localuv[k], localuv[(k + 1)%3], winding, 1 << k, acm);
+                                if(polygon.size() < 3) break;
                             }
                         }
-                    if(failurereason == REASON_NONE && projectedindices.size() == indexstart &&
-                       !(instanceable && instancedtriangles[sourceindex]))
-                        failurereason = REASON_EMPTY_PROJECTION;
-                }
+                        if(polygon.size() < 3) continue;
 
-                if(failurereason != REASON_NONE)
-                {
-                    if(instanceable) failedtriangles[sourceindex] = true;
-                    for(size_t i = 0; i < addedkeys.size(); ++i) vertexmap.erase(addedkeys[i]);
-                    projectedvertices.resize(vertexstart);
-                    projectedindices.resize(indexstart);
-                    partialtiles = partialstart;
-                    loopk(3) fallbackindices.push_back(indices[sourceoffset + k]);
-                    failedsources++;
-                }
-                else
-                {
-                    if(instanceable) boundaryranges[sourceindex] = { indexstart, projectedindices.size() - indexstart, partialtiles - partialstart };
-                    appliedsources++;
-                }
-            }
+                        geometryprofile::timer projection(geometryprofile::ADM_PROJECT, polygon.size(), sampled);
+                        polygonindices.clear();
+                        for(const clipvertex &clipped : polygon)
+                        {
+                            uint index = projectvertex(clipped);
+                            if(index == UINT_MAX) return false;
+                            polygonindices.push_back(index);
+                        }
 
-            // If either triangle of an instanced pair fails, restore the pair together.
-            bool discarded = false;
-            if(instancecount && failedsources)
-            {
-                loopi(originaltriangles) if(instancedtriangles[i] && failedtriangles[i])
-                {
-                    int partner = tilesurfaces[i].partner;
-                    if(partner >= 0 && !failedtriangles[partner])
-                    {
-                        failedtriangles[partner] = true;
-                        loopk(3) fallbackindices.push_back(indices[3*partner + k]);
-                        --appliedsources;
-                        ++failedsources;
+                        // A fan from a boundary vertex can skip a straight run of vertices. An interior fan
+                        // preserves those subdivisions on their original ACM or authored edge.
+                        bool interiorfan = false, nondegenerate = false;
+                        for(size_t i = 1; i + 1 < polygon.size(); ++i)
+                        {
+                            bool clockwise = uvarea(polygon[0].uv, polygon[i].uv, polygon[i + 1].uv) < 0;
+                            nondegenerate |= clockwise;
+                            interiorfan |= !clockwise;
+                        }
+                        if(!nondegenerate) continue;
+                        size_t anchor = polygon.size();
+                        if(affected && seamfade > 0)
+                        {
+                            for(size_t i = 0; i < polygon.size(); ++i)
+                                if(transition.weight(barycentric(polygon[i].uv, localuv, localarea)) < 0.01f)
+                                {
+                                    anchor = i;
+                                    break;
+                                }
+                        }
+                        if(interiorfan || anchor < polygon.size())
+                        {
+                            vec2 center(0, 0);
+                            float height = 0;
+                            for(const clipvertex &v : polygon)
+                            {
+                                center.add(v.uv);
+                                height += v.height;
+                            }
+                            center.div(float(polygon.size()));
+                            height /= float(polygon.size());
+                            if(anchor < polygon.size() && !interiorfan)
+                            {
+                                const clipvertex &start = polygon[anchor];
+                                vec2 offset = vec2(center).sub(start.uv);
+                                float distance = vec(surface.tangent).mul(offset.x).add(vec(surface.bitangent).mul(offset.y)).magnitude();
+                                interiorfan = distance > seamfade &&
+                                              transition.weight(barycentric(center, localuv, localarea)) > 0.01f;
+                            }
+                            if(interiorfan)
+                            {
+                                bool inside = true;
+                                for(size_t i = 0; i < polygon.size(); ++i)
+                                {
+                                    size_t j = (i + 1)%polygon.size();
+                                    if(polygonindices[i] != polygonindices[j] && uvarea(polygon[i].uv, polygon[j].uv, center) >= 0) inside = false;
+                                }
+                                if(inside)
+                                {
+                                    uint index = projectvertex(clipvertex(center, height), true);
+                                    if(index == UINT_MAX) return false;
+                                    size_t start = projectedindices.size();
+                                    for(size_t i = 0; i < polygon.size(); ++i)
+                                    {
+                                        uint a = polygonindices[i], b = polygonindices[(i + 1)%polygon.size()];
+                                        if(a == b) continue;
+                                        if(winding > 0) swap(a, b);
+                                        const clipvertex &startvertex = polygon[i], &endvertex = polygon[(i + 1)%polygon.size()];
+                                        if(affected && seamfade > 0 && (startvertex.edges & endvertex.edges & transition.edges))
+                                        {
+                                            vec2 middle = vec2().lerp(startvertex.uv, endvertex.uv, 0.5f);
+                                            vec2 delta = vec2(center).sub(middle), side = vec2(endvertex.uv).sub(startvertex.uv);
+                                            auto worlddelta = [&](const vec2 &v)
+                                            {
+                                                return vec(surface.tangent).mul(v.x).add(vec(surface.bitangent).mul(v.y));
+                                            };
+                                            float span = worlddelta(delta).project(worlddelta(side).normalize()).magnitude();
+                                            if(span > seamfade)
+                                            {
+                                                float t = seamfade/(2*span);
+                                                vec2 uv = vec2(middle).lerp(center, t);
+                                                if(uvarea(startvertex.uv, endvertex.uv, uv) < 0 &&
+                                                   uvarea(endvertex.uv, center, uv) < 0 && uvarea(center, startvertex.uv, uv) < 0)
+                                                {
+                                                    float h = (startvertex.height + endvertex.height)*0.5f;
+                                                    uint point = projectvertex(clipvertex(uv, h + (height - h)*t), true);
+                                                    if(point == UINT_MAX || !emit(a, b, point) || !emit(b, index, point) ||
+                                                       !emit(index, a, point)) return false;
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                        if(!emit(a, b, index)) return false;
+                                    }
+                                    size_t triangles = (projectedindices.size() - start)/3;
+                                    if(triangles > polygon.size() - 2) seamtriangles += triangles - (polygon.size() - 2);
+                                    continue;
+                                }
+                            }
+                        }
+                        for(size_t i = 1; i + 1 < polygon.size(); ++i)
+                        {
+                            uint a = polygonindices[0], b = polygonindices[i], c = polygonindices[i + 1];
+                            if(a == b || b == c || c == a || uvarea(polygon[0].uv, polygon[i].uv, polygon[i + 1].uv) >= 0) continue;
+                            if(winding > 0) swap(b, c);
+                            if(!emit(a, b, c)) return false;
+                        }
                     }
-                    discarded = true;
                 }
-            }
-            if(discarded)
-            {
-                instancecount = 0;
-                for(auto &keybucket : buckets)
-                {
-                    auto &placements = keybucket.second.instances;
-                    placements.erase(std::remove_if(placements.begin(), placements.end(),
-                                                    [&](const auto &placement) { return failedtriangles[placement.triangle]; }), placements.end());
-                    instancecount += placements.size();
-                }
-                size_t written = 0;
-                loopi(originaltriangles)
-                {
-                    const boundaryrange &range = boundaryranges[i];
-                    if(failedtriangles[i]) partialtiles -= range.tiles;
-                    else
-                    {
-                        for(size_t j = 0; j < range.length; ++j) projectedindices[written++] = projectedindices[range.offset + j];
-                    }
-                }
-                projectedindices.resize(written);
-                std::vector<uint> remap(projectedvertices.size(), UINT_MAX);
-                for(uint index : projectedindices) remap[index] = 0;
-                written = 0;
-                for(size_t i = 0; i < remap.size(); ++i) if(remap[i] != UINT_MAX)
-                {
-                    remap[i] = uint(written);
-                    projectedvertices[written++] = projectedvertices[i];
-                }
-                for(uint &index : projectedindices) index = remap[index];
-                projectedvertices.resize(written);
+                if(projectedindices.size() == indexstart && instancecount == instancestart) return false;
+                ++appliedsources;
             }
 
             size_t workingbytes = projectedvertices.capacity()*sizeof(::vertex) +
@@ -2588,7 +2660,10 @@ namespace renderer
             }
             for(uint index : fallbackindices) indices.add(index);
 
-            output.draws[element].adaptivestate = failedsources ? DEBUG_PARTIAL : DEBUG_APPLIED;
+            output.draws[element].adaptivestate = fallbackindices.empty() ? DEBUG_APPLIED : DEBUG_PARTIAL;
+            output.correctedvertices += correctedvertices;
+            output.insertedvertices += insertedvertices;
+            output.seamtriangles += seamtriangles;
             regionindices += indices.length();
             output.partialtiles += partialtiles;
             output.boundaryindices += projectedindices.size();
@@ -2602,7 +2677,7 @@ namespace renderer
                     if(bucket.instances.empty()) continue;
                     cached.groups.push_back({ { bucket.bounds, ivec(0, 0, 0), ivec(0, 0, 0) }, uint(output.instances.size()),
                                               uint(bucket.instances.size()), std::get<0>(keybucket.first) });
-                    for(const auto &placement : bucket.instances) output.instances.push_back(placement.transform);
+                    output.instances.insert(output.instances.end(), bucket.instances.begin(), bucket.instances.end());
                 }
             }
             return true;
@@ -2675,28 +2750,29 @@ namespace renderer
                     va->texelems[i].adaptivestate = batch.state;
                     continue;
                 }
+                const Shader *shader = surface.vslot->slot->shader;
+                if(!shader || !shader->vsstr || !strstr(shader->vsstr, "admposition(")) continue;
                 batch.source = regionsources.at(primary);
+                // ACM coordinates start at sample zero. The renderer samples texels at their centers.
+                batch.texelcenter = vec2(0.5f/batch.source->width, 0.5f/batch.source->height);
                 const Slot &slot = *primary->slot;
                 const Slot::Tex &height = slot.sts[depthtexture(slot)];
                 batch.heighttexture = height.combined >= 0 ? slot.sts[height.combined].t : height.t;
-                const Shader *shader = slot.shader;
-                batch.instanceable = i < va->texs && !surface.layer && primary == surface.vslot &&
-                                     shader->vsstr && strstr(shader->vsstr, "admposition(") && glDrawElementsInstanced_ && glVertexAttribDivisor_;
+                batch.authoredprojection = primary == surface.vslot && !(slot.shader->type&SHADER_TRIPLANAR);
+                batch.instanceable = i < va->texs && !surface.layer && primary == surface.vslot && glDrawElementsInstanced_ && glVertexAttribDivisor_;
                 const sourcemesh &source = batch.source->geometry;
                 margin = max(margin, max(fabsf(source.minheight*batch.scale + batch.bias), fabsf(source.maxheight*batch.scale + batch.bias)));
-                loopk(3) calctexgen(*primary, k, batch.sgen[k], batch.tgen[k]);
-                const vector<uint> &tris = indices[i];
-                batch.edges.resize(tris.length()/3);
-                loopj(int(batch.edges.size())) loopk(3)
+                loopk(3) displacementtexgen(*primary, k, batch.sgen[k], batch.tgen[k]);
+                loopvj(indices[i])
                 {
-                    const vec &a = vertices[tris[j*3 + k]].pos, &b = vertices[tris[j*3 + (k + 1)%3]].pos;
-                    lo.min(a);
-                    hi.max(a);
-                    if(attenuatededge(a, b)) batch.edges[j] |= 1 << k;
+                    const vec &position = vertices[indices[i][j]].pos;
+                    lo.min(position);
+                    hi.max(position);
                 }
             }
+            if(!bakecanceled && std::any_of(cache.batches.begin(), cache.batches.end(), [](const surfacebatch &batch) { return bool(batch.source); }))
+                registerboundaries(cache);
             surfaces.clear();
-            worldboundaries.clear();
             if(std::none_of(cache.batches.begin(), cache.batches.end(), [](const surfacebatch &batch) { return bool(batch.source); }))
             {
                 cache.prepared = true;
@@ -2746,8 +2822,17 @@ namespace renderer
                 vector<uint> indices;
                 loopj(draw.length) indices.add(authored[batch.first + j] - job.voffset);
                 draw.adaptivestate = batch.state;
-                draw.adaptive = triangulate(batch, mesh.vertices, indices, mesh, i, regionindices, job.canceled);
-                if(batch.source && !draw.adaptive) draw.adaptivestate = DEBUG_FAILED;
+                draw.adaptive = triangulate(batch, mesh.vertices, indices, mesh, i, regionindices, job);
+                if(batch.source && !draw.adaptive)
+                {
+                    draw.adaptivestate = DEBUG_FAILED;
+                    if(std::any_of(batch.edges.begin(), batch.edges.end(), [](ushort flags) { return !(flags & invalidprojection); }))
+                    {
+                        // A late resource-limit failure must not open a previously compatible edge.
+                        mesh.draws.clear();
+                        return;
+                    }
+                }
                 adaptive |= draw.adaptive;
                 draw.length = indices.length();
                 draw.minvert = UINT_MAX;
@@ -2847,7 +2932,9 @@ namespace renderer
             cache.gpumemory = cache.uploaded = 0;
             cache.elements.clear();
             cache.draws.clear();
+            std::vector<std::pair<::vertex, bool>>().swap(cache.debugvertices);
             cache.instancecount = cache.boundaryindices = cache.partialtiles = cache.generationticks = 0;
+            cache.correctedvertices = cache.insertedvertices = cache.seamtriangles = 0;
             cache.prepared = false;
         }
 
@@ -2875,6 +2962,8 @@ namespace renderer
         {
             // The worker must be able to finish cancellation after its VA and vslots have been destroyed.
             job.voffset = va.voffset;
+            job.seamfade = adaptivemeshseamfade;
+            job.debugseams = adaptivemeshdebug == 3;
             job.batches = cache.batches;
             job.mesh.draws = cache.authored;
             copyauthoredvertices(va, job.mesh.vertices);
@@ -2986,6 +3075,10 @@ namespace renderer
                     cache.instancecount = mesh.instances.size();
                     cache.partialtiles = mesh.partialtiles;
                     cache.boundaryindices = mesh.boundaryindices;
+                    cache.correctedvertices = mesh.correctedvertices;
+                    cache.insertedvertices = mesh.insertedvertices;
+                    cache.seamtriangles = mesh.seamtriangles;
+                    for(const auto &point : mesh.debugvertices) cache.debugvertices.emplace_back(mesh.vertices[point.first], point.second);
                     cache.generationticks = mesh.ticks;
                     resident.push_back(va);
                 }
@@ -3436,7 +3529,9 @@ namespace renderer
                             gle::disabletangent();
                         }
                         loopk(attributes) glEnableVertexAttribArray_(8 + k);
+                        glEnableVertexAttribArray_(13);
                         loopk(4) glVertexAttribDivisor_(8 + k, 1);
+                        glVertexAttribDivisor_(13, 1);
                         bound = true;
                     }
                     if(displaced) uploadsource(source);
@@ -3460,8 +3555,9 @@ namespace renderer
                         reversed = group.reversed;
                         glFrontFace(reversed ? GL_CCW : GL_CW);
                     }
-                    loopk(4) glVertexAttribPointer_(8 + k, 4, GL_FLOAT, GL_FALSE, sizeof(instance),
-                                                   (const void *)(size_t(group.first)*sizeof(instance) + k*sizeof(vec4)));
+                    size_t instancestart = size_t(group.first)*sizeof(instance);
+                    loopk(4) glVertexAttribPointer_(8 + k, 4, GL_FLOAT, GL_FALSE, sizeof(instance), (const void *)(instancestart + k*sizeof(vec4)));
+                    glVertexAttribPointer_(13, 2, GL_FLOAT, GL_FALSE, sizeof(instance), (const void *)(instancestart + offsetof(instance, tile)));
                     {
                         profiletimer timer(PROFILE_INSTANCES, measure);
                         glDrawElementsInstanced_(GL_TRIANGLES, indices, type, (const void *)offset, instances);
@@ -3481,7 +3577,9 @@ namespace renderer
             {
                 LOCALPARAMF(admsource, 0.0f);
                 loopk(4) glVertexAttribDivisor_(8 + k, 0);
+                glVertexAttribDivisor_(13, 0);
                 loopk(attributes) glDisableVertexAttribArray_(8 + k);
+                glDisableVertexAttribArray_(13);
                 gle::bindvbo(va->vbuf);
                 gle::bindebo(va->ebuf);
                 const ::vertex *world = NULL;
@@ -3588,6 +3686,15 @@ namespace renderer
         {
             loopv(valist) remove(valist[i]);
             rebuildregions();
+        }
+
+        static void seamfadechanged()
+        {
+            static float appliedwidth = 4.0f;
+            if(!finitefloat(adaptivemeshseamfade)) adaptivemeshseamfade = appliedwidth;
+            if(appliedwidth == adaptivemeshseamfade) return;
+            appliedwidth = adaptivemeshseamfade;
+            if(conforming()) refresh();
         }
 
         static void scalechanged()
@@ -3701,8 +3808,9 @@ namespace renderer
         {
             if(!::adaptivemesh || !adaptivemeshdebug) return;
 
-            Shader *heightshader = adaptivemeshdebug >= 2 ? lookupshaderbyname("adaptivemeshheight") : NULL;
-            if(adaptivemeshdebug >= 2 && (!heightshader || heightshader == nullshader)) return;
+            bool seams = adaptivemeshdebug == 3;
+            Shader *heightshader = adaptivemeshdebug == 2 ? lookupshaderbyname("adaptivemeshheight") : NULL;
+            if(adaptivemeshdebug == 2 && (!heightshader || heightshader == nullshader)) return;
             Shader *outlineshader = !heightshader ? lookupshaderbyname("adaptivemeshoutline") : NULL;
             if(!heightshader && (!outlineshader || outlineshader == nullshader)) return;
 
@@ -3744,6 +3852,18 @@ namespace renderer
                 for(int i = 0; i < elements; ++i)
                 {
                     const elementset &element = va->texelems[i];
+                    if(seams)
+                    {
+                        int length = boundaryindices(va, i);
+                        if(length)
+                        {
+                            gle::colorub(80, 140, 255);
+                            glDrawRangeElements_(GL_TRIANGLES, element.minvert, element.maxvert, length, GL_UNSIGNED_INT,
+                                                 (uint *)0 + va->eoffset + offset);
+                        }
+                        offset += element.length;
+                        continue;
+                    }
                     if(heightshader)
                     {
                         if(!element.adaptive) { offset += element.length; continue; }
@@ -3785,6 +3905,80 @@ namespace renderer
             gle::clearebo();
             gle::disablevertex();
             gle::disabletexcoord1();
+            if(seams)
+            {
+                ldrnotextureshader->set();
+                glDepthMask(GL_FALSE);
+                if(!dtoutline) glDisable(GL_DEPTH_TEST);
+                gle::defvertex();
+                gle::defcolor(4, GL_UNSIGNED_BYTE);
+                gle::begin(GL_LINES);
+                for(vtxarray *va = visibleva; va; va = va->next)
+                {
+                    auto region = regioncaches.find(va);
+                    if(va->occluded >= OCCLUDE_BB || region == regioncaches.end()) continue;
+                    const regioncache &cache = region->second;
+                    for(const surfacebatch &batch : cache.batches)
+                    {
+                        const uint *indices = va->edata + cache.authoredoffset + batch.first;
+                        for(size_t i = 0; i < batch.edges.size(); ++i)
+                        {
+                            ushort flags = batch.edges[i];
+                            if(flags & invalidprojection) continue;
+                            loopk(3)
+                            {
+                                uint a = indices[3*i + k], b = indices[3*i + (k + 1)%3];
+                                auto policy = boundarypolicy((flags >> (boundarypolicyshift + 2*k)) & 3);
+                                bvec4 color;
+                                switch(policy)
+                                {
+                                    case BOUNDARY_CONTINUOUS: color = bvec4(64, 255, 64, 255); break;
+                                    case BOUNDARY_ATTENUATE: color = bvec4(255, 160, 32, 255); break;
+                                    case BOUNDARY_VANILLA: color = bvec4(255, 64, 64, 255); break;
+                                    case BOUNDARY_REGION: color = cache.active ? bvec4(32, 224, 255, 255) : bvec4(128, 144, 160, 255); break;
+                                }
+                                gle::attrib(va->vdata[a].pos);
+                                gle::attrib(color);
+                                gle::attrib(va->vdata[b].pos);
+                                gle::attrib(color);
+                            }
+                        }
+                    }
+                }
+                gle::end();
+
+                gle::defvertex();
+                gle::defcolor(4, GL_UNSIGNED_BYTE);
+                GLfloat pointsize;
+                glGetFloatv(GL_POINT_SIZE, &pointsize);
+                glPointSize(4.0f);
+                gle::begin(GL_POINTS);
+                float range = min(adaptivemeshfadedistance, adaptivemeshdistance);
+                for(vtxarray *va = visibleva; va; va = va->next)
+                {
+                    if(va->occluded >= OCCLUDE_BB) continue;
+                    loopv(va->admtjoints)
+                    {
+                        gle::attrib(va->vdata[va->voffset + va->admtjoints[i]].pos);
+                        gle::attribub(255, 255, 255, 255);
+                    }
+                    auto region = regioncaches.find(va);
+                    if(region == regioncaches.end() || !region->second.active) continue;
+                    for(const auto &marker : region->second.debugvertices)
+                    {
+                        const ::vertex &point = marker.first;
+                        float dist = camera1->o.dist(point.basepos);
+                        float fade = range > 0 ? clamp((adaptivemeshdistance - dist)/range, 0.0f, 1.0f) : float(dist <= adaptivemeshdistance);
+                        gle::attrib(vec().lerp(point.basepos, point.pos, fade*adaptivemeshscale));
+                        if(marker.second) gle::attribub(208, 96, 255, 255);
+                        else gle::attribub(255, 224, 32, 255);
+                    }
+                }
+                gle::end();
+                glPointSize(pointsize);
+                if(!dtoutline) glEnable(GL_DEPTH_TEST);
+                glDepthMask(GL_TRUE);
+            }
         }
 
         float displacementmargin()

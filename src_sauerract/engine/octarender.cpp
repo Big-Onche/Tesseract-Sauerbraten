@@ -341,6 +341,7 @@ struct vacollect : verthash
     vector<sortkey> texs;
     vector<decalkey> decaltexs;
     vector<grass::Triangle> grassTris;
+    vector<uint> admtjoints;
     vector<materialsurface> matsurfs;
     vector<octaentities *> mapmodels, decals, extdecals;
     int worldtris, skytris, decaltris;
@@ -361,6 +362,7 @@ struct vacollect : verthash
         decals.setsize(0);
         extdecals.setsize(0);
         grassTris.setsize(0);
+        admtjoints.setsize(0);
         texs.setsize(0);
         decaltexs.setsize(0);
         alphamin = refractmin = skymin = vec(1e16f, 1e16f, 1e16f);
@@ -519,6 +521,7 @@ struct vacollect : verthash
         loopv(verts) verts[i].basepos = verts[i].pos;
         int indexcapacity = worldtris;
 
+        va->admtjoints.move(admtjoints);
         va->verts = verts.length();
         profile.items = worldtris/3;
         va->tris = worldtris/3;
@@ -752,6 +755,8 @@ extern const vec orientation_bitangent[8][3] =
 void addtris(VSlot &vslot, int orient, const sortkey &key, vertex *verts, int *index, int numverts, int convex, int tj)
 {
     int edge = orient*(MAXFACEVERTS+1);
+    vec4 sgen, tgen;
+    if(tj >= 0) calctexgen(vslot, dimension(orient), sgen, tgen);
     loopi(numverts-2) if(index[0]!=index[i+1] && index[i+1]!=index[i+2] && index[i+2]!=index[0])
     {
         int left = index[0], mid = index[i+1], right = index[i+2], start = left, i0 = left, i1 = -1;
@@ -822,13 +827,15 @@ void addtris(VSlot &vslot, int orient, const sortkey &key, vertex *verts, int *i
                     float offset = (t.offset - offset1) * doffset;
                     vertex vt;
                     vt.pos = vec(d).mul(t.offset/8.0f).add(o);
-                    vt.tc.lerp(v1.tc, v2.tc, offset);
+                    // Evaluate the same affine UV projection as the authored corners.
+                    vt.tc = vec(sgen.dot(vt.pos), tgen.dot(vt.pos), v1.tc.z);
                     vt.norm.lerp(v1.norm, v2.norm, offset);
                     vt.tangent.lerp(v1.tangent, v2.tangent, offset);
                     if(v1.tangent.w != v2.tangent.w)
                         vt.tangent.w = orientation_bitangent[vslot.rotation][dimension(orient)].scalartriple(vt.norm.tonormal(), vt.tangent.tonormal()) < 0 ? 0 : 255;
                     int i2 = vc.addvert(vt);
                     if(i2 < 0) return;
+                    vc.admtjoints.add(i2);
                     if(i1 >= 0)
                     {
                         if(key.tex == DEFAULT_SKY)

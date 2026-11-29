@@ -197,6 +197,7 @@ struct vtxarray
     vector<octaentities *> mapmodels, decals;
     vector<grass::Triangle> grassTris;
     vector<grass::Patch> grassPatches;
+    vector<uint> admtjoints;
     int hasmerges, mergelevel;
     int shadowmask, shadowtransparent;
 };

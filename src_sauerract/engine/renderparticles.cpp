@@ -1363,7 +1363,7 @@ static void regularflamehaze(const vec &p, float radius, float height)
     int emitTime = lastmillis + emitoffset;
     if(!seedemitter && emitTime/hazeEmitInterval == (emitTime-max(emitmillis, 1))/hazeEmitInterval) return;
 
-    float flameSize = 2.0f*min(radius, height), hazeSize = 15.0f*max(radius, height);
+    float flameSize = 2.0f*min(radius, height), hazeSize = 7.5f*max(radius, height);
     vec origin(p.x + rndscale(radius*2.0f)-radius,
                p.y + rndscale(radius*2.0f)-radius,
                p.z + 3.0f*flameSize),
