@@ -5047,6 +5047,10 @@ void preparegbuffer(bool depthclear)
     GLOBALPARAMF(ldrscale, ldrscale);
     GLOBALPARAMF(hdrgamma, hdrgamma, 1.0f/hdrgamma);
     GLOBALPARAM(camera, camera1->o);
+    GLOBALPARAM(bvhcamera, camera1->o);
+    float adaptivedistance = max(adaptivemeshdistance, 0.0f), adaptivefade = min(max(adaptivemeshfadedistance, 0.0f), adaptivedistance);
+    GLOBALPARAMF(adaptivemeshfade, adaptivedistance, adaptivefade > 0.0f ? 1.0f/adaptivefade : 0.0f);
+    GLOBALPARAMF(bvhadaptivemeshfade, adaptivedistance, adaptivefade > 0.0f ? 1.0f/adaptivefade : 0.0f);
     GLOBALPARAMF(millis, lastmillis/1000.0f);
     GLOBALPARAMF(rtreflectionactive, renderer::reflections::active() ? 1.0f : 0.0f);
 

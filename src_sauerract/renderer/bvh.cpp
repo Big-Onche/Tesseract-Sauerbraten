@@ -51,6 +51,12 @@ namespace renderer
             uint reserved0;
             float edge2[3];
             uint blas;
+            float basea[3];
+            uint reserved1;
+            float baseedge1[3];
+            uint reserved2;
+            float baseedge2[3];
+            uint reserved3;
         };
 
         struct GPUTriangleUV
@@ -66,7 +72,7 @@ namespace renderer
         };
 
         static_assert(sizeof(GPUNode) == 32, "GPUNode must match the std430 BVHNode layout");
-        static_assert(sizeof(GPUTriangle) == 48, "GPUTriangle must match the std430 BVHTriangle layout");
+        static_assert(sizeof(GPUTriangle) == 96, "GPUTriangle must match the std430 BVHTriangle layout");
         static_assert(sizeof(GPUTriangleUV) == 24, "GPUTriangleUV must match the std430 BVHTriangleUV layout");
         static_assert(sizeof(GPUMaterial) == 48, "GPUMaterial must match the std430 BVHMaterial layout");
         static_assert(offsetof(GPUMaterial, albedo) == 16 && offsetof(GPUMaterial, emission) == 32,
@@ -74,7 +80,8 @@ namespace renderer
         static_assert(offsetof(GPUNode, data0) == 12 && offsetof(GPUNode, bmax) == 16 && offsetof(GPUNode, data1) == 28,
                       "GPUNode std430 offsets changed");
         static_assert(offsetof(GPUTriangle, surface) == 12 && offsetof(GPUTriangle, edge1) == 16 && offsetof(GPUTriangle, reserved0) == 28 &&
-                          offsetof(GPUTriangle, edge2) == 32,
+                          offsetof(GPUTriangle, edge2) == 32 && offsetof(GPUTriangle, basea) == 48 &&
+                          offsetof(GPUTriangle, baseedge1) == 64 && offsetof(GPUTriangle, baseedge2) == 80,
                       "GPUTriangle std430 offsets changed");
 
         struct BuildPrimitive
@@ -320,12 +327,15 @@ namespace renderer
                     uint local[3] = { uint(indices[0] - va.voffset), uint(indices[1] - va.voffset), uint(indices[2] - va.voffset) };
                     if(local[0] >= uint(va.verts) || local[1] >= uint(va.verts) || local[2] >= uint(va.verts)) continue;
                     const vec &a = va.vdata[indices[0]].pos, &b = va.vdata[indices[1]].pos, &c = va.vdata[indices[2]].pos;
+                    const vec &basea = va.vdata[indices[0]].basepos, &baseb = va.vdata[indices[1]].basepos,
+                              &basec = va.vdata[indices[2]].basepos;
                     vec edge1 = vec(b).sub(a), edge2 = vec(c).sub(a), geometricNormal;
                     if(geometricNormal.cross(edge1, edge2).squaredlen() <= 1e-12f) continue;
                     SourceTriangle triangle;
                     triangle.vertex[0] = local[0]; triangle.vertex[1] = local[1]; triangle.vertex[2] = local[2];
                     triangle.surface = elements.texture;
                     triangle.bounds.include(a); triangle.bounds.include(b); triangle.bounds.include(c);
+                    triangle.bounds.include(basea); triangle.bounds.include(baseb); triangle.bounds.include(basec);
                     sourceTriangles.add(triangle);
                     record.bounds.include(triangle.bounds);
                 }
@@ -358,10 +368,14 @@ namespace renderer
                     destination.a[k] = a.pos[k];
                     destination.edge1[k] = b.pos[k] - a.pos[k];
                     destination.edge2[k] = c.pos[k] - a.pos[k];
+                    destination.basea[k] = a.basepos[k];
+                    destination.baseedge1[k] = b.basepos[k] - a.basepos[k];
+                    destination.baseedge2[k] = c.basepos[k] - a.basepos[k];
                 }
                 destination.surface = source.surface;
                 destination.reserved0 = 0;
                 destination.blas = 0;
+                destination.reserved1 = destination.reserved2 = destination.reserved3 = 0;
                 GPUTriangleUV &triangleUV = record.triangleUVs[i];
                 triangleUV.texcoord[0][0] = a.tc.x; triangleUV.texcoord[0][1] = a.tc.y;
                 triangleUV.texcoord[1][0] = b.tc.x; triangleUV.texcoord[1][1] = b.tc.y;

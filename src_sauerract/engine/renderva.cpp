@@ -622,9 +622,10 @@ VAR(dtoutline, 0, 1, 1);
 
 void renderoutline()
 {
-    ldrnotextureshader->set();
+    SETSHADER(adaptivemeshoutline);
 
     gle::enablevertex();
+    gle::enabletexcoord1();
 
     glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
     gle::color(outlinecolour);
@@ -644,6 +645,7 @@ void renderoutline()
             gle::bindebo(va->ebuf);
             const vertex *ptr = 0;
             gle::vertexpointer(sizeof(vertex), ptr->pos.v);
+            gle::texcoord1pointer(sizeof(vertex), ptr->basepos.v, GL_FLOAT, 3);
         }
 
         if(va->texs && va->occluded < OCCLUDE_GEOM)
@@ -669,6 +671,7 @@ void renderoutline()
     gle::clearvbo();
     gle::clearebo();
     gle::disablevertex();
+    gle::disabletexcoord1();
 }
 
 CVARP(blendbrushcolour, 0x0000C0);
@@ -678,6 +681,7 @@ void renderblendbrush(GLuint tex, float x, float y, float w, float h)
     SETSHADER(blendbrush);
 
     gle::enablevertex();
+    gle::enabletexcoord1();
 
     glDepthFunc(GL_LEQUAL);
 
@@ -701,6 +705,7 @@ void renderblendbrush(GLuint tex, float x, float y, float w, float h)
             gle::bindebo(va->ebuf);
             const vertex *ptr = 0;
             gle::vertexpointer(sizeof(vertex), ptr->pos.v);
+            gle::texcoord1pointer(sizeof(vertex), ptr->basepos.v, GL_FLOAT, 3);
         }
 
         drawvatris(va, 3*va->tris, 0);
@@ -716,6 +721,7 @@ void renderblendbrush(GLuint tex, float x, float y, float w, float h)
     gle::clearvbo();
     gle::clearebo();
     gle::disablevertex();
+    gle::disabletexcoord1();
 }
 
 int calcbbsidemask(const ivec &bbmin, const ivec &bbmax, const vec &lightpos, float lightradius, float bias)
@@ -897,6 +903,7 @@ vtxarray *shadowva = NULL;
 
 static inline void addshadowva(vtxarray *va, float dist)
 {
+    renderer::adaptivemesh::update(va, camera1->o);
     va->rdistance = int(dist);
 
     int hash = clamp(int(dist*VASORTSIZE/shadowradius), 0, VASORTSIZE-1);
@@ -1058,6 +1065,7 @@ void rendershadowmapworld()
 {
     SETSHADER(smworld);
     gle::enablevertex();
+    gle::enabletexcoord1();
     vtxarray *prev = NULL;
     for(vtxarray *va = shadowva; va; va = va->rnext) if(va->tris && va->shadowmask&(1<<shadowside))
     {
@@ -1067,6 +1075,7 @@ void rendershadowmapworld()
             gle::bindebo(va->ebuf);
             const vertex *ptr = 0;
             gle::vertexpointer(sizeof(vertex), ptr->pos.v);
+            gle::texcoord1pointer(sizeof(vertex), ptr->basepos.v, GL_FLOAT, 3);
         }
 
         if(!smnodraw) drawvatris(va, 3*va->tris, 0);
@@ -1074,6 +1083,7 @@ void rendershadowmapworld()
         prev = va;
     }
     gle::disablevertex();
+    gle::disabletexcoord1();
 
     // Sky faces are sunlight portals in Sauerbraten. They may close local
     // point-light shadow maps, but must never become CSM sun occluders.
@@ -1081,6 +1091,7 @@ void rendershadowmapworld()
     {
         SETSHADER(smworld);
         gle::enablevertex();
+        gle::enabletexcoord1();
         vtxarray *prev = NULL;
         for(vtxarray *va = shadowva; va; va = va->rnext) if(va->sky && va->shadowmask&(1<<shadowside))
         {
@@ -1090,6 +1101,7 @@ void rendershadowmapworld()
                 gle::bindebo(va->skybuf);
                 const vertex *ptr = 0;
                 gle::vertexpointer(sizeof(vertex), ptr->pos.v);
+                gle::texcoord1pointer(sizeof(vertex), ptr->basepos.v, GL_FLOAT, 3);
             }
 
             if(!smnodraw) drawvaskytris(va);
@@ -1101,7 +1113,11 @@ void rendershadowmapworld()
 
     gle::clearvbo();
     gle::clearebo();
-    if(skyshadow && shadowmapping != SM_CASCADE) gle::disablevertex();
+    if(skyshadow && shadowmapping != SM_CASCADE)
+    {
+        gle::disablevertex();
+        gle::disabletexcoord1();
+    }
 }
 
 static octaentities *shadowmms = NULL;
@@ -1359,6 +1375,7 @@ static void mergetexs(renderstate &cur, vtxarray *va, elementset *texs = NULL, i
 static inline void enablevattribs(renderstate &cur, bool all = true)
 {
     gle::enablevertex();
+    gle::enabletexcoord1();
     if(all)
     {
         gle::enabletexcoord0();
@@ -1371,6 +1388,7 @@ static inline void enablevattribs(renderstate &cur, bool all = true)
 static inline void disablevattribs(renderstate &cur, bool all = true)
 {
     gle::disablevertex();
+    gle::disabletexcoord1();
     if(all)
     {
         gle::disabletexcoord0();
@@ -1388,6 +1406,7 @@ static void changevbuf(renderstate &cur, int pass, vtxarray *va)
 
     vertex *vdata = (vertex *)0;
     gle::vertexpointer(sizeof(vertex), vdata->pos.v);
+    gle::texcoord1pointer(sizeof(vertex), vdata->basepos.v, GL_FLOAT, 3);
 
     if(pass==RENDERPASS_GBUFFER || pass==RENDERPASS_RSM || pass==RENDERPASS_SMALPHA || pass==RENDERPASS_SHADOW)
     {
@@ -2078,6 +2097,7 @@ int findalphavas()
 void renderrefractmask()
 {
     gle::enablevertex();
+    gle::enabletexcoord1();
 
     vtxarray *prev = NULL;
     loopv(alphavas)
@@ -2091,6 +2111,7 @@ void renderrefractmask()
             gle::bindebo(va->ebuf);
             const vertex *ptr = 0;
             gle::vertexpointer(sizeof(vertex), ptr->pos.v);
+            gle::texcoord1pointer(sizeof(vertex), ptr->basepos.v, GL_FLOAT, 3);
         }
 
         drawvatris(va, 3*va->refracttris, 3*(va->tris + va->blendtris + va->alphabacktris + va->alphafronttris));
@@ -2102,6 +2123,7 @@ void renderrefractmask()
     gle::clearvbo();
     gle::clearebo();
     gle::disablevertex();
+    gle::disabletexcoord1();
 }
 
 void renderalphageom(int side)

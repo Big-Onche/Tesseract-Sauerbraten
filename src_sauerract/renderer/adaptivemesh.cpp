@@ -30,13 +30,16 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <unordered_map>
 
 VARFP(adaptivemesh, 0, 0, 1, { renderer::adaptivemesh::invalidate(); allchanged(); });
 FVARFP(adaptivemesherror, 0.0f, 0.002f, 1.0f, { renderer::adaptivemesh::invalidate(); allchanged(); });
 VARFP(adaptivemeshmaxtris, 2, 8192, 1<<20, { renderer::adaptivemesh::invalidate(); allchanged(); });
 FVARFP(adaptivemeshfilter, 0.0f, 0.0f, 8.0f, { renderer::adaptivemesh::invalidate(); allchanged(); });
-FVARP(adaptivemeshdistance, 0.0f, 128.0f, 1.0e6f);
-FVARP(adaptivemeshfadedistance, 0.0f, 32.0f, 1.0e6f);
+FVARP(adaptivemeshdistance, 0.0f, 256.0f, 1.0e6f);
+FVARP(adaptivemeshfadedistance, 0.0f, 192.0f, 1.0e6f);
+FVARP(adaptivemeshhysteresis, 0.0f, 0.0f, 1.0e6f);
+FVARP(adaptivemeshprefetchdistance, 0.0f, 0.0f, 1.0e6f);
 // 0 off, 1 adaptive triangle outlines, 2 displacement height maps.
 VARP(adaptivemeshdebug, 0, 0, 2);
 extern bvec outlinecolour;
@@ -90,7 +93,6 @@ namespace renderer
                     variant(int budget) : budget(budget) {}
                 };
 
-                const Slot *slot;
                 std::string source;
                 mesh geometry;
                 statistics stats;
@@ -99,7 +101,7 @@ namespace renderer
                 int width, height;
                 bool valid;
 
-                materialmesh() : slot(NULL), width(0), height(0), valid(false) {}
+                materialmesh() : width(0), height(0), valid(false) {}
             };
 
             struct worldstatistics
@@ -206,12 +208,12 @@ namespace renderer
                     : indices(indices), coverage(coverage), sourceindices(sourceindices), adaptive(adaptive), cachehit(cachehit) {}
             };
 
-            struct fadedvertex
+            struct basevertex
             {
                 int index;
-                vec base, displaced;
+                vec base;
 
-                fadedvertex(int index, const vec &base, const vec &displaced) : index(index), base(base), displaced(displaced) {}
+                basevertex(int index, const vec &base) : index(index), base(base) {}
             };
 
             struct cachedelement
@@ -221,25 +223,27 @@ namespace renderer
 
             struct regioncache
             {
-                std::vector<fadedvertex> vertices;
                 std::vector<cachedelement> elements;
-                int indexcapacity, activeindices, originalindices;
-                int updatedmillis, positionstate;
+                int indexcapacity, activeindices, originalindices, adaptivevertices;
+                int positionserial;
                 bool active;
 
-                regioncache() : indexcapacity(0), activeindices(0), originalindices(0), updatedmillis(-1), positionstate(-1), active(true) {}
+                regioncache() : indexcapacity(0), activeindices(0), originalindices(0), adaptivevertices(0), positionserial(-1), active(true) {}
             };
 
             static std::vector<materialmesh> materialmeshes;
-            static std::map<vtxarray *, regioncache> regioncaches;
+            static std::unordered_map<vtxarray *, regioncache> regioncaches;
             static std::map<boundarykey, boundaryinfo> worldboundaries;
             static std::vector<batchrequest> worldbatches;
-            static std::vector<fadedvertex> worldfadedvertices;
+            static std::vector<basevertex> worldbasevertices;
             static int worldsourcevertices = 0;
             static worldstatistics worldstats;
             static bool worldboundsvalid = false;
             static vec worldboundsmin, worldboundsmax;
             static int dynamicreportmillis = 0, dynamicreporthash = -1;
+            static int positionmillis = -1, positionserial = 0;
+            static vec lastposition;
+            static float lastactivationdistance = -1.0f, lastactivationhysteresis = -1.0f, lastprefetchdistance = -1.0f;
 
             static int edge(const point &a, const point &b, const point &c)
             {
@@ -802,9 +806,9 @@ namespace renderer
                 return diffuse && diffuse != notexture;
             }
 
-            static materialmesh *findmaterialmesh(const Slot *slot)
+            static materialmesh *findmaterialmesh(const std::string &source)
             {
-                for(size_t i = 0; i < materialmeshes.size(); ++i) if(materialmeshes[i].slot == slot) return &materialmeshes[i];
+                for(size_t i = 0; i < materialmeshes.size(); ++i) if(materialmeshes[i].source == source) return &materialmeshes[i];
                 return NULL;
             }
 
@@ -813,13 +817,12 @@ namespace renderer
                 Slot &slot = *vslot.slot;
                 int depthindex = depthtexture(slot);
                 std::string filename = depthindex >= 0 ? materialfilename(slot, slot.sts[depthindex]) : std::string();
-                materialmesh *cached = findmaterialmesh(&slot);
-                if(cached && cached->source == filename) return *cached;
+                materialmesh *cached = findmaterialmesh(filename);
+                if(cached) return *cached;
                 if(!cached)
                 {
                     materialmeshes.push_back(materialmesh());
                     cached = &materialmeshes.back();
-                    cached->slot = &slot;
                 }
                 materialmesh &entry = *cached;
                 entry.source = filename;
@@ -852,8 +855,9 @@ namespace renderer
                 int basereason = worldstatistics::REASON_NONE, layerreason = worldstatistics::REASON_NONE;
                 if(supportedmaterial(*base, &basereason))
                 {
-                    materialmesh *cached = findmaterialmesh(base->slot);
-                    bool hit = cached && cached->source == materialfilename(*base->slot, base->slot->sts[depthtexture(*base->slot)]);
+                    std::string source = materialfilename(*base->slot, base->slot->sts[depthtexture(*base->slot)]);
+                    materialmesh *cached = findmaterialmesh(source);
+                    bool hit = cached != NULL;
                     materialmesh &material = loadmaterialmesh(*base);
                     if(material.valid && !material.geometry.indices.empty())
                     {
@@ -864,8 +868,9 @@ namespace renderer
                 }
                 if(layer && supportedmaterial(*layer, &layerreason))
                 {
-                    materialmesh *cached = findmaterialmesh(layer->slot);
-                    bool hit = cached && cached->source == materialfilename(*layer->slot, layer->slot->sts[depthtexture(*layer->slot)]);
+                    std::string source = materialfilename(*layer->slot, layer->slot->sts[depthtexture(*layer->slot)]);
+                    materialmesh *cached = findmaterialmesh(source);
+                    bool hit = cached != NULL;
                     materialmesh &material = loadmaterialmesh(*layer);
                     if(material.valid && !material.geometry.indices.empty())
                     {
@@ -1341,7 +1346,7 @@ namespace renderer
             worldstats.reset();
             worldboundaries.clear();
             worldbatches.clear();
-            worldfadedvertices.clear();
+            worldbasevertices.clear();
             worldsourcevertices = 0;
         }
 
@@ -1677,7 +1682,7 @@ namespace renderer
             for(size_t i = 0; i < projectedvertices.size(); ++i)
             {
                 vertices.add(projectedvertices[i]);
-                worldfadedvertices.push_back(fadedvertex(vertexbase + int(i), projectedbases[i], projectedvertices[i].pos));
+                worldbasevertices.push_back(basevertex(vertexbase + int(i), projectedbases[i]));
             }
             indices.setsize(0);
             for(size_t i = 0; i < projectedindices.size(); ++i) indices.add(uint(vertexbase) + projectedindices[i]);
@@ -1718,8 +1723,13 @@ namespace renderer
 
         void endworld(vector<::vertex> &vertices, vtxarray *va)
         {
-            (void)vertices;
-            if(va && !worldfadedvertices.empty()) regioncaches[va].vertices = worldfadedvertices;
+            loopv(vertices) vertices[i].basepos = vertices[i].pos;
+            for(size_t i = 0; i < worldbasevertices.size(); ++i)
+            {
+                const basevertex &vertex = worldbasevertices[i];
+                if(vertices.inrange(vertex.index)) vertices[vertex.index].basepos = vertex.base;
+            }
+            if(va && !worldbasevertices.empty()) regioncaches[va].adaptivevertices = int(worldbasevertices.size());
             if(worldboundsvalid && va)
             {
                 va->geommin.min(ivec(int(floorf(worldboundsmin.x)), int(floorf(worldboundsmin.y)), int(floorf(worldboundsmin.z))));
@@ -1748,7 +1758,7 @@ namespace renderer
         void cacheelement(vtxarray *va, int index, const vector<uint> &adaptiveindices, const vector<uint> &originalindices)
         {
             if(!va || index < 0) return;
-            std::map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
+            std::unordered_map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
             if(found == regioncaches.end()) return;
             regioncache &cache = found->second;
             if(cache.elements.size() <= size_t(index)) cache.elements.resize(index + 1);
@@ -1766,7 +1776,7 @@ namespace renderer
         void finishworld(vtxarray *va, int indexcapacity)
         {
             if(!va) return;
-            std::map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
+            std::unordered_map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
             if(found == regioncaches.end()) return;
             found->second.indexcapacity = indexcapacity;
         }
@@ -1792,8 +1802,6 @@ namespace renderer
                 va->texelems[i].length = uint(indices.size());
                 offset += int(indices.size());
             }
-            if(offset < cache.indexcapacity) memset(output + offset, 0, (cache.indexcapacity - offset)*sizeof(uint));
-
             int element = 0;
             va->tris = 0;
             loopi(va->texs) va->tris += va->texelems[element++].length/3;
@@ -1808,7 +1816,7 @@ namespace renderer
             va->alphatris = va->alphabacktris + va->alphafronttris + va->refracttris;
 
             gle::bindebo(va->ebuf);
-            glBufferSubData_(GL_ELEMENT_ARRAY_BUFFER, va->eoffset*sizeof(uint), cache.indexcapacity*sizeof(uint), output);
+            glBufferSubData_(GL_ELEMENT_ARRAY_BUFFER, va->eoffset*sizeof(uint), offset*sizeof(uint), output);
             gle::clearebo();
             cache.active = active;
         }
@@ -1820,15 +1828,15 @@ namespace renderer
                 capacityrejections = worldstats.reasons[worldstatistics::REASON_VERTEX_LIMIT] +
                                      worldstats.reasons[worldstatistics::REASON_INDEX_LIMIT];
             size_t memory = 0;
-            for(std::map<vtxarray *, regioncache>::const_iterator entry = regioncaches.begin(); entry != regioncaches.end(); ++entry)
+            for(std::unordered_map<vtxarray *, regioncache>::const_iterator entry = regioncaches.begin(); entry != regioncaches.end(); ++entry)
             {
                 const vtxarray *va = entry->first;
                 const regioncache &cache = entry->second;
-                memory += cache.vertices.size()*sizeof(::vertex) + cache.indexcapacity*sizeof(uint);
+                memory += cache.adaptivevertices*sizeof(vec) + cache.indexcapacity*sizeof(uint);
                 if(cache.active)
                 {
                     active++;
-                    vertices += int(cache.vertices.size());
+                    vertices += cache.adaptivevertices;
                     for(size_t i = 0; i < cache.elements.size(); ++i) if(va->texelems && va->texelems[i].adaptive)
                     {
                         triangles += int(cache.elements[i].adaptiveindices.size()/3);
@@ -1852,49 +1860,32 @@ namespace renderer
 
         void update(vtxarray *va, const vec &position)
         {
-            std::map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
-            if(found == regioncaches.end() || found->second.updatedmillis == totalmillis) return;
+            if(positionmillis != totalmillis)
+            {
+                positionmillis = totalmillis;
+                float distance = max(adaptivemeshdistance, 0.0f), hysteresis = max(adaptivemeshhysteresis, 0.0f),
+                      prefetch = max(adaptivemeshprefetchdistance, 0.0f);
+                if(positionserial == 0 || position.squaredist(lastposition) > 0.0f || distance != lastactivationdistance ||
+                   hysteresis != lastactivationhysteresis || prefetch != lastprefetchdistance)
+                {
+                    lastposition = position;
+                    lastactivationdistance = distance;
+                    lastactivationhysteresis = hysteresis;
+                    lastprefetchdistance = prefetch;
+                    ++positionserial;
+                }
+            }
+            std::unordered_map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
+            if(found == regioncaches.end() || found->second.positionserial == positionserial) return;
             regioncache &cache = found->second;
-            cache.updatedmillis = totalmillis;
+            cache.positionserial = positionserial;
 
-            float maximum = max(adaptivemeshdistance, 0.0f), fadewidth = min(max(adaptivemeshfadedistance, 0.0f), maximum);
+            float maximum = max(adaptivemeshdistance, 0.0f);
             float regiondistance = position.dist_to_bb(va->geommin, va->geommax);
-            bool active = maximum > 0.0f && regiondistance <= maximum;
+            float prefetch = max(adaptivemeshprefetchdistance, 0.0f), hysteresis = cache.active ? max(adaptivemeshhysteresis, 0.0f) : 0.0f;
+            bool active = maximum > 0.0f && regiondistance <= maximum + prefetch + hysteresis;
             if(active != cache.active) selectindices(va, cache, active);
             reportdynamicstatistics();
-            if(!active)
-            {
-                cache.positionstate = 0;
-                return;
-            }
-            if(cache.vertices.empty() || !va->vdata || !va->vbuf) return;
-
-            float fullradius = maximum - fadewidth;
-            float farthest = 0.0f;
-            loopi(8)
-            {
-                vec corner(i&1 ? va->geommax.x : va->geommin.x, i&2 ? va->geommax.y : va->geommin.y,
-                           i&4 ? va->geommax.z : va->geommin.z);
-                farthest = max(farthest, position.dist(corner));
-            }
-            int positionstate = farthest <= fullradius ? 2 : 1;
-            if(positionstate == 2 && cache.positionstate == 2) return;
-            int firstvertex = INT_MAX, lastvertex = -1;
-            for(size_t i = 0; i < cache.vertices.size(); ++i)
-            {
-                const fadedvertex &vertex = cache.vertices[i];
-                float distance = position.dist(vertex.base), fade = fadewidth > 0.0f ? clamp((maximum - distance)/fadewidth, 0.0f, 1.0f) :
-                             (distance <= fullradius ? 1.0f : 0.0f);
-                va->vdata[va->voffset + vertex.index].pos = vec(vertex.base).add(vec(vertex.displaced).sub(vertex.base).mul(fade));
-                firstvertex = min(firstvertex, vertex.index);
-                lastvertex = max(lastvertex, vertex.index);
-            }
-            if(lastvertex < firstvertex) return;
-            gle::bindvbo(va->vbuf);
-            glBufferSubData_(GL_ARRAY_BUFFER, (va->voffset + firstvertex)*sizeof(::vertex), (lastvertex - firstvertex + 1)*sizeof(::vertex),
-                             &va->vdata[va->voffset + firstvertex]);
-            gle::clearvbo();
-            cache.positionstate = positionstate;
         }
 
         void remove(vtxarray *va)
@@ -1908,6 +1899,8 @@ namespace renderer
 
             Shader *heightshader = adaptivemeshdebug >= 2 ? lookupshaderbyname("adaptivemeshheight") : NULL;
             if(adaptivemeshdebug >= 2 && (!heightshader || heightshader == nullshader)) return;
+            Shader *outlineshader = !heightshader ? lookupshaderbyname("adaptivemeshoutline") : NULL;
+            if(!heightshader && (!outlineshader || outlineshader == nullshader)) return;
 
             if(heightshader)
             {
@@ -1918,13 +1911,14 @@ namespace renderer
             }
             else
             {
-                ldrnotextureshader->set();
+                outlineshader->set();
                 gle::color(outlinecolour);
                 glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
                 enablepolygonoffset(GL_POLYGON_OFFSET_LINE);
                 if(!dtoutline) glDisable(GL_DEPTH_TEST);
             }
             gle::enablevertex();
+            gle::enabletexcoord1();
             glDepthMask(GL_FALSE);
 
             vtxarray *previous = NULL;
@@ -1939,6 +1933,7 @@ namespace renderer
                     gle::bindebo(va->ebuf);
                     const ::vertex *pointer = NULL;
                     gle::vertexpointer(sizeof(::vertex), pointer->pos.v);
+                    gle::texcoord1pointer(sizeof(::vertex), pointer->basepos.v, GL_FLOAT, 3);
                     if(heightshader) gle::texcoord0pointer(sizeof(::vertex), pointer->tc.v, GL_FLOAT, 3);
                 }
                 int offset = 0;
@@ -2021,6 +2016,7 @@ namespace renderer
             gle::clearvbo();
             gle::clearebo();
             gle::disablevertex();
+            gle::disabletexcoord1();
         }
 
         float displacementmargin()

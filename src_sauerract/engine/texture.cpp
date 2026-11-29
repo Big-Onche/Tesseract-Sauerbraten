@@ -3466,7 +3466,11 @@ void reloadtex(char *name)
         *t = oldtex;
         conoutf(CON_ERROR, "failed to reload texture %s", name);
     }
-    else renderer::adaptivemesh::invalidate();
+    else
+    {
+        renderer::adaptivemesh::invalidate();
+        allchanged();
+    }
 }
 
 COMMAND(reloadtex, "s");
@@ -3480,6 +3484,7 @@ void reloadtextures()
         reloadtexture(tex);
     });
     loadprogress = 0;
+    renderer::adaptivemesh::invalidate();
 }
 
 enum
