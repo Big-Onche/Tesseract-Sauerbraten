@@ -41,10 +41,28 @@
 
 extern int filltjoints;
 
+static constexpr int maxmeshquality = 2;
+static constexpr int defaultmaxtris = 3096;
+static constexpr float defaultthreshold = 0.04f;
+
+namespace renderer
+{
+    namespace adaptivemesh
+    {
+        static void generationchanged(bool rebuild);
+        static void pendinggenerationchanged();
+        static void scalechanged();
+    }
+}
+
 VARFP(adaptivemesh, 0, 0, 1, { if(filltjoints) renderer::adaptivemesh::refresh(); else allchanged(); });
-FVARFP(adaptivemesherror, 0.0f, 0.002f, 1.0f, { renderer::adaptivemesh::invalidate(); renderer::adaptivemesh::refresh(); });
-VARFP(adaptivemeshmaxtris, 2, 8192, 1<<20, { renderer::adaptivemesh::invalidate(); renderer::adaptivemesh::refresh(); });
-FVARFP(adaptivemeshfilter, 0.0f, 0.0f, 8.0f, { renderer::adaptivemesh::invalidate(); renderer::adaptivemesh::refresh(); });
+VARFP(adaptivemeshquality, 0, maxmeshquality, maxmeshquality, renderer::adaptivemesh::generationchanged(true));
+VARFP(adaptivemeshmaxtris, 2, defaultmaxtris, 1<<20, renderer::adaptivemesh::generationchanged(true));
+FVARFP(adaptivemeshthreshold, 0.0f, defaultthreshold, 1.0f, renderer::adaptivemesh::generationchanged(true));
+FVARFP(adaptivemeshscale, 0.0f, 1.0f, 8.0f, renderer::adaptivemesh::scalechanged());
+VARF(adaptivemeshqualitypending, 0, maxmeshquality, maxmeshquality, renderer::adaptivemesh::pendinggenerationchanged());
+VARF(adaptivemeshmaxtrispending, 2, defaultmaxtris, 1<<20, renderer::adaptivemesh::pendinggenerationchanged());
+FVARF(adaptivemeshthresholdpending, 0.0f, defaultthreshold, 1.0f, renderer::adaptivemesh::pendinggenerationchanged());
 FVARP(adaptivemeshdistance, 0.0f, 128.0f, 1.0e6f);
 FVARP(adaptivemeshfadedistance, 0.0f, 96.0f, 1.0e6f);
 FVARP(adaptivemeshhysteresis, 0.0f, 0.0f, 1.0e6f);
@@ -158,7 +176,7 @@ namespace renderer
                 std::vector<uint> indices;
                 std::vector<uvnode> uvnodes;
                 std::vector<uint> uvtriangles;
-                float minheight = 0, maxheight = 0;
+                float minheight = 0, maxheight = 0, remainingerror = 0;
 
                 size_t memoryusage() const
                 {
@@ -261,11 +279,25 @@ namespace renderer
             };
             static_assert(sizeof(instance) == 4*sizeof(vec4), "ADM instance attribute layout");
 
+            struct instancebounds
+            {
+                vec bbmin, bbmax, offsetmin, offsetmax;
+            };
+
             struct instancegroup
             {
-                ivec bbmin, bbmax;
+                instancebounds bounds;
                 uint first, count;
                 bool reversed;
+                ivec bbmin, bbmax;
+
+                void updatescale()
+                {
+                    vec lo = vec(bounds.offsetmin).mul(adaptivemeshscale).add(bounds.bbmin);
+                    vec hi = vec(bounds.offsetmax).mul(adaptivemeshscale).add(bounds.bbmax);
+                    bbmin = ivec(int(floorf(lo.x)), int(floorf(lo.y)), int(floorf(lo.z)));
+                    bbmax = ivec(int(ceilf(hi.x)), int(ceilf(hi.y)), int(ceilf(hi.z)));
+                }
             };
 
             struct instancebucket
@@ -276,7 +308,7 @@ namespace renderer
                     int triangle;
                 };
 
-                vec bbmin, bbmax;
+                instancebounds bounds;
                 std::vector<placement> instances;
             };
 
@@ -338,6 +370,7 @@ namespace renderer
                 uint authoredmax = 0, adaptivemax = 0;
                 size_t instancecount = 0, partialtiles = 0, boundaryindices = 0, gpumemory = 0, uploaded = 0;
                 ivec bbmin, bbmax, authoredmin, authoredmaxbounds;
+                vec adaptivemin, adaptivemaxbounds;
                 float margin = 0;
                 uint64_t generationticks = 0;
                 bool active = false, prepared = false;
@@ -411,48 +444,6 @@ namespace renderer
 
                 if(best == p0 || best == p1 || best == p2) maxerror = 0;
                 return candidate(best, maxerror);
-            }
-
-            static int filtercoordinate(int value, int period)
-            {
-                value %= period;
-                return value < 0 ? value + period : value;
-            }
-
-            static void filterheightfield(heightfield &field, float strength)
-            {
-                if(strength <= 0) return;
-                int radius = clamp(int(ceilf(strength*2.0f)), 1, 16);
-                float sigma = max(strength, 0.5f), weights[33], sum = 0;
-                for(int i = -radius; i <= radius; ++i)
-                {
-                    float weight = expf(-float(i*i)/(2.0f*sigma*sigma));
-                    weights[i + radius] = weight;
-                    sum += weight;
-                }
-                for(int i = 0; i <= 2*radius; ++i) weights[i] /= sum;
-
-                std::vector<float> temporary(field.values.size());
-                loop(y, field.height) loop(x, field.width)
-                {
-                    float value = 0;
-                    for(int i = -radius; i <= radius; ++i)
-                        value += field.at(filtercoordinate(x + i, field.width - 1), y)*weights[i + radius];
-                    temporary[y*field.width + x] = value;
-                }
-                loop(y, field.height) temporary[y*field.width + field.width - 1] = temporary[y*field.width];
-
-                loop(y, field.height) loop(x, field.width)
-                {
-                    float value = 0;
-                    for(int i = -radius; i <= radius; ++i)
-                    {
-                        int sourcey = filtercoordinate(y + i, field.height - 1);
-                        value += temporary[sourcey*field.width + x]*weights[i + radius];
-                    }
-                    field.values[y*field.width + x] = clamp(value, 0.0f, 1.0f);
-                }
-                loop(x, field.width) field.values[(field.height - 1)*field.width + x] = field.values[x];
             }
 
             class triangulator
@@ -689,6 +680,7 @@ namespace renderer
 
                 stopreason run(float maxerror, int maxtriangles, const std::atomic<bool> *canceled)
                 {
+                    if(maxtriangles < 2) return STOP_INVALID_INPUT;
                     int p0 = addpoint(point(0, 0)), p1 = addpoint(point(field.width - 1, 0));
                     int p2 = addpoint(point(0, field.height - 1)), p3 = addpoint(point(field.width - 1, field.height - 1));
                     int t0 = addtriangle(p3, p0, p2, -1, -1, -1);
@@ -704,20 +696,25 @@ namespace renderer
                         point p = candidates[triangle], opposite = p;
                         if(p.x == 0 || p.x == field.width - 1) opposite.x = field.width - 1 - p.x;
                         else if(p.y == 0 || p.y == field.height - 1) opposite.y = field.height - 1 - p.y;
-                        // An interior split adds two triangles. A boundary split adds one on each side.
-                        if(int(queue.size()) + 2 > maxtriangles) return STOP_TRIANGLE_BUDGET;
+                        // The rectangular seed has two triangles. Interior splits add two, and mirrored boundary splits add one per side.
+                        if(queue.size() + 2 > size_t(maxtriangles)) return STOP_TRIANGLE_BUDGET;
                         if(haspoint(p)) return STOP_INVALID_INPUT;
+                        if(!(opposite == p) && haspoint(opposite)) return STOP_INVALID_INPUT;
                         split(triangle, p);
                         if(!(opposite == p))
                         {
                             int paired = findtriangle(opposite);
-                            if(paired < 0 || haspoint(opposite)) return STOP_INVALID_INPUT;
+                            if(paired < 0) return STOP_INVALID_INPUT;
                             split(paired, opposite);
                         }
                     }
                 }
 
                 const std::vector<point> &getpoints() const { return points; }
+                float remainingerror() const
+                {
+                    return errors[queue.front()];
+                }
 
                 void gettriangles(std::vector<uint> &output) const
                 {
@@ -805,12 +802,13 @@ namespace renderer
                 }
             }
 
-            static options currentoptions()
+            static options currentoptions(int quality)
             {
+                int divisor = 1 << (maxmeshquality - quality);
                 options result;
-                result.maxerror = adaptivemesherror;
-                result.maxtriangles = adaptivemeshmaxtris;
-                result.filter = adaptivemeshfilter;
+                // The error threshold also reduces refinement on sources that stop before the triangle cap.
+                result.maxerror = min(adaptivemeshthreshold*divisor, 1.0f);
+                result.maxtriangles = adaptivemeshmaxtris/divisor;
                 return result;
             }
 
@@ -869,7 +867,8 @@ namespace renderer
                 return depthtexture(slot) >= 0 && diffuse && diffuse != notexture && findmaterialparam(slot, vslot, "parallaxscale");
             }
 
-            static constexpr uint acmversion = 1, samplingversion = 1;
+            static constexpr uint acmversion = 2, samplingversion = 1;
+            static constexpr size_t acmheaderwords = 13;
             static constexpr size_t sourcecachelimit = 64 << 20, inputqueuelimit = 64 << 20;
             static constexpr uint maxheightmapdimension = 1 << 13, maxsourcetriangles = 1 << 20;
             static constexpr uint64_t fnvoffset = 14695981039346656037ULL;
@@ -882,6 +881,8 @@ namespace renderer
                 uint64_t content;
                 std::string key, resource;
                 uint lastuse = 0;
+                int width = 0, height = 0, quality = 0, maxtriangles = 0;
+                float threshold = 0;
                 size_t diskbytes = 0;
                 stopreason stoppedby = STOP_INVALID_INPUT;
                 GLuint buffer = 0;
@@ -966,12 +967,11 @@ namespace renderer
                 return { width + 1, height + 1, std::vector<float>(size_t(width + 1)*(height + 1)) };
             }
 
-            static void prepareperiodicfield(heightfield &field, float filter)
+            static void prepareperiodicfield(heightfield &field)
             {
                 // The texel lattice spans [0, 1) on each axis. The final row and column close the tile at 1.
                 loop(y, field.height - 1) field.values[size_t(y)*field.width + field.width - 1] = field.at(0, y);
                 std::copy_n(field.values.begin(), field.width, field.values.begin() + size_t(field.height - 1)*field.width);
-                filterheightfield(field, filter);
             }
 
             static heightfield imagefield(const uchar *pixels, int width, int height, int pitch, int bpp)
@@ -984,10 +984,11 @@ namespace renderer
             static stopreason generatesource(heightfield &field, const options &settings, sourcemesh &output,
                                              const std::atomic<bool> *canceled = NULL)
             {
-                prepareperiodicfield(field, settings.filter);
+                prepareperiodicfield(field);
                 triangulator builder(field);
                 stopreason result = builder.run(settings.maxerror, settings.maxtriangles, canceled);
                 if(result == STOP_INVALID_INPUT) return result;
+                output.remainingerror = min(builder.remainingerror(), 1.0f);
                 const std::vector<point> &points = builder.getpoints();
                 output.vertices.reserve(points.size());
                 output.minheight = output.maxheight = field.values[0];
@@ -1002,7 +1003,7 @@ namespace renderer
                 return result;
             }
 
-            static std::string acmfilename(std::string &resource, uint64_t settingshash)
+            static std::string acmfilename(std::string &resource, int quality, uint64_t settingshash)
             {
                 std::replace(resource.begin(), resource.end(), '\\', '/');
                 if(resource.compare(0, 17, "packages/texture/") == 0) resource.erase(9, 8);
@@ -1022,7 +1023,8 @@ namespace renderer
                     filename = std::string("sauerract/cache/") + hex;
                 }
                 // Preserve the source extension so brick.png and brick.jpg have distinct caches.
-                defformatstring(suffix, ".%08x%08x.acm", uint(settingshash >> 32), uint(settingshash));
+                static const char *const qualitysuffix[] = { ".sixteenth", ".eighth", ".quarter", ".half", ".high" };
+                defformatstring(suffix, "%s.%08x%08x.acm", qualitysuffix[quality], uint(settingshash >> 32), uint(settingshash));
                 return filename + suffix;
             }
 
@@ -1038,7 +1040,7 @@ namespace renderer
 
             static size_t acmfilesize(size_t vertices, size_t indices)
             {
-                return (11 + 3*vertices + indices)*sizeof(uint);
+                return (acmheaderwords + 3*vertices + indices)*sizeof(uint);
             }
 
             static bool acmpayload(FILE *file, sourcemesh &geometry, bool writing, uLong &checksum)
@@ -1110,13 +1112,15 @@ namespace renderer
                 if(input.filename.empty()) return false;
                 FILE *file = fopen(input.filename.c_str(), "rb");
                 if(!file) return false;
-                uint header[11];
-                bool valid = acmdata(file, header, 11, false) && header[0] == 0x314D4341U && header[1] == acmversion &&
+                uint header[acmheaderwords];
+                uLong checksum = 0;
+                bool valid = acmdata(file, header, acmheaderwords - 1, false, &checksum) &&
+                             acmdata(file, header + acmheaderwords - 1, 1, false) && header[0] == 0x314D4341U && header[1] == acmversion &&
                              wordpair(header[2], header[3]) == input.content && wordpair(header[4], header[5]) == input.settingshash &&
                              header[6] == uint(input.width) && header[7] == uint(input.height) &&
                              header[8] >= 4 && header[8] <= uint((input.width + 1)*(input.height + 1)) &&
                              header[9] >= 6 && header[9] <= uint(input.settings.maxtriangles)*3 && header[9]%3 == 0 &&
-                             header[8] <= header[9]/3 + 2;
+                             header[8] <= header[9]/3 + 2 && header[10] <= STOP_EXACT && header[11] <= floatbits(1.0f);
                 sourcemesh geometry;
                 size_t bytes = 0;
                 if(valid)
@@ -1128,12 +1132,13 @@ namespace renderer
                 {
                     geometry.vertices.resize(header[8]);
                     geometry.indices.resize(header[9]);
-                    uLong checksum = 0;
-                    valid = acmpayload(file, geometry, false, checksum) && checksum == header[10] && validacm(geometry, input.width, input.height);
+                    valid = acmpayload(file, geometry, false, checksum) && checksum == header[12] && validacm(geometry, input.width, input.height);
+                    memcpy(&geometry.remainingerror, header + 11, sizeof(float));
                 }
                 fclose(file);
                 if(!valid) return false;
                 input.entry->geometry = std::move(geometry);
+                input.entry->stoppedby = stopreason(header[10]);
                 input.entry->diskbytes = bytes;
                 return true;
             }
@@ -1158,13 +1163,14 @@ namespace renderer
                 sourcemesh &geometry = input.entry->geometry;
                 uint header[] = { 0x314D4341U, acmversion, uint(input.content), uint(input.content >> 32), uint(input.settingshash),
                                   uint(input.settingshash >> 32), uint(input.width), uint(input.height), uint(geometry.vertices.size()),
-                                  uint(geometry.indices.size()), 0 };
+                                  uint(geometry.indices.size()), uint(input.entry->stoppedby), floatbits(geometry.remainingerror), 0 };
                 bool written = false;
                 if(file)
                 {
                     uLong checksum = 0;
-                    written = acmdata(file, header, 11, true) && acmpayload(file, geometry, true, checksum) &&
-                              fseek(file, 10*sizeof(uint), SEEK_SET) == 0;
+                    written = acmdata(file, header, acmheaderwords - 1, true, &checksum) &&
+                              acmdata(file, header + acmheaderwords - 1, 1, true) && acmpayload(file, geometry, true, checksum) &&
+                              fseek(file, (acmheaderwords - 1)*sizeof(uint), SEEK_SET) == 0;
                     uint word = uint(checksum);
                     written = written && acmdata(file, &word, 1, true);
                     written = fclose(file) == 0 && written;
@@ -1326,6 +1332,8 @@ namespace renderer
                         buildstats.files[input.keyname] = input.entry->diskbytes;
                     }
                     else if(bakecanceled) sourcecache.erase(input.keyname);
+                    else conoutf(CON_WARN, "adaptive ACM: refinement failed for %s (%dx%d, budget %d)", input.entry->resource.c_str(),
+                                 input.width, input.height, input.settings.maxtriangles);
                 }
                 sourceinputs.clear();
                 queuedbytes = 0;
@@ -1340,13 +1348,17 @@ namespace renderer
             {
                 size_t separator = !name.empty() && name[0] == '<' ? name.find_last_of('>') + 1 : 0;
                 std::string resource = name.substr(separator);
-                options settings = currentoptions();
+                int quality = adaptivemeshquality;
+                options settings = currentoptions(quality);
                 uint64_t settingshash = hashword(fnvoffset, samplingversion);
+                settingshash = hashword(settingshash, acmversion);
                 settingshash = hashword(settingshash, floatbits(settings.maxerror));
-                settingshash = hashword(settingshash, floatbits(settings.filter));
                 settingshash = hashword(settingshash, uint(settings.maxtriangles));
+                settingshash = hashword(settingshash, floatbits(adaptivemeshthreshold));
+                settingshash = hashword(settingshash, uint(adaptivemeshmaxtris));
+                settingshash = hashword(settingshash, uint(quality));
                 settingshash = hashbytes(settingshash, name.data(), separator);
-                std::string filename = acmfilename(resource, settingshash);
+                std::string filename = acmfilename(resource, quality, settingshash);
                 std::string resolved;
                 if(filename.size() + strlen(homedir) < MAXSTRLEN)
                 {
@@ -1380,9 +1392,19 @@ namespace renderer
                 {
                     if(found != sourcecache.end()) found->second->releasegpu();
                     entry = std::make_shared<sourceentry>(content, filename, resource);
+                    entry->width = image.w;
+                    entry->height = image.h;
+                    entry->quality = quality;
+                    entry->maxtriangles = settings.maxtriangles;
+                    entry->threshold = settings.maxerror;
                     sourcecache[filename] = entry;
                     sourceinput input{ entry, filename, resolved, content, settingshash, image.w, image.h, settings, {} };
-                    if(loadacm(input))
+                    if(settings.maxtriangles < 2)
+                    {
+                        conoutf(CON_WARN, "adaptive ACM: %s needs two triangles for its periodic base tile (budget %d)",
+                                 resource.c_str(), settings.maxtriangles);
+                    }
+                    else if(loadacm(input))
                     {
                         entry->geometry.builduvindex();
                         ++buildstats.hits;
@@ -1842,22 +1864,19 @@ namespace renderer
                 vec radius = vec(surface.tangent).abs().add(vec(surface.bitangent).abs()).mul(0.5f);
                 vec lo = vec(center).sub(radius), hi = vec(center).add(radius);
                 vec d0 = vec(surface.normal).mul(mesh.minheight*scale + bias), d1 = vec(surface.normal).mul(mesh.maxheight*scale + bias);
-                lo.add(vec(d0).min(d1).min(vec(0, 0, 0)));
-                hi.add(vec(d0).max(d1).max(vec(0, 0, 0)));
+                vec offsetmin = vec(d0).min(d1).min(vec(0, 0, 0)), offsetmax = vec(d0).max(d1).max(vec(0, 0, 0));
 
                 // Keep camera-distance selection local within the owning octree vertex array.
                 static constexpr float groupwidth = 64.0f;
                 auto &bucket = buckets[std::make_tuple(surface.winding > 0, int(floorf(center.x/groupwidth)), int(floorf(center.y/groupwidth)),
                                                        int(floorf(center.z/groupwidth)))];
-                if(bucket.instances.empty())
-                {
-                    bucket.bbmin = lo;
-                    bucket.bbmax = hi;
-                }
+                if(bucket.instances.empty()) bucket.bounds = { lo, hi, offsetmin, offsetmax };
                 else
                 {
-                    bucket.bbmin.min(lo);
-                    bucket.bbmax.max(hi);
+                    bucket.bounds.bbmin.min(lo);
+                    bucket.bounds.bbmax.max(hi);
+                    bucket.bounds.offsetmin.min(offsetmin);
+                    bucket.bounds.offsetmax.max(offsetmax);
                 }
                 bucket.instances.push_back({ { vec4(origin, scale), vec4(surface.tangent, bias), vec4(surface.bitangent, tile.x),
                                                vec4(surface.normal, tile.y) }, triangle });
@@ -1947,10 +1966,10 @@ namespace renderer
                 bakecanceled = canceled;
                 if(entry->geometry.indices.empty()) return false;
 
-                options settings = currentoptions();
+                options settings = currentoptions(adaptivemeshquality);
                 int pitch = image.pitch > 0 ? image.pitch : image.w*image.bpp;
                 heightfield field = imagefield(image.data, image.w, image.h, pitch, image.bpp);
-                prepareperiodicfield(field, settings.filter);
+                prepareperiodicfield(field);
                 if(!previewmesh(field, settings, entry->geometry, entry->stoppedby, start, inspectedmesh, &inspectedstats)) return false;
                 printstatistics(inspectedstats);
                 pruneacmcache();
@@ -2027,7 +2046,7 @@ namespace renderer
             }
         }
 
-        options::options() : maxerror(0.002f), filter(0), displacementscale(1), maxtriangles(8192) {}
+        options::options() : maxerror(defaultthreshold), displacementscale(1), maxtriangles(defaultmaxtris) {}
 
         mesh::mesh() { clear(); }
 
@@ -2082,8 +2101,7 @@ namespace renderer
             output.clear();
             if(stats) *stats = statistics();
             if(!heights || !validheightmap(width, height) || settings.maxtriangles < 2 || uint(settings.maxtriangles) > maxsourcetriangles ||
-               !finitefloat(settings.maxerror) || !finitefloat(settings.filter) || !finitefloat(settings.displacementscale) ||
-               settings.maxerror < 0 || settings.filter < 0 || settings.filter > 8)
+               !finitefloat(settings.maxerror) || !finitefloat(settings.displacementscale) || settings.maxerror < 0)
                 return false;
 
             heightfield field = periodicfield(width, height);
@@ -2386,8 +2404,8 @@ namespace renderer
                                     ::vertex output;
                                     output.pos = vec(source[0]->pos).mul(weights.x).add(vec(source[1]->pos).mul(weights.y))
                                         .add(vec(source[2]->pos).mul(weights.z));
-                                    output.basepos = output.pos;
                                     bool constrained = constrainvertex(output.pos, source, batch.edges[sourceindex]);
+                                    output.basepos = output.pos;
                                     vec displacementnormal = decodednormal(source[0]->norm).mul(weights.x)
                                         .add(decodednormal(source[1]->norm).mul(weights.y)).add(decodednormal(source[2]->norm).mul(weights.z));
                                     if(displacementnormal.squaredlen() <= 1e-20f)
@@ -2544,9 +2562,8 @@ namespace renderer
                 {
                     const instancebucket &bucket = keybucket.second;
                     if(bucket.instances.empty()) continue;
-                    ivec lo(int(floorf(bucket.bbmin.x)), int(floorf(bucket.bbmin.y)), int(floorf(bucket.bbmin.z))),
-                         hi(int(ceilf(bucket.bbmax.x)), int(ceilf(bucket.bbmax.y)), int(ceilf(bucket.bbmax.z)));
-                    cached.groups.push_back({ lo, hi, uint(output.instances.size()), uint(bucket.instances.size()), std::get<0>(keybucket.first) });
+                    cached.groups.push_back({ bucket.bounds, uint(output.instances.size()), uint(bucket.instances.size()),
+                                              std::get<0>(keybucket.first), ivec(0, 0, 0), ivec(0, 0, 0) });
                     for(const auto &placement : bucket.instances) output.instances.push_back(placement.transform);
                 }
             }
@@ -2563,6 +2580,16 @@ namespace renderer
                 vertices[i].norm.flip();
                 vertices[i].tangent.flip();
             }
+        }
+
+        static void setregionbounds(vtxarray &va, regioncache &cache)
+        {
+            float margin = cache.margin*adaptivemeshscale;
+            const vec &lo = cache.adaptivemin, &hi = cache.adaptivemaxbounds;
+            cache.bbmin = ivec(int(floorf(lo.x - margin)), int(floorf(lo.y - margin)), int(floorf(lo.z - margin)));
+            cache.bbmax = ivec(int(ceilf(hi.x + margin)), int(ceilf(hi.y + margin)), int(ceilf(hi.z + margin)));
+            va.geommin = ivec(cache.authoredmin).min(cache.bbmin);
+            va.geommax = ivec(cache.authoredmaxbounds).max(cache.bbmax);
         }
 
         static void registerregion(vtxarray *va)
@@ -2639,11 +2666,10 @@ namespace renderer
                 cache.authored.clear();
                 return;
             }
-            cache.bbmin = ivec(int(floorf(lo.x - margin)), int(floorf(lo.y - margin)), int(floorf(lo.z - margin)));
-            cache.bbmax = ivec(int(ceilf(hi.x + margin)), int(ceilf(hi.y + margin)), int(ceilf(hi.z + margin)));
-            va->geommin.min(cache.bbmin);
-            va->geommax.max(cache.bbmax);
+            cache.adaptivemin = lo;
+            cache.adaptivemaxbounds = hi;
             cache.margin = margin;
+            setregionbounds(*va, cache);
         }
 
         void endbuild()
@@ -2916,6 +2942,8 @@ namespace renderer
                     }
                     cache.adaptivemax = mesh.maxvert;
                     cache.elements = std::move(mesh.elements);
+                    for(cachedelement &element : cache.elements)
+                        for(instancegroup &group : element.groups) group.updatescale();
                     cache.draws = std::move(mesh.draws);
                     cache.instancecount = mesh.instances.size();
                     cache.partialtiles = mesh.partialtiles;
@@ -3014,6 +3042,11 @@ namespace renderer
             if(mesh.draws.empty()) return false;
 
             vertices.move(mesh.vertices);
+            if(adaptivemeshscale != 1.0f) loopv(vertices)
+            {
+                ::vertex &v = vertices[i];
+                v.pos.sub(v.basepos).mul(adaptivemeshscale).add(v.basepos);
+            }
             int offset = 0;
             loopi(va.texs)
             {
@@ -3322,9 +3355,8 @@ namespace renderer
             regioncaches.erase(found);
         }
 
-        void refresh()
+        static void rebuildregions()
         {
-            loopv(valist) remove(valist[i]);
             if(conforming())
             {
                 beginbuild();
@@ -3332,6 +3364,88 @@ namespace renderer
             }
             updatevabbs(true);
             clearshadowcache();
+        }
+
+        void refresh()
+        {
+            loopv(valist) remove(valist[i]);
+            rebuildregions();
+        }
+
+        static void scalechanged()
+        {
+            static float appliedscale = 1.0f;
+            if(!finitefloat(adaptivemeshscale)) adaptivemeshscale = 1.0f;
+            if(appliedscale == adaptivemeshscale) return;
+            appliedscale = adaptivemeshscale;
+            if(!conforming() || regioncaches.empty()) return;
+            loopv(valist)
+            {
+                vtxarray *va = valist[i];
+                auto region = regioncaches.find(va);
+                if(region == regioncaches.end() || region->second.batches.empty()) continue;
+                regioncache &cache = region->second;
+                setregionbounds(*va, cache);
+                for(cachedelement &element : cache.elements)
+                    for(instancegroup &group : element.groups) group.updatescale();
+            }
+            updatevabbs(true);
+            clearshadowcache();
+        }
+
+        static const char *const generationchange = "Adaptive mesh refinement";
+
+        static bool generationpending()
+        {
+            return adaptivemeshqualitypending != adaptivemeshquality || adaptivemeshmaxtrispending != adaptivemeshmaxtris ||
+                   adaptivemeshthresholdpending != adaptivemeshthreshold;
+        }
+
+        void cancelgeneration()
+        {
+            adaptivemeshqualitypending = adaptivemeshquality;
+            adaptivemeshmaxtrispending = adaptivemeshmaxtris;
+            adaptivemeshthresholdpending = adaptivemeshthreshold;
+            removechange(generationchange);
+        }
+
+        static void generationchanged(bool rebuild)
+        {
+            static int appliedquality = maxmeshquality;
+            static int appliedmaxtris = defaultmaxtris;
+            static float appliedthreshold = defaultthreshold;
+            if(!finitefloat(adaptivemeshthreshold)) adaptivemeshthreshold = appliedthreshold;
+            if(appliedquality == adaptivemeshquality && appliedmaxtris == adaptivemeshmaxtris && appliedthreshold == adaptivemeshthreshold) return;
+            if(appliedquality != adaptivemeshquality) appliedquality = adaptivemeshqualitypending = adaptivemeshquality;
+            if(appliedmaxtris != adaptivemeshmaxtris) appliedmaxtris = adaptivemeshmaxtrispending = adaptivemeshmaxtris;
+            if(appliedthreshold != adaptivemeshthreshold) appliedthreshold = adaptivemeshthresholdpending = adaptivemeshthreshold;
+            if(!generationpending()) removechange(generationchange);
+
+            // Join canceled boundary jobs before releasing their source meshes.
+            cleanupgpu();
+            loopv(valist) remove(valist[i]);
+            invalidate();
+            sourcecache.clear();
+            inspectedmesh = mesh();
+            inspectedstats = statistics();
+            if(rebuild && conforming() && !valist.empty()) rebuildregions();
+        }
+
+        void commitgeneration(bool rebuild)
+        {
+            if(!generationpending()) return;
+            adaptivemeshquality = adaptivemeshqualitypending;
+            adaptivemeshmaxtris = adaptivemeshmaxtrispending;
+            adaptivemeshthreshold = adaptivemeshthresholdpending;
+            generationchanged(rebuild);
+        }
+
+        static void pendinggenerationchanged()
+        {
+            if(!finitefloat(adaptivemeshthresholdpending)) adaptivemeshthresholdpending = adaptivemeshthreshold;
+            if(!generationpending()) removechange(generationchange);
+            else if(applydialog && conforming() && !valist.empty()) addchange(generationchange, CHANGE_ADM);
+            else commitgeneration(true);
         }
 
         bool reloadheightmap(const Texture *texture)
@@ -3458,16 +3572,44 @@ namespace renderer
 
         float displacementmargin()
         {
-            return ::adaptivemesh ? builddisplacementmargin : 0.0f;
+            return ::adaptivemesh ? builddisplacementmargin*adaptivemeshscale : 0.0f;
         }
 
         const mesh &lastmesh() { return inspectedmesh; }
         const statistics &laststatistics() { return inspectedstats; }
 
+        static void listacm()
+        {
+            std::vector<const sourceentry *> entries;
+            for(const auto &item : sourcecache)
+                if(!item.second->geometry.indices.empty()) entries.push_back(item.second.get());
+            std::sort(entries.begin(), entries.end(), [](const sourceentry *a, const sourceentry *b)
+            {
+                if(a->geometry.indices.size() != b->geometry.indices.size()) return a->geometry.indices.size() > b->geometry.indices.size();
+                return a->key < b->key;
+            });
+            if(entries.empty())
+            {
+                conoutf(CON_INFO, "adaptive ACM: no source meshes are loaded");
+                return;
+            }
+            static const char *const qualitynames[] = { "1/16", "1/8", "Quarter", "Half", "High" };
+            for(const sourceentry *entry : entries)
+            {
+                const sourcemesh &geometry = entry->geometry;
+                conoutf(CON_INFO, "adaptive ACM: %s (%dx%d), %s, threshold %.6g, budget %d, %u vertices, %u triangles, "
+                        "remaining error %.6g, stopped by %s",
+                        entry->resource.c_str(), entry->width, entry->height, qualitynames[entry->quality], entry->threshold,
+                        entry->maxtriangles, uint(geometry.vertices.size()), uint(geometry.indices.size()/3), geometry.remainingerror,
+                        stopname(entry->stoppedby));
+            }
+        }
+
         static void printallstatistics()
         {
             printstatistics(inspectedstats);
             reportacmstatistics();
+            listacm();
             const submissionstats &frame = lastsubmissions;
             uint64_t complete = 0;
             for(const auto &region : regioncaches) complete += region.second.instancecount;
@@ -3496,4 +3638,5 @@ namespace renderer
 ICOMMAND(adaptivemeshinspect, "s", (char *filename), renderer::adaptivemesh::generatefile(filename));
 ICOMMAND(adaptivemeshmaterial, "i", (int *vslot), renderer::adaptivemesh::generatematerial(*vslot));
 ICOMMAND(adaptivemeshstats, "", (), renderer::adaptivemesh::printallstatistics());
+ICOMMAND(adaptivemeshlistacm, "", (), renderer::adaptivemesh::listacm());
 ICOMMAND(adaptivemeshexport, "s", (char *filename), renderer::adaptivemesh::exportobj(filename));

@@ -637,7 +637,8 @@ enum
 {
     CHANGE_GFX     = 1<<0,
     CHANGE_SOUND   = 1<<1,
-    CHANGE_SHADERS = 1<<2
+    CHANGE_SHADERS = 1<<2,
+    CHANGE_ADM     = 1<<3
 };
 extern bool initwarning(const char *desc, int level = INIT_RESET, int type = CHANGE_GFX);
 
@@ -779,7 +780,7 @@ namespace UI
 
 // menus
 
-extern int mainmenu;
+extern int mainmenu, applydialog;
 
 extern void addchange(const char *desc, int type);
 extern void removechange(const char *desc);

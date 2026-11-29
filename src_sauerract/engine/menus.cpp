@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/adaptivemesh.h"
 
 void notifywelcome()
 {
@@ -51,13 +52,19 @@ void applychanges()
     int changetypes = 0;
     loopv(needsapply) changetypes |= needsapply[i].type;
     commitenhancedpbrtextures();
+    if(changetypes&CHANGE_ADM) renderer::adaptivemesh::commitgeneration(!(changetypes&(CHANGE_GFX|CHANGE_SHADERS)));
     if(changetypes&CHANGE_GFX) execident("resetgl");
     else if(changetypes&CHANGE_SHADERS) execident("resetshaders");
     if(changetypes&CHANGE_SOUND) execident("resetsound");
 }
 
 COMMAND(applychanges, "");
-ICOMMAND(cancelchanges, "", (), { cancelenhancedpbrtextures(); UI::hideui("changes"); });
+ICOMMAND(cancelchanges, "", (),
+{
+    renderer::adaptivemesh::cancelgeneration();
+    cancelenhancedpbrtextures();
+    UI::hideui("changes");
+});
 ICOMMAND(pendingchanges, "b", (int *idx), { if(needsapply.inrange(*idx)) result(needsapply[*idx].desc); else if(*idx < 0) intret(needsapply.length()); });
 
 static int lastmainmenu = -1;

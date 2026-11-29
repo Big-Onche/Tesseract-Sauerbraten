@@ -6,7 +6,7 @@
 #include <vector>
 
 extern int adaptivemesh;
-extern float adaptivemeshdistance, adaptivemeshfadedistance;
+extern float adaptivemeshdistance, adaptivemeshfadedistance, adaptivemeshscale;
 
 namespace renderer
 {
@@ -40,7 +40,7 @@ namespace renderer
 
         struct options
         {
-            float maxerror, filter, displacementscale;
+            float maxerror, displacementscale;
             int maxtriangles;
 
             options();
@@ -85,6 +85,8 @@ namespace renderer
         bool generate(const ImageData &image, const options &settings, mesh &output, statistics *stats = NULL);
         void invalidate();
         void refresh();
+        void commitgeneration(bool rebuild);
+        void cancelgeneration();
         bool reloadheightmap(const Texture *texture);
         bool conforming();
         void beginbuild();
