@@ -197,12 +197,12 @@ namespace renderer
 
             struct batchrequest
             {
-                const vector<ushort> *indices;
+                const vector<uint> *indices;
                 float coverage;
                 int sourceindices;
                 bool adaptive, cachehit;
 
-                batchrequest(const vector<ushort> *indices, float coverage, int sourceindices, bool adaptive, bool cachehit)
+                batchrequest(const vector<uint> *indices, float coverage, int sourceindices, bool adaptive, bool cachehit)
                     : indices(indices), coverage(coverage), sourceindices(sourceindices), adaptive(adaptive), cachehit(cachehit) {}
             };
 
@@ -216,7 +216,7 @@ namespace renderer
 
             struct cachedelement
             {
-                std::vector<ushort> adaptiveindices, originalindices;
+                std::vector<uint> adaptiveindices, originalindices;
             };
 
             struct regioncache
@@ -1345,7 +1345,7 @@ namespace renderer
             worldsourcevertices = 0;
         }
 
-        void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<ushort> &indices)
+        void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<uint> &indices)
         {
             if(!::adaptivemesh || indices.empty()) return;
             bool cachehit = false;
@@ -1354,7 +1354,8 @@ namespace renderer
             int validsurfaces = 0;
             for(int i = 0; primary && i + 2 < indices.length(); i += 3)
             {
-                if(!vertices.inrange(indices[i]) || !vertices.inrange(indices[i + 1]) || !vertices.inrange(indices[i + 2]))
+                if(!vertices.inrange(size_t(indices[i])) || !vertices.inrange(size_t(indices[i + 1])) ||
+                   !vertices.inrange(size_t(indices[i + 2])))
                     continue;
                 const ::vertex &a = vertices[indices[i]], &b = vertices[indices[i + 1]], &c = vertices[indices[i + 2]];
                 int dimension = clamp(int(a.tc.z), 0, 2);
@@ -1376,17 +1377,17 @@ namespace renderer
             material.slot = primary ? primary->slot : base->slot;
             material.adaptive = primary && displacementparams(*primary, material.scale, material.bias);
 
-            typedef std::pair<ushort, ushort> indexededge;
+            typedef std::pair<uint, uint> indexededge;
             std::map<indexededge, int> edgeuses;
             for(int i = 0; i + 2 < indices.length(); i += 3) loopk(3)
             {
-                ushort a = indices[i + k], b = indices[i + (k + 1)%3];
+                uint a = indices[i + k], b = indices[i + (k + 1)%3];
                 if(a > b) swap(a, b);
                 if(a != b) edgeuses[indexededge(a, b)]++;
             }
             for(std::map<indexededge, int>::const_iterator edge = edgeuses.begin(); edge != edgeuses.end(); ++edge)
             {
-                if(edge->second != 1 || !vertices.inrange(edge->first.first) || !vertices.inrange(edge->first.second)) continue;
+                if(edge->second != 1 || !vertices.inrange(size_t(edge->first.first)) || !vertices.inrange(size_t(edge->first.second))) continue;
                 const ::vertex &a = vertices[edge->first.first], &b = vertices[edge->first.second];
                 boundarypoint qa(a.pos), qb(b.pos);
                 if(qa == qb) continue;
@@ -1427,7 +1428,7 @@ namespace renderer
             }
         }
 
-        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices,
+        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<uint> &indices, int maxindices,
                          int &debugstate)
         {
             debugstate = DEBUG_INELIGIBLE;
@@ -1464,7 +1465,6 @@ namespace renderer
                 return false;
             }
 
-            int availablevertices = max(USHRT_MAX - vertices.length(), 0);
             const mesh &geometry = budgetmesh(material, adaptivemeshmaxtris);
             if(geometry.indices.empty())
             {
@@ -1478,9 +1478,9 @@ namespace renderer
             std::vector<::vertex> projectedvertices;
             std::vector<vec> projectedbases;
             std::vector<uint> projectedindices;
-            std::vector<ushort> fallbackindices;
+            std::vector<uint> fallbackindices;
             std::map<projectedkey, uint> vertexmap;
-            projectedvertices.reserve(min(size_t(originaltriangles)*geometry.vertices.size(), size_t(availablevertices)));
+            projectedvertices.reserve(size_t(originaltriangles)*geometry.vertices.size());
             projectedindices.reserve(min(size_t(maxindices), size_t(originaltriangles)*geometry.indices.size()));
             int appliedsources = 0, failedsources = 0;
 
@@ -1492,8 +1492,8 @@ namespace renderer
                 std::vector<projectedkey> addedkeys;
                 vec2 uvmin(0, 0), uvmax(0, 0);
 
-                if(!vertices.inrange(indices[sourceoffset]) || !vertices.inrange(indices[sourceoffset + 1]) ||
-                   !vertices.inrange(indices[sourceoffset + 2]))
+                if(!vertices.inrange(size_t(indices[sourceoffset])) || !vertices.inrange(size_t(indices[sourceoffset + 1])) ||
+                   !vertices.inrange(size_t(indices[sourceoffset + 2])))
                     failurereason = worldstatistics::REASON_INVALID_UV;
 
                 const ::vertex *source[3] = { NULL, NULL, NULL };
@@ -1576,11 +1576,6 @@ namespace renderer
                                     }
                                     output.norm = source[0]->norm;
                                     output.tangent = source[0]->tangent;
-                                    if(vertices.length() + projectedvertices.size() >= USHRT_MAX)
-                                    {
-                                        failurereason = worldstatistics::REASON_VERTEX_LIMIT;
-                                        break;
-                                    }
                                     uint outputindex = uint(projectedvertices.size());
                                     projectedvertices.push_back(output);
                                     projectedbases.push_back(baseposition);
@@ -1664,7 +1659,7 @@ namespace renderer
                 return false;
             }
             if(projectedindices.size() + fallbackindices.size() > size_t(maxindices) ||
-               vertices.length() + projectedvertices.size() > USHRT_MAX)
+               vertices.length() + projectedvertices.size() > INT_MAX)
             {
                 int reason = projectedindices.size() + fallbackindices.size() > size_t(maxindices) ? worldstatistics::REASON_INDEX_LIMIT :
                              worldstatistics::REASON_VERTEX_LIMIT;
@@ -1685,14 +1680,14 @@ namespace renderer
                 worldfadedvertices.push_back(fadedvertex(vertexbase + int(i), projectedbases[i], projectedvertices[i].pos));
             }
             indices.setsize(0);
-            for(size_t i = 0; i < projectedindices.size(); ++i) indices.add(ushort(vertexbase + projectedindices[i]));
+            for(size_t i = 0; i < projectedindices.size(); ++i) indices.add(uint(vertexbase) + projectedindices[i]);
             for(size_t i = 0; i < fallbackindices.size(); ++i) indices.add(fallbackindices[i]);
 
             debugstate = failedsources ? DEBUG_PARTIAL : DEBUG_APPLIED;
             if(failedsources) worldstats.partialbatches++;
             worldstats.adaptivetriangles += int(projectedindices.size()/3);
             worldstats.generationmillis += max(getclockmillis() - start, 0);
-            worldstats.memorybytes += projectedvertices.size()*sizeof(::vertex) + projectedindices.size()*sizeof(ushort);
+            worldstats.memorybytes += projectedvertices.size()*sizeof(::vertex) + projectedindices.size()*sizeof(uint);
             for(size_t i = 0; i < projectedvertices.size(); ++i)
             {
                 if(!worldboundsvalid)
@@ -1750,7 +1745,7 @@ namespace renderer
             }
         }
 
-        void cacheelement(vtxarray *va, int index, const vector<ushort> &adaptiveindices, const vector<ushort> &originalindices)
+        void cacheelement(vtxarray *va, int index, const vector<uint> &adaptiveindices, const vector<uint> &originalindices)
         {
             if(!va || index < 0) return;
             std::map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
@@ -1779,17 +1774,17 @@ namespace renderer
         static void selectindices(vtxarray *va, regioncache &cache, bool active)
         {
             if(!va->edata || !va->ebuf || !va->texelems) return;
-            ushort *output = va->edata + va->eoffset;
+            uint *output = va->edata + va->eoffset;
             int offset = 0;
             for(size_t i = 0; i < cache.elements.size(); ++i)
             {
                 const cachedelement &cached = cache.elements[i];
-                const std::vector<ushort> &indices = active && va->texelems[i].adaptive ? cached.adaptiveindices : cached.originalindices;
-                va->texelems[i].minvert = USHRT_MAX;
+                const std::vector<uint> &indices = active && va->texelems[i].adaptive ? cached.adaptiveindices : cached.originalindices;
+                va->texelems[i].minvert = UINT_MAX;
                 va->texelems[i].maxvert = 0;
                 for(size_t index = 0; index < indices.size(); ++index)
                 {
-                    ushort vertex = indices[index] + va->voffset;
+                    uint vertex = indices[index] + va->voffset;
                     output[offset + index] = vertex;
                     va->texelems[i].minvert = min(va->texelems[i].minvert, vertex);
                     va->texelems[i].maxvert = max(va->texelems[i].maxvert, vertex);
@@ -1797,7 +1792,7 @@ namespace renderer
                 va->texelems[i].length = uint(indices.size());
                 offset += int(indices.size());
             }
-            if(offset < cache.indexcapacity) memset(output + offset, 0, (cache.indexcapacity - offset)*sizeof(ushort));
+            if(offset < cache.indexcapacity) memset(output + offset, 0, (cache.indexcapacity - offset)*sizeof(uint));
 
             int element = 0;
             va->tris = 0;
@@ -1813,7 +1808,7 @@ namespace renderer
             va->alphatris = va->alphabacktris + va->alphafronttris + va->refracttris;
 
             gle::bindebo(va->ebuf);
-            glBufferSubData_(GL_ELEMENT_ARRAY_BUFFER, va->eoffset*sizeof(ushort), cache.indexcapacity*sizeof(ushort), output);
+            glBufferSubData_(GL_ELEMENT_ARRAY_BUFFER, va->eoffset*sizeof(uint), cache.indexcapacity*sizeof(uint), output);
             gle::clearebo();
             cache.active = active;
         }
@@ -1821,13 +1816,15 @@ namespace renderer
         static void reportdynamicstatistics()
         {
             if(adaptivemeshdebug < 1 || totalmillis - dynamicreportmillis < 250) return;
-            int active = 0, vertices = 0, triangles = 0, batches = 0, fallback = 0;
+            int active = 0, vertices = 0, triangles = 0, batches = 0, fallback = 0,
+                capacityrejections = worldstats.reasons[worldstatistics::REASON_VERTEX_LIMIT] +
+                                     worldstats.reasons[worldstatistics::REASON_INDEX_LIMIT];
             size_t memory = 0;
             for(std::map<vtxarray *, regioncache>::const_iterator entry = regioncaches.begin(); entry != regioncaches.end(); ++entry)
             {
                 const vtxarray *va = entry->first;
                 const regioncache &cache = entry->second;
-                memory += cache.vertices.size()*sizeof(::vertex) + cache.indexcapacity*sizeof(ushort);
+                memory += cache.vertices.size()*sizeof(::vertex) + cache.indexcapacity*sizeof(uint);
                 if(cache.active)
                 {
                     active++;
@@ -1841,12 +1838,13 @@ namespace renderer
                 else for(size_t i = 0; i < cache.elements.size(); ++i) if(va->texelems && va->texelems[i].adaptive)
                     fallback += int(cache.elements[i].originalindices.size()/3);
             }
-            uint hash = uint(active) ^ (uint(vertices)<<1) ^ (uint(triangles)<<3) ^ (uint(batches)<<5) ^ (uint(fallback)<<7);
+            uint hash = uint(active) ^ (uint(vertices)<<1) ^ (uint(triangles)<<3) ^ (uint(batches)<<5) ^ (uint(fallback)<<7) ^
+                        (uint(capacityrejections)<<9);
             if(int(hash) != dynamicreporthash)
             {
                 conoutf(CON_INFO, "adaptive regions: %d active, %d cached, %d active vertices, %d active triangles, %d rendering batches, "
-                        "%.3f KiB cached GPU geometry, %d distance fallback surfaces, 0 index-capacity rejections", active,
-                        int(regioncaches.size()), vertices, triangles, batches, memory/1024.0f, fallback);
+                        "%.3f KiB cached GPU geometry, %d distance fallback surfaces, %d capacity rejections", active,
+                        int(regioncaches.size()), vertices, triangles, batches, memory/1024.0f, fallback, capacityrejections);
                 dynamicreporthash = int(hash);
             }
             dynamicreportmillis = totalmillis;
@@ -1966,7 +1964,7 @@ namespace renderer
                         }
 
                         int length = element.length;
-                        ushort minvert = element.minvert, maxvert = element.maxvert;
+                        uint minvert = element.minvert, maxvert = element.maxvert;
                         while(++i < elements && va->texelems[i].adaptive && va->texelems[i].length)
                         {
                             bool nextalpha = false;
@@ -1979,8 +1977,8 @@ namespace renderer
                         }
                         glBindTexture(GL_TEXTURE_2D, texture->id);
                         LOCALPARAMF(heightchannel, alphachannel ? 1.0f : 0.0f);
-                        glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, length, GL_UNSIGNED_SHORT,
-                                             (ushort *)0 + va->eoffset + offset);
+                        glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, length, GL_UNSIGNED_INT,
+                                             (uint *)0 + va->eoffset + offset);
                         offset += length;
                         continue;
                     }
@@ -1993,7 +1991,7 @@ namespace renderer
                         default: gle::colorub(144, 144, 144); break;
                     }
                     int length = element.length;
-                    ushort minvert = element.minvert, maxvert = element.maxvert;
+                    uint minvert = element.minvert, maxvert = element.maxvert;
                     while(++i < elements && va->texelems[i].adaptivestate == element.adaptivestate && va->texelems[i].length)
                     {
                         const elementset &next = va->texelems[i];
@@ -2001,8 +1999,8 @@ namespace renderer
                         minvert = min(minvert, next.minvert);
                         maxvert = max(maxvert, next.maxvert);
                     }
-                    glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, length, GL_UNSIGNED_SHORT,
-                                         (ushort *)0 + va->eoffset + offset);
+                    glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, length, GL_UNSIGNED_INT,
+                                         (uint *)0 + va->eoffset + offset);
                     offset += length;
                 }
                 previous = va;

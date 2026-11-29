@@ -313,9 +313,9 @@ namespace renderer
             loopi(elementCount)
             {
                 const elementset &elements = va.texelems[i];
-                for(int index = 0; index + 2 < elements.length; index += 3)
+                for(uint index = 0; index + 2 < elements.length; index += 3)
                 {
-                    const ushort *indices = va.edata + va.eoffset + indexOffset + index;
+                    const uint *indices = va.edata + va.eoffset + indexOffset + index;
                     if(indices[0] < va.voffset || indices[1] < va.voffset || indices[2] < va.voffset) continue;
                     uint local[3] = { uint(indices[0] - va.voffset), uint(indices[1] - va.voffset), uint(indices[2] - va.voffset) };
                     if(local[0] >= uint(va.verts) || local[1] >= uint(va.verts) || local[2] >= uint(va.verts)) continue;

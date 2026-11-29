@@ -3,7 +3,7 @@
 #include "engine.h"
 #include "../renderer/adaptivemesh.h"
 
-static inline void drawtris(GLsizei numindices, const GLvoid *indices, ushort minvert, ushort maxvert)
+static inline void drawtris(GLsizei numindices, const GLvoid *indices, uint minvert, uint maxvert)
 {
     glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, numindices, GL_UNSIGNED_SHORT, indices);
     glde++;
@@ -11,7 +11,8 @@ static inline void drawtris(GLsizei numindices, const GLvoid *indices, ushort mi
 
 static inline void drawvatris(vtxarray *va, GLsizei numindices, int offset)
 {
-    drawtris(numindices, (ushort *)0 + va->eoffset + offset, va->minvert, va->maxvert);
+    glDrawRangeElements_(GL_TRIANGLES, va->minvert, va->maxvert, numindices, GL_UNSIGNED_INT, (uint *)0 + va->eoffset + offset);
+    glde++;
 }
 
 static inline void drawvaskytris(vtxarray *va)
@@ -1621,7 +1622,9 @@ static void renderbatch(renderstate &cur, int pass, geombatch &b)
         GLsizei len = curbatch->es.length;
         if(len)
         {
-            drawtris(len, (ushort *)0 + curbatch->va->eoffset + curbatch->offset, curbatch->es.minvert, curbatch->es.maxvert);
+            glDrawRangeElements_(GL_TRIANGLES, curbatch->es.minvert, curbatch->es.maxvert, len, GL_UNSIGNED_INT,
+                                 (uint *)0 + curbatch->va->eoffset + curbatch->offset);
+            glde++;
             vtris += len/3;
         }
         if(curbatch->batch < 0) break;
@@ -2719,9 +2722,11 @@ static inline void addshadowmeshtri(shadowmesh &m, int sides, shadowdrawinfo dra
     }
 }
 
-static void genshadowmeshtris(shadowmesh &m, int sides, shadowdrawinfo draws[6], ushort *edata, int numtris, vertex *vdata)
+template<class T>
+static void genshadowmeshtris(shadowmesh &m, int sides, shadowdrawinfo draws[6], const T *edata, int numtris, vertex *vdata)
 {
-    for(int j = 0; j < 3*numtris; j += 3) addshadowmeshtri(m, sides, draws, vdata[edata[j]].pos, vdata[edata[j+1]].pos, vdata[edata[j+2]].pos);
+    for(int j = 0; j < 3*numtris; j += 3)
+        addshadowmeshtri(m, sides, draws, vdata[edata[j]].pos, vdata[edata[j+1]].pos, vdata[edata[j+2]].pos);
 }
 
 static void genshadowmeshmapmodels(shadowmesh &m, int sides, shadowdrawinfo draws[6])

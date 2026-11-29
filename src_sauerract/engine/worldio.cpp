@@ -1664,9 +1664,9 @@ void writeobj(char *name)
     {
         vtxarray &va = *valist[i];
         if(!va.edata || !va.vdata) continue;
-        ushort *edata = va.edata + va.eoffset;
+        uint *edata = va.edata + va.eoffset;
         vertex *vdata = va.vdata;
-        ushort *idx = edata;
+        uint *idx = edata;
         loopj(va.texs)
         {
             elementset &es = va.texelems[j];
@@ -1805,13 +1805,13 @@ void writecollideobj(char *name)
            va.geommax.x < selmin.x || va.geommax.y < selmin.y || va.geommax.z < selmin.z)
             continue;
         if(!va.edata || !va.vdata) continue;
-        ushort *edata = va.edata + va.eoffset;
+        uint *edata = va.edata + va.eoffset;
         vertex *vdata = va.vdata;
-        ushort *idx = edata;
+        uint *idx = edata;
         loopj(va.texs)
         {
             elementset &es = va.texelems[j];
-            for(int k = 0; k < es.length; k += 3)
+            for(uint k = 0; k < es.length; k += 3)
             {
                 const vec &v0 = vdata[idx[k]].pos, &v1 = vdata[idx[k+1]].pos, &v2 = vdata[idx[k+2]].pos;
                 if(!v0.insidebb(selmin, selmax) || !v1.insidebb(selmin, selmax) || !v2.insidebb(selmin, selmax))

@@ -9,7 +9,7 @@ struct elementset
         ushort reuse;
     };
     uint length;
-    ushort minvert, maxvert;
+    uint minvert, maxvert;
     bool adaptive;
     uchar adaptivestate;
 };
@@ -171,11 +171,13 @@ struct vtxarray
     vector<vtxarray *> children;
     vtxarray *next, *rnext;  // linked list of visible VOBs
     vertex *vdata;           // vertex data
-    ushort voffset, skyoffset, decaloffset; // offset into vertex data
-    uint eoffset; // element buffers may contain more than 65535 16-bit indices
-    ushort *edata, *skydata, *decaldata; // vertex indices
+    uint voffset;
+    ushort skyoffset, decaloffset; // offsets into 16-bit auxiliary index buffers
+    uint eoffset; // offset into the 32-bit world element buffer
+    uint *edata; // 32-bit world vertex indices
+    ushort *skydata, *decaldata; // 16-bit auxiliary vertex indices
     GLuint vbuf, ebuf, skybuf, decalbuf, grassBuf; // VBOs
-    ushort minvert, maxvert; // DRE info
+    uint minvert, maxvert; // DRE info
     elementset *texelems, *decalelems;   // List of element indices sets (range) per texture
     materialsurface *matbuf; // buffer of material surfaces
     int verts, tris, texs, blendtris, blends, alphabacktris, alphaback, alphafronttris, alphafront, refracttris, refract, alphatris, texmask, sky, matsurfs, matmask, distance, rdistance, dyntexs, dynalphatexs, decaltris, decaltexs;

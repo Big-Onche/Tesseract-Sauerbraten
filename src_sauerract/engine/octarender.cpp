@@ -73,7 +73,7 @@ void genvbo(int type, void *buf, int len, vtxarray **vas, int numva)
                 break;
             case VBO_EBUF:
                 va->ebuf = vbo;
-                va->edata = (ushort *)vbi.data;
+                va->edata = (uint *)vbi.data;
                 break;
             case VBO_SKYBUF:
                 va->skybuf = vbo;
@@ -152,7 +152,6 @@ struct verthash
             if(c.pos==v.pos && c.tc==v.tc && c.norm==v.norm && c.tangent==v.tangent)
                  return i;
         }
-        if(verts.length() >= USHRT_MAX) return -1;
         verts.add(v);
         chain.add(table[h]);
         return table[h] = verts.length()-1;
@@ -271,7 +270,7 @@ static inline uint hthash(const decalkey &k)
 
 struct sortval
 {
-     vector<ushort> tris, originaltris;
+     vector<uint> tris, originaltris;
      bool adaptive;
      uchar adaptivestate;
 
@@ -409,7 +408,7 @@ struct vacollect : verthash
                     v.tangent.lerp(x0, x1, x2, b0, b1, b2);
                     idx[k] = addvert(v);
                 }
-                vector<ushort> &tris = decalindices[tkey].tris;
+                vector<uint> &tris = decalindices[tkey].tris;
                 loopk(nump-2) if(idx[0] != idx[k+1] && idx[k+1] != idx[k+2] && idx[k+2] != idx[0])
                 {
                     tris.add(idx[0]);
@@ -559,8 +558,8 @@ struct vacollect : verthash
         if(va->texs)
         {
             va->texelems = new elementset[va->texs];
-            ushort *edata = (ushort *)addvbo(va, VBO_EBUF, indexcapacity, sizeof(ushort)), *curbuf = edata;
-            memset(edata, 0, indexcapacity*sizeof(ushort));
+            uint *edata = (uint *)addvbo(va, VBO_EBUF, indexcapacity, sizeof(uint)), *curbuf = edata;
+            memset(edata, 0, indexcapacity*sizeof(uint));
             loopv(texs)
             {
                 const sortkey &k = texs[i];
@@ -574,13 +573,13 @@ struct vacollect : verthash
                 e.adaptive = t.adaptive;
                 e.adaptivestate = t.adaptivestate;
                 renderer::adaptivemesh::cacheelement(va, i, t.tris, t.originaltris);
-                ushort *startbuf = curbuf;
-                e.minvert = USHRT_MAX;
+                uint *startbuf = curbuf;
+                e.minvert = UINT_MAX;
                 e.maxvert = 0;
 
                 if(t.tris.length())
                 {
-                    memcpy(curbuf, t.tris.getbuf(), t.tris.length() * sizeof(ushort));
+                    memcpy(curbuf, t.tris.getbuf(), t.tris.length() * sizeof(uint));
 
                     loopvj(t.tris)
                     {
@@ -635,18 +634,16 @@ struct vacollect : verthash
                 e.adaptive = false;
                 e.adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
                 ushort *startbuf = curbuf;
-                e.minvert = USHRT_MAX;
+                e.minvert = UINT_MAX;
                 e.maxvert = 0;
 
                 if(t.tris.length())
                 {
-                    memcpy(curbuf, t.tris.getbuf(), t.tris.length() * sizeof(ushort));
-
                     loopvj(t.tris)
                     {
-                        curbuf[j] += va->voffset;
-                        e.minvert = min(e.minvert, curbuf[j]);
-                        e.maxvert = max(e.maxvert, curbuf[j]);
+                        curbuf[j] = ushort(t.tris[j] + va->voffset);
+                        e.minvert = min(e.minvert, uint(curbuf[j]));
+                        e.maxvert = max(e.maxvert, uint(curbuf[j]));
                     }
 
                     curbuf += t.tris.length();
@@ -721,11 +718,9 @@ extern const vec orientation_bitangent[8][3] =
 
 void addtris(VSlot &vslot, int orient, const sortkey &key, vertex *verts, int *index, int numverts, int convex, int tj)
 {
-    int &total = key.tex==DEFAULT_SKY ? vc.skytris : vc.worldtris;
     int edge = orient*(MAXFACEVERTS+1);
     loopi(numverts-2) if(index[0]!=index[i+1] && index[i+1]!=index[i+2] && index[i+2]!=index[0])
     {
-        vector<ushort> &idxs = key.tex==DEFAULT_SKY ? vc.skyindices : vc.indices[key].tris;
         int left = index[0], mid = index[i+1], right = index[i+2], start = left, i0 = left, i1 = -1;
         loopk(4)
         {
@@ -739,11 +734,22 @@ void addtris(VSlot &vslot, int orient, const sortkey &key, vertex *verts, int *i
             }
             if(i1 != i2)
             {
-                if(total + 3 > USHRT_MAX) return;
-                total += 3;
-                idxs.add(i0);
-                idxs.add(i1);
-                idxs.add(i2);
+                if(key.tex == DEFAULT_SKY)
+                {
+                    if(vc.skytris + 3 > USHRT_MAX) return;
+                    vc.skytris += 3;
+                    vc.skyindices.add(i0);
+                    vc.skyindices.add(i1);
+                    vc.skyindices.add(i2);
+                }
+                else
+                {
+                    vc.worldtris += 3;
+                    vector<uint> &idxs = vc.indices[key].tris;
+                    idxs.add(i0);
+                    idxs.add(i1);
+                    idxs.add(i2);
+                }
                 i1 = i2;
             }
             if(cedge >= 0)
@@ -792,11 +798,22 @@ void addtris(VSlot &vslot, int orient, const sortkey &key, vertex *verts, int *i
                     if(i2 < 0) return;
                     if(i1 >= 0)
                     {
-                        if(total + 3 > USHRT_MAX) return;
-                        total += 3;
-                        idxs.add(i0);
-                        idxs.add(i1);
-                        idxs.add(i2);
+                        if(key.tex == DEFAULT_SKY)
+                        {
+                            if(vc.skytris + 3 > USHRT_MAX) return;
+                            vc.skytris += 3;
+                            vc.skyindices.add(i0);
+                            vc.skyindices.add(i1);
+                            vc.skyindices.add(i2);
+                        }
+                        else
+                        {
+                            vc.worldtris += 3;
+                            vector<uint> &idxs = vc.indices[key].tris;
+                            idxs.add(i0);
+                            idxs.add(i1);
+                            idxs.add(i2);
+                        }
                         i1 = i2;
                     }
                     else start = i0 = i2;

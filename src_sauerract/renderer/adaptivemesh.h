@@ -76,12 +76,12 @@ namespace renderer
         void invalidate();
         bool conforming();
         void beginworld();
-        void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<ushort> &indices);
+        void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<uint> &indices);
         void prepareworld();
-        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<ushort> &indices, int maxindices,
+        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<uint> &indices, int maxindices,
                          int &debugstate);
         void endworld(vector<::vertex> &vertices, vtxarray *va);
-        void cacheelement(vtxarray *va, int index, const vector<ushort> &adaptiveindices, const vector<ushort> &originalindices);
+        void cacheelement(vtxarray *va, int index, const vector<uint> &adaptiveindices, const vector<uint> &originalindices);
         void finishworld(vtxarray *va, int indexcapacity);
         void update(vtxarray *va, const vec &position);
         void remove(vtxarray *va);
