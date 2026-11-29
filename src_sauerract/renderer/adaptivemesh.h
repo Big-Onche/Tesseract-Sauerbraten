@@ -3,6 +3,7 @@
 
 #include "../engine/engine.h"
 
+#include <cstdint>
 #include <vector>
 
 extern int adaptivemesh;
@@ -32,11 +33,58 @@ namespace renderer
         {
             INSTANCE_POSITION,
             INSTANCE_DEPTH,
+            INSTANCE_SHADOW,
             INSTANCE_HEIGHT,
             INSTANCE_MATERIAL,
             INSTANCE_VIEW,
             INSTANCE_GBUFFER
         };
+
+        struct shadowstate
+        {
+            vec camera = vec(0, 0, 0);
+            uint64_t revision = 0;
+            float distance = 0, fade = 0;
+
+            bool operator==(const shadowstate &other) const
+            {
+                return revision == other.revision && camera == other.camera && distance == other.distance && fade == other.fade;
+            }
+        };
+
+        shadowstate captureshadowstate();
+        int shadowchanges(const vtxarray *va, const shadowstate &previous, const shadowstate &current);
+
+        enum profilestage
+        {
+            PROFILE_GBUFFER, PROFILE_SHADOW, PROFILE_EARLY_SHADOW, PROFILE_LIGHTS, PROFILE_INSTANCES, PROFILE_BOUNDARY,
+            NUM_PROFILE_STAGES
+        };
+
+        struct profilesample
+        {
+            uint64_t maintris = 0, depthtris = 0, shadowtris = 0, shadowdraws = 0;
+            uint64_t maininstances = 0, depthinstances = 0, shadowinstances = 0;
+            uint64_t maininstancetris = 0, depthinstancetris = 0, shadowinstancetris = 0;
+            uint64_t mainculled = 0, depthculled = 0, shadowculled = 0, flatinstances = 0;
+            uint64_t mainboundarytris = 0, depthboundarytris = 0, shadowboundarytris = 0;
+            int cachehits = 0, cachemisses = 0, localfaces = 0, cascades = 0;
+        };
+
+        extern profilesample *profile;
+
+        struct profiletimer
+        {
+            int index;
+
+            explicit profiletimer(profilestage stage, bool enabled = true);
+            ~profiletimer();
+        };
+
+        void beginprofile();
+        void endprofile();
+        int boundaryindices(const vtxarray *va, int element);
+        void drawshadowindices(vtxarray *va);
 
         struct options
         {
@@ -94,7 +142,6 @@ namespace renderer
         void prepareframe();
         void update(vtxarray *va, const vec &position);
         bool active(const vtxarray *va);
-        void beginframe();
         int drawinstances(const vtxarray *va, int first, int count, instancepass pass = INSTANCE_POSITION);
         const uint *authoredindices(const vtxarray &va, int element, int offset, uint &length);
         bool exportgeometry(const vtxarray &va, vector<::vertex> &vertices, vector<uint> &indices, vector<uint> &lengths);

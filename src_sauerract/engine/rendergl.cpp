@@ -2567,6 +2567,7 @@ void gl_drawview()
     ldrscale = 0.5f;
     ldrscaleb = ldrscale/255;
 
+    renderer::adaptivemesh::beginprofile();
     visiblecubes();
 
     if(wireframe && editmode) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
@@ -2614,6 +2615,7 @@ void gl_drawview()
     }
 
     rendertransparent();
+    renderer::adaptivemesh::endprofile();
     GLERROR;
 
     if(!drawtex)

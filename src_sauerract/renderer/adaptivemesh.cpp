@@ -24,6 +24,8 @@
  */
 
 #include "adaptivemesh.h"
+
+extern int smbbcull, smdistcull;
 #include "../engine/geometryprofile.h"
 
 #include <algorithm>
@@ -69,6 +71,7 @@ FVARP(adaptivemeshhysteresis, 0.0f, 0.0f, 1.0e6f);
 FVARP(adaptivemeshprefetchdistance, 0.0f, 0.0f, 1.0e6f);
 // 0 off, 1 adaptive triangle outlines, 2 displacement height maps.
 VARP(adaptivemeshdebug, 0, 0, 2);
+VAR(adaptivemeshprofile, 0, 0, 1);
 VARP(adaptivemeshthreads, 0, 0, 64);
 extern bvec outlinecolour;
 extern int dtoutline;
@@ -284,11 +287,9 @@ namespace renderer
                 vec bbmin, bbmax, offsetmin, offsetmax;
             };
 
-            struct instancegroup
+            struct scaledbounds
             {
                 instancebounds bounds;
-                uint first, count;
-                bool reversed;
                 ivec bbmin, bbmax;
 
                 void updatescale()
@@ -298,6 +299,13 @@ namespace renderer
                     bbmin = ivec(int(floorf(lo.x)), int(floorf(lo.y)), int(floorf(lo.z)));
                     bbmax = ivec(int(ceilf(hi.x)), int(ceilf(hi.y)), int(ceilf(hi.z)));
                 }
+            };
+
+            struct instancegroup
+            {
+                scaledbounds extent;
+                uint first, count;
+                bool reversed;
             };
 
             struct instancebucket
@@ -318,7 +326,17 @@ namespace renderer
             {
                 std::shared_ptr<sourceentry> source;
                 std::vector<instancegroup> groups;
+                std::vector<scaledbounds> boundarygroups;
+                int boundaryindices = 0;
+
+                void updatescale()
+                {
+                    for(instancegroup &group : groups) group.extent.updatescale();
+                    for(scaledbounds &group : boundarygroups) group.updatescale();
+                }
             };
+
+            static constexpr int boundarygroupindices = 3*1024;
 
             struct surfacebatch
             {
@@ -372,11 +390,12 @@ namespace renderer
                 ivec bbmin, bbmax, authoredmin, authoredmaxbounds;
                 vec adaptivemin, adaptivemaxbounds;
                 float margin = 0;
-                uint64_t generationticks = 0;
+                uint64_t generationticks = 0, shadowrevision = 0;
                 bool active = false, prepared = false;
             };
 
             static std::unordered_map<const vtxarray *, regioncache> regioncaches;
+            static uint64_t shadowrevision = 0;
             static std::map<boundarykey, boundaryinfo> worldboundaries;
             static std::vector<surfaceregistration> surfaces;
             static float builddisplacementmargin = 0;
@@ -1232,6 +1251,7 @@ namespace renderer
                     {
                         if(element.source) entries.insert(element.source.get());
                         groupram += element.groups.capacity()*sizeof(instancegroup);
+                        descriptorram += element.boundarygroups.capacity()*sizeof(scaledbounds);
                     }
                 }
                 for(const sourceentry *entry : entries)
@@ -2547,23 +2567,41 @@ namespace renderer
             int vertexbase = vertices.length();
             for(const ::vertex &vertex : projectedvertices) vertices.add(vertex);
             indices.setsize(0);
-            for(uint index : projectedindices) indices.add(uint(vertexbase) + index);
+            cachedelement &cached = output.elements[element];
+            for(size_t start = 0; start < projectedindices.size(); start += boundarygroupindices)
+            {
+                const vec &base = projectedvertices[projectedindices[start]].basepos;
+                scaledbounds group = { { base, base, vec(0, 0, 0), vec(0, 0, 0) }, ivec(0, 0, 0), ivec(0, 0, 0) };
+                size_t end = min(start + boundarygroupindices, projectedindices.size());
+                for(size_t i = start; i < end; ++i)
+                {
+                    uint index = projectedindices[i];
+                    const ::vertex &v = projectedvertices[index];
+                    vec delta = vec(v.pos).sub(v.basepos);
+                    group.bounds.bbmin.min(v.basepos);
+                    group.bounds.bbmax.max(v.basepos);
+                    group.bounds.offsetmin.min(delta);
+                    group.bounds.offsetmax.max(delta);
+                    indices.add(uint(vertexbase) + index);
+                }
+                cached.boundarygroups.push_back(group);
+            }
             for(uint index : fallbackindices) indices.add(index);
 
             output.draws[element].adaptivestate = failedsources ? DEBUG_PARTIAL : DEBUG_APPLIED;
             regionindices += indices.length();
             output.partialtiles += partialtiles;
             output.boundaryindices += projectedindices.size();
+            cached.boundaryindices = int(projectedindices.size());
             if(instancecount)
             {
-                cachedelement &cached = output.elements[element];
                 cached.source = batch.source;
                 for(auto &keybucket : buckets)
                 {
                     const instancebucket &bucket = keybucket.second;
                     if(bucket.instances.empty()) continue;
-                    cached.groups.push_back({ bucket.bounds, uint(output.instances.size()), uint(bucket.instances.size()),
-                                              std::get<0>(keybucket.first), ivec(0, 0, 0), ivec(0, 0, 0) });
+                    cached.groups.push_back({ { bucket.bounds, ivec(0, 0, 0), ivec(0, 0, 0) }, uint(output.instances.size()),
+                                              uint(bucket.instances.size()), std::get<0>(keybucket.first) });
                     for(const auto &placement : bucket.instances) output.instances.push_back(placement.transform);
                 }
             }
@@ -2797,6 +2835,7 @@ namespace renderer
             va->alphatris = va->alphabacktris + va->alphafronttris + va->refracttris;
             wtris += va->tris + va->alphatris - previous;
             cache.active = active;
+            cache.shadowrevision = ++shadowrevision;
         }
 
         static void releasebuffers(vtxarray *va, regioncache &cache)
@@ -2942,8 +2981,7 @@ namespace renderer
                     }
                     cache.adaptivemax = mesh.maxvert;
                     cache.elements = std::move(mesh.elements);
-                    for(cachedelement &element : cache.elements)
-                        for(instancegroup &group : element.groups) group.updatescale();
+                    for(cachedelement &element : cache.elements) element.updatescale();
                     cache.draws = std::move(mesh.draws);
                     cache.instancecount = mesh.instances.size();
                     cache.partialtiles = mesh.partialtiles;
@@ -3140,57 +3178,214 @@ namespace renderer
             glBufferSubData_(GL_ARRAY_BUFFER, sizeof(vertices), sizeof(indices), indices);
         }
 
-        struct submissionstats
-        {
-            uint64_t visible = 0, flat = 0, draws = 0, triangles = 0, ticks = 0, nanoseconds = 0;
-            int gpusamples = 0;
-        };
-
-        static submissionstats submissions, lastsubmissions;
-        static int submissionframe = -1;
-        struct timingquery
+        struct profilequery
         {
             GLuint ids[2] = {};
-            int frame = -1;
+            profilestage stage;
         };
-        static timingquery timingqueries[128];
-        static int timinghead = 0, timingcount = 0;
 
-        static void updatesubmissions()
+        struct profileframe
         {
-            if(submissionframe == totalmillis) return;
-            submissionframe = totalmillis;
-            lastsubmissions = submissions;
-            submissions = submissionstats();
-            if(!hasTQ || !glQueryCounter_ || !glGetQueryObjectui64v_) return;
-            while(timingcount)
+            profilesample sample;
+            std::vector<profilequery> queries;
+            GLuint end = 0;
+            int used = 0;
+            uint incomplete = 0;
+        };
+
+        profilesample *profile = NULL;
+        static profileframe profileframes[4], *currentprofile = NULL;
+        static int profilehead = 0, pendingprofiles = 0;
+        static profilesample lastprofile;
+        static bool lastprofilevalid = false, lastgputiming = false;
+        static uint lastprofileincomplete = 0;
+        static uint64_t lastprofilens[NUM_PROFILE_STAGES];
+
+        static bool profiletimestamps()
+        {
+            return hasTQ && glQueryCounter_ && glGetQueryObjectui64v_;
+        }
+
+        static void publishprofile(const profileframe &frame)
+        {
+            lastprofile = frame.sample;
+            lastprofilevalid = true;
+            lastgputiming = profiletimestamps();
+            lastprofileincomplete = frame.incomplete;
+            memset(lastprofilens, 0, sizeof(lastprofilens));
+            loopi(frame.used)
             {
-                timingquery &query = timingqueries[timinghead];
-                GLint available = 0;
-                glGetQueryObjectiv_(query.ids[1], GL_QUERY_RESULT_AVAILABLE, &available);
-                if(!available) break;
+                const profilequery &query = frame.queries[i];
                 GLuint64EXT start = 0, end = 0;
                 glGetQueryObjectui64v_(query.ids[0], GL_QUERY_RESULT, &start);
                 glGetQueryObjectui64v_(query.ids[1], GL_QUERY_RESULT, &end);
-                if(end >= start && query.frame >= totalmillis - 1000)
-                {
-                    lastsubmissions.nanoseconds += end - start;
-                    ++lastsubmissions.gpusamples;
-                }
-                timinghead = (timinghead + 1) % int(sizeof(timingqueries)/sizeof(timingqueries[0]));
-                --timingcount;
+                if(end >= start) lastprofilens[query.stage] += end - start;
+                else lastprofileincomplete |= 1u<<query.stage;
             }
         }
 
-        void beginframe()
+        void beginprofile()
         {
-            if(adaptivemeshdebug) updatesubmissions();
+            if(!adaptivemeshprofile && !adaptivemeshdebug) return;
+            constexpr int capacity = sizeof(profileframes)/sizeof(profileframes[0]);
+            while(pendingprofiles)
+            {
+                const profileframe &frame = profileframes[profilehead];
+                GLint available = 0;
+                glGetQueryObjectiv_(frame.end, GL_QUERY_RESULT_AVAILABLE, &available);
+                if(!available) break;
+                publishprofile(frame);
+                profilehead = (profilehead + 1) % capacity;
+                --pendingprofiles;
+            }
+            if(pendingprofiles == capacity) return;
+            currentprofile = &profileframes[(profilehead + pendingprofiles) % capacity];
+            currentprofile->sample = profilesample();
+            currentprofile->used = 0;
+            currentprofile->incomplete = 0;
+            profile = &currentprofile->sample;
         }
 
-        static int groupmode(const instancegroup &group, bool view)
+        void endprofile()
         {
-            if(view && isvisiblebb(group.bbmin, ivec(group.bbmax).sub(group.bbmin)) == VFC_NOT_VISIBLE) return 0;
-            return camera1->o.dist_to_bb(group.bbmin, group.bbmax) <= adaptivemeshdistance ? 1 : 2;
+            if(!profile) return;
+            if(currentprofile->used)
+            {
+                if(!currentprofile->end) glGenQueries_(1, &currentprofile->end);
+                glQueryCounter_(currentprofile->end, GL_TIMESTAMP);
+                ++pendingprofiles;
+            }
+            else publishprofile(*currentprofile);
+            currentprofile = NULL;
+            profile = NULL;
+        }
+
+        profiletimer::profiletimer(profilestage stage, bool enabled) : index(-1)
+        {
+            if(!profile || !enabled || !profiletimestamps()) return;
+            if(currentprofile->used == 2048)
+            {
+                currentprofile->incomplete |= 1u<<stage;
+                return;
+            }
+            index = currentprofile->used++;
+            if(index == int(currentprofile->queries.size())) currentprofile->queries.emplace_back();
+            profilequery &query = currentprofile->queries[index];
+            if(!query.ids[0]) glGenQueries_(2, query.ids);
+            query.stage = stage;
+            glQueryCounter_(query.ids[0], GL_TIMESTAMP);
+        }
+
+        profiletimer::~profiletimer()
+        {
+            if(index >= 0) glQueryCounter_(currentprofile->queries[index].ids[1], GL_TIMESTAMP);
+        }
+
+        int boundaryindices(const vtxarray *va, int element)
+        {
+            auto found = regioncaches.find(va);
+            if(found == regioncaches.end() || !found->second.active || element >= int(found->second.elements.size())) return 0;
+            return found->second.elements[element].boundaryindices;
+        }
+
+        static int shadowboundsmask(const ivec &bbmin, const ivec &bbmax)
+        {
+            switch(shadowmapping)
+            {
+                case SM_CASCADE: return calcbbcsmsplits(bbmin, bbmax);
+                case SM_SPOT:
+                case SM_CUBEMAP:
+                    if(smdistcull && shadoworigin.dist_to_bb(bbmin, bbmax) > shadowradius) return 0;
+                    if(shadowmapping == SM_SPOT) return !smbbcull || bbinsidespot(shadoworigin, shadowdir, shadowspot, bbmin, bbmax);
+                    return smbbcull ? calcbbsidemask(bbmin, bbmax, shadoworigin, shadowbias) : 0x3F;
+                default: return 0;
+            }
+        }
+
+        shadowstate captureshadowstate()
+        {
+            shadowstate state;
+            state.camera = camera1->o;
+            state.revision = shadowrevision;
+            state.distance = adaptivemeshdistance;
+            state.fade = min(adaptivemeshfadedistance, adaptivemeshdistance);
+            return state;
+        }
+
+        int shadowchanges(const vtxarray *va, const shadowstate &previous, const shadowstate &current)
+        {
+            auto found = regioncaches.find(va);
+            if(found == regioncaches.end()) return 0;
+            const regioncache &cache = found->second;
+            if(cache.shadowrevision > previous.revision) return shadowboundsmask(cache.bbmin, cache.bbmax);
+            if(!cache.active || adaptivemeshscale == 0 ||
+               (previous.camera == current.camera && previous.distance == current.distance && previous.fade == current.fade)) return 0;
+
+            // A camera move can change any vertex inside either displacement sphere.
+            // The VA's authored fallback stays flat, but clipped boundary vertices also fade.
+            if(current.camera.dist_to_bb(cache.bbmin, cache.bbmax) > current.distance &&
+               previous.camera.dist_to_bb(cache.bbmin, cache.bbmax) > previous.distance) return 0;
+            return shadowboundsmask(cache.bbmin, cache.bbmax);
+        }
+
+        static int groupmode(const instancegroup &group, bool view, bool shadow)
+        {
+            const scaledbounds &extent = group.extent;
+            if(view && isvisiblebb(extent.bbmin, ivec(extent.bbmax).sub(extent.bbmin)) == VFC_NOT_VISIBLE) return 0;
+            if(shadow && !(shadowboundsmask(extent.bbmin, extent.bbmax)&(1<<shadowside))) return 0;
+            return camera1->o.dist_to_bb(extent.bbmin, extent.bbmax) <= adaptivemeshdistance ? 1 : 2;
+        }
+
+        void drawshadowindices(vtxarray *va)
+        {
+            if(!va->tris) return;
+            const regioncache &cache = regioncaches.at(va);
+            int first = 0, end = 0;
+            bool boundaryrun = false;
+            auto flush = [&]()
+            {
+                if(end == first) return;
+                {
+                    profiletimer timer(PROFILE_BOUNDARY, boundaryrun);
+                    glDrawRangeElements_(GL_TRIANGLES, va->minvert, va->maxvert, end - first, GL_UNSIGNED_INT, (uint *)0 + va->eoffset + first);
+                }
+                glde++;
+                if(profile)
+                {
+                    profile->shadowtris += (end - first)/3;
+                    ++profile->shadowdraws;
+                    if(boundaryrun) profile->shadowboundarytris += (end - first)/3;
+                }
+            };
+            auto submit = [&](int offset, int count, bool boundary)
+            {
+                if(!count) return;
+                if(!profile) boundary = false;
+                if(offset != end || boundary != boundaryrun)
+                {
+                    flush();
+                    first = offset;
+                    boundaryrun = boundary;
+                }
+                end = offset + count;
+            };
+            int offset = 0;
+            const int side = 1<<shadowside;
+            loopi(va->texs)
+            {
+                const cachedelement &element = cache.elements[i];
+                int projectedend = offset + element.boundaryindices;
+                for(const scaledbounds &group : element.boundarygroups)
+                {
+                    int count = min(projectedend - offset, boundarygroupindices);
+                    if(shadowboundsmask(group.bbmin, group.bbmax)&side) submit(offset, count, true);
+                    offset += count;
+                }
+                int fallback = va->texelems[i].length - element.boundaryindices;
+                submit(offset, fallback, false);
+                offset += fallback;
+            }
+            flush();
         }
 
         int drawinstances(const vtxarray *va, int first, int count, instancepass pass)
@@ -3201,11 +3396,11 @@ namespace renderer
             bool material = pass == INSTANCE_MATERIAL || pass == INSTANCE_VIEW || pass == INSTANCE_GBUFFER;
             bool texcoord = material || pass == INSTANCE_HEIGHT;
             bool view = pass == INSTANCE_DEPTH || pass == INSTANCE_VIEW || pass == INSTANCE_GBUFFER;
-            bool profile = pass == INSTANCE_GBUFFER && adaptivemeshdebug;
-            uint64_t triangles = 0;
+            bool shadow = pass == INSTANCE_SHADOW;
+            bool measure = profile && (pass == INSTANCE_GBUFFER || pass == INSTANCE_DEPTH || shadow);
+            int attributes = material ? 5 : 4;
+            uint64_t triangles = 0, instancesdrawn = 0, instancesculled = 0, flat = 0;
             bool bound = false;
-            timingquery *query = NULL;
-            uint64_t started = profile ? SDL_GetPerformanceCounter() : 0;
             for(int i = first, end = min(first + count, int(cache.elements.size())); i < end; ++i)
             {
                 const cachedelement &element = cache.elements[i];
@@ -3216,14 +3411,18 @@ namespace renderer
                 for(size_t groupindex = 0; groupindex < element.groups.size();)
                 {
                     const instancegroup &group = element.groups[groupindex++];
-                    int mode = groupmode(group, view);
-                    if(!mode) continue;
+                    int mode = groupmode(group, view, shadow);
+                    if(!mode)
+                    {
+                        if(measure) instancesculled += group.count;
+                        continue;
+                    }
                     bool displaced = mode == 1;
                     uint instances = group.count;
                     while(groupindex < element.groups.size())
                     {
                         const instancegroup &next = element.groups[groupindex];
-                        if(next.reversed != group.reversed || mode != groupmode(next, view)) break;
+                        if(next.reversed != group.reversed || mode != groupmode(next, view, shadow)) break;
                         instances += next.count;
                         ++groupindex;
                     }
@@ -3236,17 +3435,8 @@ namespace renderer
                             gle::disablenormal();
                             gle::disabletangent();
                         }
-                        loopk(5) glEnableVertexAttribArray_(8 + k);
+                        loopk(attributes) glEnableVertexAttribArray_(8 + k);
                         loopk(4) glVertexAttribDivisor_(8 + k, 1);
-                        if(profile && hasTQ && glQueryCounter_ && glGetQueryObjectui64v_ &&
-                           timingcount < int(sizeof(timingqueries)/sizeof(timingqueries[0])))
-                        {
-                            query = &timingqueries[(timinghead + timingcount) % int(sizeof(timingqueries)/sizeof(timingqueries[0]))];
-                            if(!query->ids[0]) glGenQueries_(2, query->ids);
-                            query->frame = totalmillis;
-                            glQueryCounter_(query->ids[0], GL_TIMESTAMP);
-                            ++timingcount;
-                        }
                         bound = true;
                     }
                     if(displaced) uploadsource(source);
@@ -3260,7 +3450,7 @@ namespace renderer
                         gle::bindvbo(buffer);
                         gle::bindebo(buffer);
                         gle::vertexpointer(sizeof(gpuvertex), (const vec *)0);
-                        glVertexAttribPointer_(12, 2, GL_FLOAT, GL_FALSE, sizeof(gpuvertex), (const void *)offsetof(gpuvertex, slope));
+                        if(material) glVertexAttribPointer_(12, 2, GL_FLOAT, GL_FALSE, sizeof(gpuvertex), (const void *)offsetof(gpuvertex, slope));
                         LOCALPARAMF(admsource, displaced ? 1.0f : 2.0f);
                         gle::bindvbo(cache.buffers[2]);
                         currentbuffer = buffer;
@@ -3272,26 +3462,26 @@ namespace renderer
                     }
                     loopk(4) glVertexAttribPointer_(8 + k, 4, GL_FLOAT, GL_FALSE, sizeof(instance),
                                                    (const void *)(size_t(group.first)*sizeof(instance) + k*sizeof(vec4)));
-                    glDrawElementsInstanced_(GL_TRIANGLES, indices, type, (const void *)offset, instances);
-                    uint64_t rendered = uint64_t(indices/3)*instances;
-                    triangles += rendered;
-                    glde++;
-                    if(profile)
                     {
-                        if(displaced) submissions.visible += instances;
-                        else submissions.flat += instances;
-                        ++submissions.draws;
-                        submissions.triangles += rendered;
+                        profiletimer timer(PROFILE_INSTANCES, measure);
+                        glDrawElementsInstanced_(GL_TRIANGLES, indices, type, (const void *)offset, instances);
+                    }
+                    triangles += uint64_t(indices/3)*instances;
+                    glde++;
+                    if(measure)
+                    {
+                        instancesdrawn += instances;
+                        if(!displaced && pass == INSTANCE_GBUFFER) flat += instances;
+                        if(shadow) ++profile->shadowdraws;
                     }
                 }
                 if(reversed) glFrontFace(GL_CW);
             }
             if(bound)
             {
-                if(query) glQueryCounter_(query->ids[1], GL_TIMESTAMP);
                 LOCALPARAMF(admsource, 0.0f);
                 loopk(4) glVertexAttribDivisor_(8 + k, 0);
-                loopk(5) glDisableVertexAttribArray_(8 + k);
+                loopk(attributes) glDisableVertexAttribArray_(8 + k);
                 gle::bindvbo(va->vbuf);
                 gle::bindebo(va->ebuf);
                 const ::vertex *world = NULL;
@@ -3303,7 +3493,31 @@ namespace renderer
                     gle::enablenormal();
                     gle::enabletangent();
                 }
-                if(profile) submissions.ticks += SDL_GetPerformanceCounter() - started;
+            }
+            if(measure)
+            {
+                if(shadow)
+                {
+                    profile->shadowinstances += instancesdrawn;
+                    profile->shadowculled += instancesculled;
+                    profile->shadowinstancetris += triangles;
+                    profile->shadowtris += triangles;
+                }
+                else if(pass == INSTANCE_DEPTH)
+                {
+                    profile->depthinstances += instancesdrawn;
+                    profile->depthculled += instancesculled;
+                    profile->depthinstancetris += triangles;
+                    profile->depthtris += triangles;
+                }
+                else
+                {
+                    profile->maininstances += instancesdrawn;
+                    profile->mainculled += instancesculled;
+                    profile->flatinstances += flat;
+                    profile->maininstancetris += triangles;
+                    profile->maintris += triangles;
+                }
             }
             return int(min(triangles, uint64_t(INT_MAX)));
         }
@@ -3333,12 +3547,16 @@ namespace renderer
             for(auto &source : sourcecache) source.second->releasegpu();
             if(flatbuffer) glDeleteBuffers_(1, &flatbuffer);
             flatbuffer = 0;
-            for(auto &query : timingqueries)
+            for(profileframe &frame : profileframes)
             {
-                if(query.ids[0]) glDeleteQueries_(2, query.ids);
-                query = timingquery();
+                for(const profilequery &query : frame.queries) glDeleteQueries_(2, query.ids);
+                if(frame.end) glDeleteQueries_(1, &frame.end);
+                frame = profileframe();
             }
-            timinghead = timingcount = 0;
+            profilehead = pendingprofiles = 0;
+            currentprofile = NULL;
+            profile = NULL;
+            lastprofilevalid = false;
         }
 
         void remove(vtxarray *va)
@@ -3386,8 +3604,7 @@ namespace renderer
                 if(region == regioncaches.end() || region->second.batches.empty()) continue;
                 regioncache &cache = region->second;
                 setregionbounds(*va, cache);
-                for(cachedelement &element : cache.elements)
-                    for(instancegroup &group : element.groups) group.updatescale();
+                for(cachedelement &element : cache.elements) element.updatescale();
             }
             updatevabbs(true);
             clearshadowcache();
@@ -3605,21 +3822,48 @@ namespace renderer
             }
         }
 
+        static void printprofile()
+        {
+            if(!lastprofilevalid)
+            {
+                conoutf(CON_INFO, "adaptive rendering: enable adaptivemeshprofile and wait for a completed frame");
+                return;
+            }
+            const profilesample &frame = lastprofile;
+            conoutf(CON_INFO, "adaptive world triangles: G-buffer %llu (%llu instanced, %llu boundary), "
+                    "depth prepass %llu (%llu instanced, %llu boundary)",
+                    (unsigned long long)frame.maintris, (unsigned long long)frame.maininstancetris, (unsigned long long)frame.mainboundarytris,
+                    (unsigned long long)frame.depthtris, (unsigned long long)frame.depthinstancetris, (unsigned long long)frame.depthboundarytris);
+            conoutf(CON_INFO, "adaptive world shadow triangles: %llu (%llu instanced, %llu boundary), %llu shadow draw calls",
+                    (unsigned long long)frame.shadowtris, (unsigned long long)frame.shadowinstancetris, (unsigned long long)frame.shadowboundarytris,
+                    (unsigned long long)frame.shadowdraws);
+            conoutf(CON_INFO, "adaptive instances submitted / group-culled: G-buffer %llu / %llu (%llu drawn flat), "
+                    "depth %llu / %llu, shadows %llu / %llu",
+                    (unsigned long long)frame.maininstances, (unsigned long long)frame.mainculled, (unsigned long long)frame.flatinstances,
+                    (unsigned long long)frame.depthinstances, (unsigned long long)frame.depthculled,
+                    (unsigned long long)frame.shadowinstances, (unsigned long long)frame.shadowculled);
+            conoutf(CON_INFO, "shadow updates: %d local faces/maps, %d sun cascades, local face cache %d hits / %d misses",
+                    frame.localfaces, frame.cascades, frame.cachehits, frame.cachemisses);
+            if(!lastgputiming)
+            {
+                conoutf(CON_INFO, "adaptive rendering: GPU timestamps unavailable");
+                return;
+            }
+            const uint64_t early = lastprofilens[PROFILE_EARLY_SHADOW];
+            const uint64_t gbuffer = lastprofilens[PROFILE_GBUFFER];
+            const uint64_t instances = lastprofilens[PROFILE_INSTANCES], boundary = lastprofilens[PROFILE_BOUNDARY];
+            conoutf(CON_INFO, "GPU ms: G-buffer %.3f, shadows %.3f, deferred lighting %.3f, ADM geometry %.3f (instances %.3f, boundary %.3f)",
+                    (gbuffer - min(gbuffer, early))/1e6, (lastprofilens[PROFILE_SHADOW] + early)/1e6, lastprofilens[PROFILE_LIGHTS]/1e6,
+                    (instances + boundary)/1e6, instances/1e6, boundary/1e6);
+            if(lastprofileincomplete) conoutf(CON_INFO, "adaptive rendering: GPU timing incomplete (stage mask 0x%X)", lastprofileincomplete);
+        }
+
         static void printallstatistics()
         {
             printstatistics(inspectedstats);
             reportacmstatistics();
             listacm();
-            const submissionstats &frame = lastsubmissions;
-            uint64_t complete = 0;
-            for(const auto &region : regioncaches) complete += region.second.instancecount;
-            conoutf(CON_INFO, "adaptive main G-buffer: %s visible displaced, %s culled (%s drawn flat), %s instanced draws, "
-                    "%s rendered triangles, %.3f ms CPU submission",
-                    std::to_string(frame.visible).c_str(), std::to_string(complete - min(complete, frame.visible)).c_str(),
-                    std::to_string(frame.flat).c_str(), std::to_string(frame.draws).c_str(), std::to_string(frame.triangles).c_str(),
-                    1000.0*frame.ticks/SDL_GetPerformanceFrequency());
-            if(frame.gpusamples)
-                conoutf(CON_INFO, "adaptive main G-buffer: %.3f ms GPU, %d completed timestamp samples", frame.nanoseconds/1e6, frame.gpusamples);
+            printprofile();
         }
 
         void printstatistics(const statistics &stats)
@@ -3640,3 +3884,4 @@ ICOMMAND(adaptivemeshmaterial, "i", (int *vslot), renderer::adaptivemesh::genera
 ICOMMAND(adaptivemeshstats, "", (), renderer::adaptivemesh::printallstatistics());
 ICOMMAND(adaptivemeshlistacm, "", (), renderer::adaptivemesh::listacm());
 ICOMMAND(adaptivemeshexport, "s", (char *filename), renderer::adaptivemesh::exportobj(filename));
+ICOMMAND(adaptivemeshprofilestats, "", (), renderer::adaptivemesh::printprofile());
