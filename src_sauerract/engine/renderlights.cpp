@@ -4428,7 +4428,8 @@ void rendershadowmaps(int offset = 0)
         int cachemask = 0;
         if(smcache)
         {
-            int dynmask = smcache <= 1 ? (batcheddynamicmodels() | dynamicshadowvas()) : 0;
+            int dynmask = adaptiveshadowvas();
+            if(smcache <= 1) dynmask |= batcheddynamicmodels() | dynamicshadowvas();
             cached = sm.cached;
             if(cached)
             {

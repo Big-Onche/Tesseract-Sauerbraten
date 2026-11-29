@@ -1,7 +1,7 @@
 #ifndef SAUERRACT_RENDERER_ADAPTIVEMESH_H
 #define SAUERRACT_RENDERER_ADAPTIVEMESH_H
 
-#include "engine.h"
+#include "../engine/engine.h"
 
 #include <vector>
 
@@ -26,6 +26,16 @@ namespace renderer
             DEBUG_APPLIED,
             DEBUG_PARTIAL,
             DEBUG_FAILED
+        };
+
+        enum instancepass
+        {
+            INSTANCE_POSITION,
+            INSTANCE_DEPTH,
+            INSTANCE_HEIGHT,
+            INSTANCE_MATERIAL,
+            INSTANCE_VIEW,
+            INSTANCE_GBUFFER
         };
 
         struct options
@@ -82,12 +92,18 @@ namespace renderer
         void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<uint> &indices);
         void prepareworld();
         bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<uint> &indices,
-                         vector<uint> &originalindices, int maxindices, int &debugstate);
+                         vector<uint> &originalindices, vtxarray *va, int element, bool opaque, int &debugstate);
         void endworld(const vector<::vertex> &vertices, vtxarray *va);
         void cacheelement(vtxarray *va, int index, const vector<uint> &adaptiveindices, const vector<uint> &originalindices, bool adaptive);
         void finishworld(vtxarray *va, int indexcapacity);
         void update(vtxarray *va, const vec &position);
+        void expandbounds(vtxarray *va);
+        bool active(const vtxarray *va);
+        void beginframe();
+        int drawinstances(const vtxarray *va, int first, int count, instancepass pass = INSTANCE_POSITION);
+        const uint *cpuindices(const vtxarray &va, int element, int offset, uint &length, uint &base, bool authored = false);
         void remove(vtxarray *va);
+        void cleanupgpu();
         void renderdebug();
         float displacementmargin();
         const mesh &lastmesh();

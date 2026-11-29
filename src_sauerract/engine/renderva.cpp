@@ -650,7 +650,8 @@ void renderoutline()
 
         if(va->texs && va->occluded < OCCLUDE_GEOM)
         {
-            drawvatris(va, 3*va->tris, 0);
+            if(va->tris) drawvatris(va, 3*va->tris, 0);
+            renderer::adaptivemesh::drawinstances(va, 0, va->texs);
             xtravertsva += va->verts;
         }
         if(va->alphatris)
@@ -708,7 +709,8 @@ void renderblendbrush(GLuint tex, float x, float y, float w, float h)
             gle::texcoord1pointer(sizeof(vertex), ptr->basepos.v, GL_FLOAT, 3);
         }
 
-        drawvatris(va, 3*va->tris, 0);
+        if(va->tris) drawvatris(va, 3*va->tris, 0);
+        renderer::adaptivemesh::drawinstances(va, 0, va->texs);
         xtravertsva += va->verts;
 
         prev = va;
@@ -1067,7 +1069,7 @@ void rendershadowmapworld()
     gle::enablevertex();
     gle::enabletexcoord1();
     vtxarray *prev = NULL;
-    for(vtxarray *va = shadowva; va; va = va->rnext) if(va->tris && va->shadowmask&(1<<shadowside))
+    for(vtxarray *va = shadowva; va; va = va->rnext) if(va->texs && va->shadowmask&(1<<shadowside))
     {
         if(!prev || va->vbuf != prev->vbuf)
         {
@@ -1078,7 +1080,11 @@ void rendershadowmapworld()
             gle::texcoord1pointer(sizeof(vertex), ptr->basepos.v, GL_FLOAT, 3);
         }
 
-        if(!smnodraw) drawvatris(va, 3*va->tris, 0);
+        if(!smnodraw)
+        {
+            if(va->tris) drawvatris(va, 3*va->tris, 0);
+            renderer::adaptivemesh::drawinstances(va, 0, va->texs);
+        }
         xtravertsva += va->verts;
         prev = va;
     }
@@ -1635,6 +1641,9 @@ static inline void updateshader(T &cur)
 
 static void renderbatch(renderstate &cur, int pass, geombatch &b)
 {
+    namespace adm = renderer::adaptivemesh;
+    adm::instancepass instancepass = adm::INSTANCE_MATERIAL;
+    if(pass == RENDERPASS_GBUFFER) instancepass = drawtex ? adm::INSTANCE_VIEW : adm::INSTANCE_GBUFFER;
     gbatches++;
     for(geombatch *curbatch = &b;; curbatch = &geombatches[curbatch->batch])
     {
@@ -1644,7 +1653,13 @@ static void renderbatch(renderstate &cur, int pass, geombatch &b)
             glDrawRangeElements_(GL_TRIANGLES, curbatch->es.minvert, curbatch->es.maxvert, len, GL_UNSIGNED_INT,
                                  (uint *)0 + curbatch->va->eoffset + curbatch->offset);
             glde++;
-            vtris += len/3;
+            vtris += min(len/3, INT_MAX - vtris);
+        }
+        if(curbatch->es.adaptive && !cur.alphaing)
+        {
+            int element = int(&curbatch->es - curbatch->va->texelems);
+            int triangles = adm::drawinstances(curbatch->va, element, 1, instancepass);
+            vtris += min(triangles, INT_MAX - vtris);
         }
         if(curbatch->batch < 0) break;
     }
@@ -1720,8 +1735,10 @@ void renderzpass(renderstate &cur, vtxarray *va)
         xtravertsva += 3*numtris;
     }
     else xtravertsva += va->verts;
-    nocolorshader->set();
-    drawvatris(va, 3*numtris, offset);
+    if(renderer::adaptivemesh::active(va)) SETSHADER(admworlddepth);
+    else nocolorshader->set();
+    if(numtris) drawvatris(va, 3*numtris, offset);
+    if(!cur.alphaing) renderer::adaptivemesh::drawinstances(va, 0, va->texs, renderer::adaptivemesh::INSTANCE_DEPTH);
 }
 
 #define startvaquery(va, flush) \
@@ -1824,6 +1841,7 @@ VAR(oqgeom, 0, 1, 1);
 
 void rendergeom()
 {
+    if(!drawtex) renderer::adaptivemesh::beginframe();
     bool doOQ = oqfrags && oqgeom && !drawtex, multipassing = false;
     renderstate cur;
 
@@ -1965,10 +1983,17 @@ int dynamicshadowvas()
     return vis;
 }
 
+int adaptiveshadowvas()
+{
+    int vis = 0;
+    for(vtxarray *va = shadowva; va; va = va->rnext) if(renderer::adaptivemesh::active(va)) vis |= va->shadowmask;
+    return vis;
+}
+
 int dynamicshadowvabounds(int mask, vec &bbmin, vec &bbmax)
 {
     int vis = 0;
-    for(vtxarray *va = shadowva; va; va = va->rnext) if(va->shadowmask&mask && va->dyntexs)
+    for(vtxarray *va = shadowva; va; va = va->rnext) if(va->shadowmask&mask && (va->dyntexs || renderer::adaptivemesh::active(va)))
     {
         bbmin.min(vec(va->geommin));
         bbmax.max(vec(va->geommax));
@@ -2470,7 +2495,7 @@ static void renderdecalbatch(decalrenderer &cur, int pass, decalbatch &b)
         if(len)
         {
             drawtris(len, (ushort *)0 + curbatch->va->decaloffset + curbatch->offset, curbatch->es.minvert, curbatch->es.maxvert);
-            vtris += len/3;
+            vtris += min(len/3, INT_MAX - vtris);
         }
         if(curbatch->batch < 0) break;
     }
@@ -2812,7 +2837,14 @@ static void genshadowmesh(int idx, extentity &e)
     shadowdrawinfo draws[6];
     for(vtxarray *va = shadowva; va; va = va->rnext) if(va->shadowmask)
     {
-        if(va->tris) genshadowmeshtris(m, sides, draws, va->edata + va->eoffset, va->tris, va->vdata);
+        int offset = 0;
+        loopj(va->texs)
+        {
+            uint length, base;
+            const uint *indices = renderer::adaptivemesh::cpuindices(*va, j, offset, length, base, true);
+            genshadowmeshtris(m, sides, draws, indices, length/3, va->vdata + base);
+            offset += va->texelems[j].length;
+        }
         if(skyshadow && va->sky) genshadowmeshtris(m, sides, draws, va->skydata + va->skyoffset, va->sky/3, va->vdata);
     }
     if(shadowmms) genshadowmeshmapmodels(m, sides, draws);
@@ -2860,6 +2892,7 @@ void genshadowmeshes()
 
 shadowmesh *findshadowmesh(int idx, extentity &e)
 {
+    if(adaptiveshadowvas()) return NULL;
     shadowmesh *m = shadowmeshes.access(idx);
     if(!m || m->type != shadowmapping || m->radius < shadowradius) return NULL;
     vec offset = vec(shadoworigin).sub(m->origin).abs();

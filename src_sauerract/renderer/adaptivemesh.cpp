@@ -34,14 +34,15 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 
 VARFP(adaptivemesh, 0, 0, 1, { renderer::adaptivemesh::invalidate(); allchanged(); });
 FVARFP(adaptivemesherror, 0.0f, 0.002f, 1.0f, { renderer::adaptivemesh::invalidate(); allchanged(); });
 VARFP(adaptivemeshmaxtris, 2, 8192, 1<<20, { renderer::adaptivemesh::invalidate(); allchanged(); });
 FVARFP(adaptivemeshfilter, 0.0f, 0.0f, 8.0f, { renderer::adaptivemesh::invalidate(); allchanged(); });
-FVARP(adaptivemeshdistance, 0.0f, 256.0f, 1.0e6f);
-FVARP(adaptivemeshfadedistance, 0.0f, 192.0f, 1.0e6f);
+FVARP(adaptivemeshdistance, 0.0f, 128.0f, 1.0e6f);
+FVARP(adaptivemeshfadedistance, 0.0f, 96.0f, 1.0e6f);
 FVARP(adaptivemeshhysteresis, 0.0f, 0.0f, 1.0e6f);
 FVARP(adaptivemeshprefetchdistance, 0.0f, 0.0f, 1.0e6f);
 // 0 off, 1 adaptive triangle outlines, 2 displacement height maps.
@@ -206,30 +207,66 @@ namespace renderer
                 const vector<uint> *indices;
             };
 
+            struct sourceentry;
+
+            struct instance
+            {
+                // The spare components hold amplitude, bias and the integer UV origin.
+                vec4 origin, tangent, bitangent, normal;
+            };
+            static_assert(sizeof(instance) == 4*sizeof(vec4), "ADM instance attribute layout");
+
+            struct instancegroup
+            {
+                ivec bbmin, bbmax;
+                uint first, count;
+                bool reversed;
+            };
+
+            struct instancebucket
+            {
+                struct placement
+                {
+                    instance transform;
+                    int triangle;
+                };
+
+                vec bbmin, bbmax;
+                std::vector<placement> instances;
+            };
+
+            using instancebuckets = std::map<std::tuple<bool, int, int, int>, instancebucket>;
+
             struct cachedelement
             {
                 std::vector<uint> adaptiveindices, originalindices;
+                std::shared_ptr<sourceentry> source;
+                std::vector<instancegroup> groups;
             };
 
             struct regioncache
             {
                 std::vector<cachedelement> elements;
+                std::vector<instance> instances;
+                GLuint instancebuffer = 0;
+                size_t instancecount = 0, partialtiles = 0, boundaryindices = 0;
+                ivec bbmin, bbmax;
+                uint64_t generationticks = 0;
                 int indexcapacity, adaptivevertices;
                 int positionserial;
                 bool active;
 
-                regioncache() : indexcapacity(0), adaptivevertices(0), positionserial(-1), active(true) {}
+                regioncache() : indexcapacity(0), adaptivevertices(0), positionserial(-1), active(false) {}
             };
 
-            static std::unordered_map<vtxarray *, regioncache> regioncaches;
+            static std::unordered_map<const vtxarray *, regioncache> regioncaches;
             static std::map<boundarykey, boundaryinfo> worldboundaries;
             static std::vector<surfaceregistration> surfaces;
             static size_t regionindices = 0;
             static int regionbasevertices = 0;
             static float builddisplacementmargin = 0;
             static worldstatistics worldstats;
-            static int dynamicreportmillis = 0, dynamicreporthash = -1;
-            static int positionmillis = -1, positionserial = 0;
+            static int positionserial = 0;
             static vec lastposition;
             static float lastactivationdistance = -1.0f, lastactivationhysteresis = -1.0f, lastprefetchdistance = -1.0f;
             static bool deferred = false, bakecanceled = false;
@@ -789,6 +826,21 @@ namespace renderer
                 uint lastuse = 0;
                 size_t diskbytes = 0;
                 stopreason stoppedby = STOP_INVALID_INPUT;
+                GLuint buffer = 0;
+                GLenum indextype = GL_UNSIGNED_INT;
+                size_t indexoffset = 0, gpubytes = 0;
+
+                void releasegpu()
+                {
+                    if(buffer && SDL_GL_GetCurrentContext()) glDeleteBuffers_(1, &buffer);
+                    buffer = 0;
+                    gpubytes = 0;
+                }
+
+                ~sourceentry()
+                {
+                    releasegpu();
+                }
             };
 
             struct sourceinput
@@ -814,7 +866,7 @@ namespace renderer
             static std::map<std::string, std::shared_ptr<sourceentry>> sourcecache;
             static std::unordered_map<std::string, std::weak_ptr<sourceentry>> sourcesbyname;
             static std::set<std::string> failedsources;
-            static std::unordered_map<const VSlot *, std::shared_ptr<const sourcemesh>> regionsources;
+            static std::unordered_map<const VSlot *, std::shared_ptr<sourceentry>> regionsources;
             static std::vector<sourceinput> sourceinputs;
             static size_t queuedbytes = 0;
             static uint sourceclock = 0;
@@ -1077,7 +1129,7 @@ namespace renderer
                 std::vector<decltype(sourcecache)::iterator> evictable;
                 for(auto entry = sourcecache.begin(); entry != sourcecache.end(); ++entry)
                 {
-                    memory += entry->second->geometry.memoryusage();
+                    memory += entry->second->geometry.memoryusage() + entry->second->gpubytes;
                     if(entry->second.use_count() == 1) evictable.push_back(entry);
                 }
                 if(memory <= sourcecachelimit) return;
@@ -1085,37 +1137,66 @@ namespace renderer
                 for(auto entry : evictable)
                 {
                     if(memory <= sourcecachelimit) break;
-                    memory -= entry->second->geometry.memoryusage();
+                    memory -= entry->second->geometry.memoryusage() + entry->second->gpubytes;
                     sourcecache.erase(entry);
                 }
             }
 
             static void reportacmstatistics()
             {
-                size_t vertices = 0, triangles = 0, sourcebytes = 0, diskbytes = 0, transformedbytes = 0, gpubytes = 0;
+                size_t meshes = 0, vertices = 0, triangles = 0, sourcebytes = 0, diskbytes = 0;
+                size_t sourcegpu = 0, allocations = 0, complete = 0, partial = 0, instancegpu = 0, groupram = 0;
+                size_t boundarytriangles = 0, boundaryram = 0, boundarygpu = 0, fallbackram = 0;
+                uint64_t generation = 0;
+                std::set<const sourceentry *> entries;
                 for(const auto &entry : sourcecache)
-                {
-                    const sourcemesh &mesh = entry.second->geometry;
-                    vertices += mesh.vertices.size();
-                    triangles += mesh.indices.size()/3;
-                    sourcebytes += mesh.memoryusage();
-                }
+                    entries.insert(entry.second.get());
                 for(const auto &file : buildstats.files) diskbytes += file.second;
                 for(const auto &region : regioncaches)
                 {
                     const regioncache &cache = region.second;
-                    gpubytes += size_t(cache.adaptivevertices)*sizeof(::vertex) + size_t(cache.indexcapacity)*sizeof(uint);
+                    complete += cache.instancecount;
+                    partial += cache.partialtiles;
+                    if(cache.instancebuffer) instancegpu += cache.instancecount*sizeof(instance);
+                    size_t boundaryvertices = size_t(cache.adaptivevertices)*sizeof(::vertex);
+                    boundarytriangles += cache.boundaryindices/3;
+                    boundaryram += boundaryvertices;
+                    boundarygpu += boundaryvertices + size_t(cache.indexcapacity)*sizeof(uint);
+                    generation += cache.generationticks;
                     for(const cachedelement &element : cache.elements)
-                        transformedbytes += (element.adaptiveindices.capacity() + element.originalindices.capacity())*sizeof(uint);
+                    {
+                        if(element.source) entries.insert(element.source.get());
+                        groupram += element.groups.capacity()*sizeof(instancegroup);
+                        boundaryram += element.adaptiveindices.capacity()*sizeof(uint);
+                        fallbackram += element.originalindices.capacity()*sizeof(uint);
+                        boundarygpu -= element.originalindices.size()*sizeof(uint);
+                    }
+                }
+                for(const sourceentry *entry : entries)
+                {
+                    if(entry->geometry.indices.empty()) continue;
+                    ++meshes;
+                    vertices += entry->geometry.vertices.size();
+                    triangles += entry->geometry.indices.size()/3;
+                    sourcebytes += entry->geometry.memoryusage();
+                    sourcegpu += entry->gpubytes;
+                    if(entry->buffer) ++allocations;
                 }
                 conoutf(CON_INFO, "adaptive ACM: %u heightmaps, %u mesh keys, %u hits, %u misses, %u HMM jobs", uint(buildstats.heightmaps.size()),
                         uint(buildstats.files.size()), uint(buildstats.hits), uint(buildstats.misses), uint(buildstats.jobs));
-                conoutf(CON_INFO, "adaptive ACM: %u resident meshes, %u source vertices, %u source triangles, %.3f MiB disk, %.3f MiB source RAM",
-                        uint(sourcecache.size()), uint(vertices), uint(triangles), diskbytes/1048576.0, sourcebytes/1048576.0);
-                conoutf(CON_INFO, "adaptive ACM: %.3f MiB transformed RAM, %.3f MiB peak projection data, %.3f MiB region GPU",
-                        (transformedbytes + gpubytes)/1048576.0, buildstats.peakprojection/1048576.0, gpubytes/1048576.0);
-                conoutf(CON_INFO, "adaptive ACM: %u ms loading, %u ms HMM, %u ms total build",
-                        buildstats.loading, buildstats.generating, buildstats.elapsed);
+                conoutf(CON_INFO, "adaptive ACM: %u resident meshes, %u GPU allocations, %u vertices and %u stored source triangles, "
+                        "%.3f MiB source RAM, %.3f MiB source VRAM, %.3f MiB disk",
+                        uint(meshes), uint(allocations), uint(vertices), uint(triangles), sourcebytes/1048576.0,
+                        sourcegpu/1048576.0, diskbytes/1048576.0);
+                conoutf(CON_INFO, "adaptive tiles: %u instances for complete tiles, %u partial tiles, "
+                        "%.3f MiB instance buffers, %.3f MiB group RAM, %.3f ms placement and boundary generation",
+                        uint(complete), uint(partial), instancegpu/1048576.0, groupram/1048576.0, 1000.0*generation/SDL_GetPerformanceFrequency());
+                conoutf(CON_INFO, "adaptive boundary: %u stored triangles, %.3f MiB RAM, %.3f MiB additional VRAM, "
+                        "%.3f MiB fallback index RAM, %.3f MiB peak projection memory",
+                        uint(boundarytriangles), boundaryram/1048576.0, boundarygpu/1048576.0, fallbackram/1048576.0,
+                        buildstats.peakprojection/1048576.0);
+                conoutf(CON_INFO, "adaptive ACM: %u ms loading, %u ms HMM, %u ms total build", buildstats.loading, buildstats.generating,
+                        buildstats.elapsed);
             }
 
             struct hmmworker
@@ -1284,15 +1365,14 @@ namespace renderer
             static void preparevslot(const VSlot &vslot)
             {
                 if(bakecanceled || regionsources.count(&vslot)) return;
-                std::shared_ptr<const sourcemesh> geometry;
+                std::shared_ptr<sourceentry> entry;
                 if(supportedmaterial(vslot))
                 {
                     const Slot &slot = *vslot.slot;
                     const Slot::Tex &tex = slot.sts[depthtexture(slot)];
-                    auto entry = preparesourcemesh(materialfilename(slot, tex), &slot, &tex);
-                    if(entry) geometry = std::shared_ptr<const sourcemesh>(entry, &entry->geometry);
+                    entry = preparesourcemesh(materialfilename(slot, tex), &slot, &tex);
                 }
-                regionsources.emplace(&vslot, std::move(geometry));
+                regionsources.emplace(&vslot, std::move(entry));
             }
 
             static const VSlot *projectionvslot(const VSlot &vslot, const VSlot *other, int layermask, int *reason = NULL)
@@ -1307,7 +1387,7 @@ namespace renderer
                     const VSlot *candidate = candidates[i];
                     if(!candidate || !supportedmaterial(*candidate, reasons[i])) continue;
                     auto found = regionsources.find(candidate);
-                    if(found != regionsources.end() && found->second && !found->second->indices.empty()) return candidate;
+                    if(found != regionsources.end() && found->second && !found->second->geometry.indices.empty()) return candidate;
                     *reasons[i] = worldstatistics::REASON_HEIGHTMAP_LOAD;
                 }
                 if(reason) *reason = layer && basereason == worldstatistics::REASON_NO_HEIGHTMAP ? layerreason : basereason;
@@ -1476,6 +1556,150 @@ namespace renderer
             {
                 std::map<boundarykey, boundaryinfo>::const_iterator found = worldboundaries.find(boundarykey(a, b));
                 return found != worldboundaries.end() && found->second.policy == BOUNDARY_ATTENUATE;
+            }
+
+            struct tilesurface
+            {
+                vec2 uv[3];
+                vec origin, tangent, bitangent, normal, planenormal;
+                float winding = 0;
+                int partner = -1, diagonal = -1;
+                bool attenuated[3], valid = false;
+            };
+
+            static std::vector<tilesurface> maketilesurfaces(const vector<::vertex> &vertices, const vector<uint> &indices, const VSlot &vslot)
+            {
+                std::vector<tilesurface> result(indices.length()/3);
+                std::map<std::pair<uint, uint>, std::pair<int, int>> edges;
+                loopi(int(result.size()))
+                {
+                    tilesurface &surface = result[i];
+                    const uint *vi = indices.getbuf() + 3*i;
+                    if(!vertices.inrange(size_t(vi[0])) || !vertices.inrange(size_t(vi[1])) || !vertices.inrange(size_t(vi[2]))) continue;
+                    const ::vertex &a = vertices[vi[0]], &b = vertices[vi[1]], &c = vertices[vi[2]];
+                    if(a.norm != b.norm || a.norm != c.norm || a.tc.z != b.tc.z || a.tc.z != c.tc.z) continue;
+                    int dimension = clamp(int(a.tc.z), 0, 2);
+                    bool validuv = true;
+                    loopk(3)
+                    {
+                        const ::vertex &v = vertices[vi[k]];
+                        surface.uv[k] = materialuv(vslot, v.pos, dimension);
+                        const vec2 &uv = surface.uv[k];
+                        if(!finitefloat(uv.x) || !finitefloat(uv.y) || fabsf(uv.x) > (1 << 20) || fabsf(uv.y) > (1 << 20) ||
+                           uv != vec2(v.tc.x, v.tc.y)) validuv = false;
+                        surface.attenuated[k] = attenuatededge(v.pos, vertices[vi[(k + 1)%3]].pos);
+                    }
+                    if(!validuv) continue;
+
+                    float area = uvarea(surface.uv[0], surface.uv[1], surface.uv[2]);
+                    if(!finitefloat(area) || fabsf(area) <= 1e-10f) continue;
+                    vec ab = vec(b.pos).sub(a.pos), ac = vec(c.pos).sub(a.pos);
+                    if(surface.planenormal.cross(ab, ac).squaredlen() <= 1e-20f) continue;
+                    surface.planenormal.normalize();
+                    surface.normal = decodednormal(a.norm);
+                    if(surface.normal.squaredlen() <= 1e-20f) surface.normal = surface.planenormal;
+                    else surface.normal.normalize();
+                    vec2 duv = vec2(surface.uv[1]).sub(surface.uv[0]), dv = vec2(surface.uv[2]).sub(surface.uv[0]);
+                    surface.tangent = vec(ab).mul(dv.y).sub(vec(ac).mul(duv.y)).div(area);
+                    surface.bitangent = vec(ac).mul(duv.x).sub(vec(ab).mul(dv.x)).div(area);
+                    surface.origin = a.pos;
+                    surface.winding = area < 0 ? -1.0f : 1.0f;
+                    surface.valid = true;
+
+                    loopk(3) if(!surface.attenuated[k] && surface.partner < 0)
+                    {
+                        uint start = vi[k], end = vi[(k + 1)%3];
+                        auto match = edges.find({ end, start });
+                        if(match == edges.end())
+                        {
+                            edges.emplace(std::make_pair(start, end), std::make_pair(i, k));
+                            continue;
+                        }
+                        int otherindex = match->second.first, edge = match->second.second;
+                        edges.erase(match);
+                        tilesurface &other = result[otherindex];
+                        if(other.partner >= 0 || other.attenuated[edge] || surface.winding != other.winding || surface.normal != other.normal ||
+                           surface.planenormal.dot(other.planenormal) < 0.999999f) continue;
+                        const uint *oi = indices.getbuf() + 3*otherindex;
+                        if(fabsf(surface.planenormal.dot(vec(vertices[oi[(edge + 2)%3]].pos).sub(a.pos))) > 1e-4f) continue;
+
+                        // Join only a convex, coplanar pair. Its diagonal no longer limits full tiles.
+                        const vec2 &left = surface.uv[(k + 2)%3], &right = other.uv[(edge + 2)%3];
+                        if(uvarea(left, surface.uv[k], right)*surface.winding <= 0 ||
+                           uvarea(right, surface.uv[(k + 1)%3], left)*surface.winding <= 0) continue;
+                        surface.partner = otherindex;
+                        surface.diagonal = k;
+                        other.partner = i;
+                        other.diagonal = edge;
+                    }
+                }
+                return result;
+            }
+
+            // Each signed edge reaches its extrema at opposite corners of the tile.
+            static void tileedge(const vec2 &a, const vec2 &b, const vec2 &tile, float winding, float &lo, float &hi)
+            {
+                float dx = -(b.y - a.y)*winding, dy = (b.x - a.x)*winding, area = uvarea(a, b, tile)*winding;
+                lo = area + min(dx, 0.0f) + min(dy, 0.0f);
+                hi = area + max(dx, 0.0f) + max(dy, 0.0f);
+            }
+
+            static bool completetile(const tilesurface &surface, const vec2 &tile)
+            {
+                loopk(3) if(k != surface.diagonal)
+                {
+                    const vec2 &a = surface.uv[k], &b = surface.uv[(k + 1)%3];
+                    float lo, hi;
+                    tileedge(a, b, tile, surface.winding, lo, hi);
+                    if(lo < 0 || (surface.attenuated[k] && lo <= 1e-5f*a.dist(b))) return false;
+                }
+                return true;
+            }
+
+            static bool intersectstile(const vec2 *uv, float winding, const vec2 &tile)
+            {
+                loopk(2)
+                {
+                    if(max(uv[0][k], max(uv[1][k], uv[2][k])) <= tile[k] ||
+                       min(uv[0][k], min(uv[1][k], uv[2][k])) >= tile[k] + 1.0f) return false;
+                }
+                loopk(3)
+                {
+                    float lo, hi;
+                    tileedge(uv[k], uv[(k + 1)%3], tile, winding, lo, hi);
+                    if(hi <= 0) return false;
+                }
+                return true;
+            }
+
+            static void addinstance(instancebuckets &buckets, const tilesurface &surface, const vec2 &tile, const sourcemesh &mesh,
+                                    float scale, float bias, int triangle)
+            {
+                vec origin = vec(surface.origin).add(vec(surface.tangent).mul(tile.x - surface.uv[0].x))
+                    .add(vec(surface.bitangent).mul(tile.y - surface.uv[0].y));
+                vec center = vec(origin).add(vec(surface.tangent).add(surface.bitangent).mul(0.5f));
+                vec radius = vec(surface.tangent).abs().add(vec(surface.bitangent).abs()).mul(0.5f);
+                vec lo = vec(center).sub(radius), hi = vec(center).add(radius);
+                vec d0 = vec(surface.normal).mul(mesh.minheight*scale + bias), d1 = vec(surface.normal).mul(mesh.maxheight*scale + bias);
+                lo.add(vec(d0).min(d1).min(vec(0, 0, 0)));
+                hi.add(vec(d0).max(d1).max(vec(0, 0, 0)));
+
+                // Keep camera-distance selection local within the owning octree vertex array.
+                static constexpr float groupwidth = 64.0f;
+                auto &bucket = buckets[std::make_tuple(surface.winding > 0, int(floorf(center.x/groupwidth)), int(floorf(center.y/groupwidth)),
+                                                       int(floorf(center.z/groupwidth)))];
+                if(bucket.instances.empty())
+                {
+                    bucket.bbmin = lo;
+                    bucket.bbmax = hi;
+                }
+                else
+                {
+                    bucket.bbmin.min(lo);
+                    bucket.bbmax.max(hi);
+                }
+                bucket.instances.push_back({ { vec4(origin, scale), vec4(surface.tangent, bias), vec4(surface.bitangent, tile.x),
+                                               vec4(surface.normal, tile.y) }, triangle });
             }
 
             static bool constrainvertex(vec &position, const ::vertex *const *source)
@@ -1789,7 +2013,7 @@ namespace renderer
             const vector<uint> &indices = *surface.indices;
             const VSlot *primary = projectionvslot(*surface.vslot, surface.layer, surface.layermask);
             boundaryincident material;
-            material.source = primary ? regionsources.at(primary).get() : NULL;
+            material.source = primary ? &regionsources.at(primary)->geometry : NULL;
             material.adaptive = primary && displacementparams(*primary, material.scale, material.bias);
 
             typedef std::pair<uint, uint> indexededge;
@@ -1853,12 +2077,12 @@ namespace renderer
         }
 
         bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<uint> &indices,
-                         vector<uint> &originalindices, int maxindices, int &debugstate)
+                         vector<uint> &originalindices, vtxarray *va, int element, bool opaque, int &debugstate)
         {
             worldstatistics &stats = worldstats;
             debugstate = DEBUG_INELIGIBLE;
             if(!conforming() || bakecanceled || indices.empty()) return false;
-            maxindices = min(maxindices, int(regionindexlimit - regionindices));
+            int maxindices = int(regionindexlimit - regionindices);
 
             int start = getclockmillis(), originaltriangles = indices.length()/3, eligibilityreason = worldstatistics::REASON_NONE;
             stats.sourcebatches++;
@@ -1884,7 +2108,26 @@ namespace renderer
                 return false;
             }
 
-            const sourcemesh &geometry = *regionsources.at(primary);
+            const auto &entry = regionsources.at(primary);
+            const sourcemesh &geometry = entry->geometry;
+            const Shader *shader = vslot.slot->shader;
+            uint64_t begun = SDL_GetPerformanceCounter();
+            bool instanceable = opaque && !layer && primary == &vslot && shader->vsstr && strstr(shader->vsstr, "admposition(") &&
+                                glDrawElementsInstanced_ && glVertexAttribDivisor_;
+            std::vector<tilesurface> tilesurfaces;
+            if(instanceable) tilesurfaces = maketilesurfaces(vertices, indices, vslot);
+            std::vector<bool> instancedtriangles(tilesurfaces.size(), false), failedtriangles(tilesurfaces.size(), false);
+            struct boundaryrange
+            {
+                size_t offset, length, tiles;
+            };
+            std::vector<boundaryrange> boundaryranges(tilesurfaces.size());
+            instancebuckets buckets;
+            size_t instancecount = 0, partialtiles = 0;
+            static constexpr size_t regioninstancelimit = 1 << 20;
+            auto cachedregion = regioncaches.find(va);
+            size_t existinginstances = cachedregion != regioncaches.end() ? cachedregion->second.instancecount : 0;
+            uint64_t remainingtiles = regioninstancelimit;
             std::vector<::vertex> projectedvertices;
             std::vector<uint> projectedindices;
             std::vector<uint> fallbackindices;
@@ -1901,6 +2144,7 @@ namespace renderer
                 int sourceoffset = sourceindex*3, failurereason = worldstatistics::REASON_NONE;
                 size_t remainingindices = sourceindices - sourceoffset - 3;
                 size_t vertexstart = projectedvertices.size(), indexstart = projectedindices.size();
+                size_t partialstart = partialtiles;
                 int constrainedstart = stats.constrainedvertices, transitionstart = stats.transitiontriangles;
                 std::vector<projectedkey> addedkeys;
                 vec2 uvmin(0, 0), uvmax(0, 0);
@@ -1928,22 +2172,52 @@ namespace renderer
                     uvmin = uvmax = sourceuv[0];
                     loopk(3) { uvmin.min(sourceuv[k]); uvmax.max(sourceuv[k]); }
                     float area = uvarea(sourceuv[0], sourceuv[1], sourceuv[2]), winding = area < 0.0f ? -1.0f : 1.0f;
+                    const tilesurface *surface = instanceable && tilesurfaces[sourceindex].valid ? &tilesurfaces[sourceindex] : NULL;
+                    const tilesurface *partner = surface && surface->partner >= 0 ? &tilesurfaces[surface->partner] : NULL;
+                    bool owner = !partner || sourceindex < surface->partner;
+                    if(partner && owner) loopk(3) { uvmin.min(partner->uv[k]); uvmax.max(partner->uv[k]); }
                     int minx = int(floorf(uvmin.x)), maxx = max(int(ceilf(uvmax.x)) - 1, int(floorf(uvmin.x))),
                         miny = int(floorf(uvmin.y)), maxy = max(int(ceilf(uvmax.y)) - 1, int(floorf(uvmin.y)));
 
                     uint64_t tiles = uint64_t(maxx - minx + 1)*(maxy - miny + 1), meshtriangles = geometry.indices.size()/3;
-                    if(tiles > remainingvisits/meshtriangles) failurereason = worldstatistics::REASON_INDEX_LIMIT;
-                    else remainingvisits -= tiles*meshtriangles;
+                    if(tiles > remainingtiles) failurereason = worldstatistics::REASON_INDEX_LIMIT;
+                    else remainingtiles -= tiles;
 
                     for(int tiley = miny; tiley <= maxy && failurereason == worldstatistics::REASON_NONE; ++tiley)
                         for(int tilex = minx; tilex <= maxx && failurereason == worldstatistics::REASON_NONE; ++tilex)
+                        {
+                            vec2 tile{ float(tilex), float(tiley) };
+                            if(surface && completetile(*surface, tile) && (!partner || completetile(*partner, tile)))
+                            {
+                                if(owner)
+                                {
+                                    if(existinginstances + instancecount >= regioninstancelimit)
+                                    {
+                                        failurereason = worldstatistics::REASON_INDEX_LIMIT;
+                                        break;
+                                    }
+                                    addinstance(buckets, *surface, tile, geometry, amplitudescale, amplitudebias, sourceindex);
+                                    ++instancecount;
+                                }
+                                instancedtriangles[sourceindex] = true;
+                                if(partner) instancedtriangles[surface->partner] = true;
+                                continue;
+                            }
+                            if(!intersectstile(sourceuv, winding, tile)) continue;
+                            if(remainingvisits < meshtriangles)
+                            {
+                                failurereason = worldstatistics::REASON_INDEX_LIMIT;
+                                break;
+                            }
+                            remainingvisits -= meshtriangles;
+                            if(!partner || owner || !intersectstile(partner->uv, partner->winding, tile)) ++partialtiles;
                             for(size_t meshindex = 0; meshindex + 2 < geometry.indices.size(); meshindex += 3)
                             {
                                 polygon.clear();
                                 loopk(3)
                                 {
                                     const sourcemesh::vertex &input = geometry.vertices[geometry.indices[meshindex + k]];
-                                    polygon.push_back(clipvertex(vec2(input.uv).add(vec2(float(tilex), float(tiley))), input.height));
+                                    polygon.push_back(clipvertex(vec2(input.uv).add(tile), input.height));
                                 }
                                 loopk(3)
                                 {
@@ -2029,29 +2303,34 @@ namespace renderer
                                 }
                                 if(failurereason != worldstatistics::REASON_NONE) break;
                             }
-                    if(failurereason == worldstatistics::REASON_NONE && projectedindices.size() == indexstart)
+                        }
+                    if(failurereason == worldstatistics::REASON_NONE && projectedindices.size() == indexstart &&
+                       !(instanceable && instancedtriangles[sourceindex]))
                         failurereason = worldstatistics::REASON_EMPTY_PROJECTION;
                 }
 
                 if(failurereason != worldstatistics::REASON_NONE)
                 {
+                    if(instanceable) failedtriangles[sourceindex] = true;
                     for(size_t i = 0; i < addedkeys.size(); ++i) vertexmap.erase(addedkeys[i]);
                     projectedvertices.resize(vertexstart);
                     projectedindices.resize(indexstart);
                     stats.constrainedvertices = constrainedstart;
                     stats.transitiontriangles = transitionstart;
+                    partialtiles = partialstart;
                     loopk(3) fallbackindices.push_back(indices[sourceoffset + k]);
                     stats.failedsurfaces++;
                     stats.fallbacktriangles++;
                     stats.reasons[failurereason]++;
                     failedsources++;
-                    if(adaptivemeshdebug >= 2)
+                    if(adaptivemeshdebug >= 2 && projectedindices.size() > indexstart)
                         conoutf(CON_WARN, "adaptive surface: vslot %d slot %d triangle %d failed: %s, UV [%.6g %.6g]-[%.6g %.6g]",
                                 primary->index, primary->slot ? primary->slot->index : -1, sourceindex, reasonname(failurereason),
                                 uvmin.x, uvmin.y, uvmax.x, uvmax.y);
                 }
                 else
                 {
+                    if(instanceable) boundaryranges[sourceindex] = { indexstart, projectedindices.size() - indexstart, partialtiles - partialstart };
                     appliedsources++;
                     stats.adaptedsurfaces++;
                     if(adaptivemeshdebug >= 2)
@@ -2070,6 +2349,59 @@ namespace renderer
                                 int((projectedindices.size() - indexstart)/3));
                     }
                 }
+            }
+
+            // If either triangle of an instanced pair fails, restore the pair together.
+            bool discarded = false;
+            if(instancecount && failedsources)
+            {
+                loopi(originaltriangles) if(instancedtriangles[i] && failedtriangles[i])
+                {
+                    int partner = tilesurfaces[i].partner;
+                    if(partner >= 0 && !failedtriangles[partner])
+                    {
+                        failedtriangles[partner] = true;
+                        loopk(3) fallbackindices.push_back(indices[3*partner + k]);
+                        --appliedsources;
+                        ++failedsources;
+                        --stats.adaptedsurfaces;
+                        ++stats.failedsurfaces;
+                        ++stats.fallbacktriangles;
+                    }
+                    discarded = true;
+                }
+            }
+            if(discarded)
+            {
+                instancecount = 0;
+                for(auto &keybucket : buckets)
+                {
+                    auto &placements = keybucket.second.instances;
+                    placements.erase(std::remove_if(placements.begin(), placements.end(),
+                                                    [&](const auto &placement) { return failedtriangles[placement.triangle]; }), placements.end());
+                    instancecount += placements.size();
+                }
+                size_t written = 0;
+                loopi(originaltriangles)
+                {
+                    const boundaryrange &range = boundaryranges[i];
+                    if(failedtriangles[i]) partialtiles -= range.tiles;
+                    else
+                    {
+                        for(size_t j = 0; j < range.length; ++j) projectedindices[written++] = projectedindices[range.offset + j];
+                    }
+                }
+                projectedindices.resize(written);
+                std::vector<uint> remap(projectedvertices.size(), UINT_MAX);
+                for(uint index : projectedindices) remap[index] = 0;
+                written = 0;
+                for(size_t i = 0; i < remap.size(); ++i) if(remap[i] != UINT_MAX)
+                {
+                    remap[i] = uint(written);
+                    projectedvertices[written++] = projectedvertices[i];
+                }
+                for(uint &index : projectedindices) index = remap[index];
+                projectedvertices.resize(written);
             }
 
             size_t workingbytes = projectedvertices.capacity()*sizeof(::vertex) +
@@ -2109,6 +2441,26 @@ namespace renderer
             stats.memorybytes += projectedvertices.size()*sizeof(::vertex) + projectedindices.size()*sizeof(uint);
             float displacementa = geometry.minheight*amplitudescale + amplitudebias,
                   displacementb = geometry.maxheight*amplitudescale + amplitudebias;
+            regioncache &region = regioncaches[va];
+            region.partialtiles += partialtiles;
+            region.boundaryindices += projectedindices.size();
+            region.generationticks += SDL_GetPerformanceCounter() - begun;
+            if(instancecount)
+            {
+                if(region.elements.size() <= size_t(element)) region.elements.resize(element + 1);
+                cachedelement &cached = region.elements[element];
+                cached.source = entry;
+                for(auto &keybucket : buckets)
+                {
+                    const instancebucket &bucket = keybucket.second;
+                    if(bucket.instances.empty()) continue;
+                    ivec lo(int(floorf(bucket.bbmin.x)), int(floorf(bucket.bbmin.y)), int(floorf(bucket.bbmin.z))),
+                         hi(int(ceilf(bucket.bbmax.x)), int(ceilf(bucket.bbmax.y)), int(ceilf(bucket.bbmax.z)));
+                    cached.groups.push_back({ lo, hi, uint(region.instances.size()), uint(bucket.instances.size()), std::get<0>(keybucket.first) });
+                    for(const auto &placement : bucket.instances) region.instances.push_back(placement.transform);
+                }
+                region.instancecount += instancecount;
+            }
             if(stats.adaptedsurfaces == appliedsources)
             {
                 stats.mindisplacement = min(displacementa, displacementb);
@@ -2124,7 +2476,25 @@ namespace renderer
 
         void endworld(const vector<::vertex> &vertices, vtxarray *va)
         {
-            if(va && vertices.length() > regionbasevertices) regioncaches[va].adaptivevertices = vertices.length() - regionbasevertices;
+            auto found = regioncaches.find(va);
+            if(found != regioncaches.end())
+            {
+                regioncache &cache = found->second;
+                cache.adaptivevertices = vertices.length() - regionbasevertices;
+                vec lo(FLT_MAX, FLT_MAX, FLT_MAX), hi(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+                for(int i = regionbasevertices; i < vertices.length(); ++i)
+                {
+                    lo.min(vertices[i].basepos).min(vertices[i].pos);
+                    hi.max(vertices[i].basepos).max(vertices[i].pos);
+                }
+                for(const auto &element : cache.elements) for(const auto &group : element.groups)
+                {
+                    lo.min(vec(group.bbmin));
+                    hi.max(vec(group.bbmax));
+                }
+                cache.bbmin = ivec(int(floorf(lo.x)), int(floorf(lo.y)), int(floorf(lo.z)));
+                cache.bbmax = ivec(int(ceilf(hi.x)), int(ceilf(hi.y)), int(ceilf(hi.z)));
+            }
             if(adaptivemeshdebug >= 1 && worldstats.surfaces)
             {
                 conoutf(CON_INFO, "adaptive world mesh: %d source batches, %d surfaces, %d heightmapped, %d applied, %d failed, %d ineligible, "
@@ -2153,7 +2523,7 @@ namespace renderer
         void cacheelement(vtxarray *va, int index, const vector<uint> &adaptiveindices, const vector<uint> &originalindices, bool adaptive)
         {
             if(!va || index < 0) return;
-            std::unordered_map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
+            auto found = regioncaches.find(va);
             if(found == regioncaches.end()) return;
             regioncache &cache = found->second;
             if(cache.elements.size() <= size_t(index)) cache.elements.resize(index + 1);
@@ -2169,9 +2539,16 @@ namespace renderer
         void finishworld(vtxarray *va, int indexcapacity)
         {
             if(!va) return;
-            std::unordered_map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
+            auto found = regioncaches.find(va);
             if(found == regioncaches.end()) return;
-            found->second.indexcapacity = indexcapacity;
+            regioncache &cache = found->second;
+            cache.indexcapacity = indexcapacity;
+            if(cache.instances.empty()) return;
+            glGenBuffers_(1, &cache.instancebuffer);
+            gle::bindvbo(cache.instancebuffer);
+            glBufferData_(GL_ARRAY_BUFFER, cache.instances.size()*sizeof(instance), cache.instances.data(), GL_STATIC_DRAW);
+            gle::clearvbo();
+            std::vector<instance>().swap(cache.instances);
         }
 
         static void selectindices(vtxarray *va, regioncache &cache, bool active)
@@ -2195,7 +2572,7 @@ namespace renderer
                 va->texelems[i].length = uint(indices.size());
                 offset += int(indices.size());
             }
-            int element = 0;
+            int element = 0, previous = va->tris + va->alphatris;
             va->tris = 0;
             loopi(va->texs) va->tris += va->texelems[element++].length/3;
             va->blendtris = 0;
@@ -2207,6 +2584,7 @@ namespace renderer
             va->refracttris = 0;
             loopi(va->refract) va->refracttris += va->texelems[element++].length/3;
             va->alphatris = va->alphabacktris + va->alphafronttris + va->refracttris;
+            wtris += va->tris + va->alphatris - previous;
 
             gle::bindebo(va->ebuf);
             glBufferSubData_(GL_ELEMENT_ARRAY_BUFFER, va->eoffset*sizeof(uint), offset*sizeof(uint), output);
@@ -2214,76 +2592,326 @@ namespace renderer
             cache.active = active;
         }
 
-        static void reportdynamicstatistics()
-        {
-            if(adaptivemeshdebug < 1 || totalmillis - dynamicreportmillis < 250) return;
-            int active = 0, vertices = 0, triangles = 0, batches = 0, fallback = 0,
-                capacityrejections = worldstats.reasons[worldstatistics::REASON_VERTEX_LIMIT] +
-                                     worldstats.reasons[worldstatistics::REASON_INDEX_LIMIT];
-            size_t memory = 0;
-            for(std::unordered_map<vtxarray *, regioncache>::const_iterator entry = regioncaches.begin(); entry != regioncaches.end(); ++entry)
-            {
-                const vtxarray *va = entry->first;
-                const regioncache &cache = entry->second;
-                memory += size_t(cache.adaptivevertices)*sizeof(::vertex) + cache.indexcapacity*sizeof(uint);
-                if(cache.active)
-                {
-                    active++;
-                    vertices += cache.adaptivevertices;
-                    for(size_t i = 0; i < cache.elements.size(); ++i) if(va->texelems && va->texelems[i].adaptive)
-                    {
-                        triangles += int(cache.elements[i].adaptiveindices.size()/3);
-                        batches++;
-                    }
-                }
-                else for(size_t i = 0; i < cache.elements.size(); ++i) if(va->texelems && va->texelems[i].adaptive)
-                    fallback += int(cache.elements[i].originalindices.size()/3);
-            }
-            uint hash = uint(active) ^ (uint(vertices)<<1) ^ (uint(triangles)<<3) ^ (uint(batches)<<5) ^ (uint(fallback)<<7) ^
-                        (uint(capacityrejections)<<9);
-            if(int(hash) != dynamicreporthash)
-            {
-                conoutf(CON_INFO, "adaptive regions: %d active, %d cached, %d active vertices, %d active triangles, %d rendering batches, "
-                        "%.3f KiB cached GPU geometry, %d distance fallback surfaces, %d capacity rejections", active,
-                        int(regioncaches.size()), vertices, triangles, batches, memory/1024.0f, fallback, capacityrejections);
-                dynamicreporthash = int(hash);
-            }
-            dynamicreportmillis = totalmillis;
-        }
-
         void update(vtxarray *va, const vec &position)
         {
-            if(positionmillis != totalmillis)
+            auto found = regioncaches.find(va);
+            if(found == regioncaches.end()) return;
+            float distance = adaptivemeshdistance, hysteresis = adaptivemeshhysteresis, prefetch = adaptivemeshprefetchdistance;
+            if(positionserial == 0 || position != lastposition || distance != lastactivationdistance ||
+               hysteresis != lastactivationhysteresis || prefetch != lastprefetchdistance)
             {
-                positionmillis = totalmillis;
-                float distance = max(adaptivemeshdistance, 0.0f), hysteresis = max(adaptivemeshhysteresis, 0.0f),
-                      prefetch = max(adaptivemeshprefetchdistance, 0.0f);
-                if(positionserial == 0 || position.squaredist(lastposition) > 0.0f || distance != lastactivationdistance ||
-                   hysteresis != lastactivationhysteresis || prefetch != lastprefetchdistance)
-                {
-                    lastposition = position;
-                    lastactivationdistance = distance;
-                    lastactivationhysteresis = hysteresis;
-                    lastprefetchdistance = prefetch;
-                    ++positionserial;
-                }
+                lastposition = position;
+                lastactivationdistance = distance;
+                lastactivationhysteresis = hysteresis;
+                lastprefetchdistance = prefetch;
+                ++positionserial;
             }
-            std::unordered_map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
-            if(found == regioncaches.end() || found->second.positionserial == positionserial) return;
             regioncache &cache = found->second;
+            if(cache.positionserial == positionserial) return;
             cache.positionserial = positionserial;
 
-            float maximum = max(adaptivemeshdistance, 0.0f);
-            float regiondistance = position.dist_to_bb(va->geommin, va->geommax);
-            float prefetch = max(adaptivemeshprefetchdistance, 0.0f), hysteresis = cache.active ? max(adaptivemeshhysteresis, 0.0f) : 0.0f;
-            bool active = maximum > 0.0f && regiondistance <= maximum + prefetch + hysteresis;
+            float regiondistance = position.dist_to_bb(cache.bbmin, cache.bbmax);
+            bool active = distance > 0.0f && regiondistance <= distance + prefetch + (cache.active ? hysteresis : 0.0f);
             if(active != cache.active) selectindices(va, cache, active);
-            reportdynamicstatistics();
+        }
+
+        void expandbounds(vtxarray *va)
+        {
+            auto found = regioncaches.find(va);
+            if(found == regioncaches.end()) return;
+            va->geommin.min(found->second.bbmin);
+            va->geommax.max(found->second.bbmax);
+        }
+
+        bool active(const vtxarray *va)
+        {
+            auto found = regioncaches.find(va);
+            return found != regioncaches.end() && found->second.active;
+        }
+
+        const uint *cpuindices(const vtxarray &va, int element, int offset, uint &length, uint &base, bool authored)
+        {
+            base = 0;
+            length = va.texelems[element].length;
+            auto found = regioncaches.find(&va);
+            if(found != regioncaches.end() && va.texelems[element].adaptive)
+            {
+                const cachedelement &cached = found->second.elements[element];
+                const auto &indices = authored || cached.source ? cached.originalindices : cached.adaptiveindices;
+                length = uint(indices.size());
+                base = va.voffset;
+                return indices.data();
+            }
+            return va.edata + va.eoffset + offset;
+        }
+
+        struct gpuvertex
+        {
+            vec position;
+            vec2 slope;
+        };
+
+        static GLuint flatbuffer = 0;
+
+        static void uploadsource(sourceentry &entry)
+        {
+            if(entry.buffer) return;
+            const sourcemesh &mesh = entry.geometry;
+            std::vector<gpuvertex> vertices;
+            vertices.reserve(mesh.vertices.size());
+            for(const auto &v : mesh.vertices) vertices.push_back({ vec(v.uv.x, v.uv.y, v.height), vec2(0, 0) });
+
+            std::vector<vec> normals(vertices.size(), vec(0, 0, 0));
+            for(size_t i = 0; i < mesh.indices.size(); i += 3)
+            {
+                uint a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+                vec normal;
+                normal.cross(vec(vertices[b].position).sub(vertices[a].position), vec(vertices[c].position).sub(vertices[a].position));
+                normals[a].add(normal);
+                normals[b].add(normal);
+                normals[c].add(normal);
+            }
+            // Opposite ACM edges have matching samples. Average their frames across the wrap.
+            std::map<std::pair<uint, uint>, vec> seamnormals;
+            for(size_t i = 0; i < vertices.size(); ++i)
+            {
+                const vec &p = vertices[i].position;
+                if(p.x != 0 && p.x != 1 && p.y != 0 && p.y != 1) continue;
+                auto key = std::make_pair(floatbits(p.x == 1 ? 0.0f : p.x), floatbits(p.y == 1 ? 0.0f : p.y));
+                auto slot = seamnormals.emplace(key, vec(0, 0, 0));
+                slot.first->second.add(normals[i]);
+            }
+            for(size_t i = 0; i < vertices.size(); ++i)
+            {
+                const vec &p = vertices[i].position;
+                const vec *n = &normals[i];
+                if(p.x == 0 || p.x == 1 || p.y == 0 || p.y == 1)
+                {
+                    auto key = std::make_pair(floatbits(p.x == 1 ? 0.0f : p.x), floatbits(p.y == 1 ? 0.0f : p.y));
+                    n = &seamnormals.at(key);
+                }
+                if(n->z != 0) vertices[i].slope = vec2(-n->x/n->z, -n->y/n->z);
+            }
+
+            entry.indexoffset = vertices.size()*sizeof(gpuvertex);
+            bool shortindices = vertices.size() <= size_t(USHRT_MAX) + 1;
+            entry.indextype = shortindices ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+            size_t indexbytes = mesh.indices.size()*(shortindices ? sizeof(ushort) : sizeof(uint));
+            entry.gpubytes = entry.indexoffset + indexbytes;
+            glGenBuffers_(1, &entry.buffer);
+            gle::bindvbo(entry.buffer);
+            glBufferData_(GL_ARRAY_BUFFER, entry.gpubytes, NULL, GL_STATIC_DRAW);
+            glBufferSubData_(GL_ARRAY_BUFFER, 0, entry.indexoffset, vertices.data());
+            if(shortindices)
+            {
+                std::vector<ushort> indices(mesh.indices.begin(), mesh.indices.end());
+                glBufferSubData_(GL_ARRAY_BUFFER, entry.indexoffset, indexbytes, indices.data());
+            }
+            else glBufferSubData_(GL_ARRAY_BUFFER, entry.indexoffset, indexbytes, mesh.indices.data());
+        }
+
+        static void uploadflat()
+        {
+            if(flatbuffer) return;
+            const gpuvertex vertices[] = { { vec(0, 0, 0), vec2(0, 0) }, { vec(1, 0, 0), vec2(0, 0) },
+                                           { vec(0, 1, 0), vec2(0, 0) }, { vec(1, 1, 0), vec2(0, 0) } };
+            const ushort indices[] = { 3, 0, 2, 0, 3, 1 };
+            glGenBuffers_(1, &flatbuffer);
+            gle::bindvbo(flatbuffer);
+            glBufferData_(GL_ARRAY_BUFFER, sizeof(vertices) + sizeof(indices), NULL, GL_STATIC_DRAW);
+            glBufferSubData_(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
+            glBufferSubData_(GL_ARRAY_BUFFER, sizeof(vertices), sizeof(indices), indices);
+        }
+
+        struct submissionstats
+        {
+            uint64_t visible = 0, flat = 0, draws = 0, triangles = 0, ticks = 0, nanoseconds = 0;
+            int gpusamples = 0;
+        };
+
+        static submissionstats submissions, lastsubmissions;
+        static int submissionframe = -1;
+        struct timingquery
+        {
+            GLuint ids[2] = {};
+            int frame = -1;
+        };
+        static timingquery timingqueries[128];
+        static int timinghead = 0, timingcount = 0;
+
+        static void updatesubmissions()
+        {
+            if(submissionframe == totalmillis) return;
+            submissionframe = totalmillis;
+            lastsubmissions = submissions;
+            submissions = submissionstats();
+            if(!hasTQ || !glQueryCounter_ || !glGetQueryObjectui64v_) return;
+            while(timingcount)
+            {
+                timingquery &query = timingqueries[timinghead];
+                GLint available = 0;
+                glGetQueryObjectiv_(query.ids[1], GL_QUERY_RESULT_AVAILABLE, &available);
+                if(!available) break;
+                GLuint64EXT start = 0, end = 0;
+                glGetQueryObjectui64v_(query.ids[0], GL_QUERY_RESULT, &start);
+                glGetQueryObjectui64v_(query.ids[1], GL_QUERY_RESULT, &end);
+                if(end >= start && query.frame >= totalmillis - 1000)
+                {
+                    lastsubmissions.nanoseconds += end - start;
+                    ++lastsubmissions.gpusamples;
+                }
+                timinghead = (timinghead + 1) % int(sizeof(timingqueries)/sizeof(timingqueries[0]));
+                --timingcount;
+            }
+        }
+
+        void beginframe()
+        {
+            if(adaptivemeshdebug) updatesubmissions();
+        }
+
+        static int groupmode(const instancegroup &group, bool view)
+        {
+            if(view && isvisiblebb(group.bbmin, ivec(group.bbmax).sub(group.bbmin)) == VFC_NOT_VISIBLE) return 0;
+            return camera1->o.dist_to_bb(group.bbmin, group.bbmax) <= adaptivemeshdistance ? 1 : 2;
+        }
+
+        int drawinstances(const vtxarray *va, int first, int count, instancepass pass)
+        {
+            auto found = regioncaches.find(va);
+            if(found == regioncaches.end() || !found->second.active || !found->second.instancebuffer) return 0;
+            const regioncache &cache = found->second;
+            bool material = pass == INSTANCE_MATERIAL || pass == INSTANCE_VIEW || pass == INSTANCE_GBUFFER;
+            bool texcoord = material || pass == INSTANCE_HEIGHT;
+            bool view = pass == INSTANCE_DEPTH || pass == INSTANCE_VIEW || pass == INSTANCE_GBUFFER;
+            bool profile = pass == INSTANCE_GBUFFER && adaptivemeshdebug;
+            uint64_t triangles = 0;
+            bool bound = false;
+            timingquery *query = NULL;
+            uint64_t started = profile ? SDL_GetPerformanceCounter() : 0;
+            for(int i = first, end = min(first + count, int(cache.elements.size())); i < end; ++i)
+            {
+                const cachedelement &element = cache.elements[i];
+                if(!element.source) continue;
+                sourceentry &source = *element.source;
+                GLuint currentbuffer = 0;
+                bool reversed = false;
+                for(size_t groupindex = 0; groupindex < element.groups.size();)
+                {
+                    const instancegroup &group = element.groups[groupindex++];
+                    int mode = groupmode(group, view);
+                    if(!mode) continue;
+                    bool displaced = mode == 1;
+                    uint instances = group.count;
+                    while(groupindex < element.groups.size())
+                    {
+                        const instancegroup &next = element.groups[groupindex];
+                        if(next.reversed != group.reversed || mode != groupmode(next, view)) break;
+                        instances += next.count;
+                        ++groupindex;
+                    }
+                    if(!bound)
+                    {
+                        gle::disabletexcoord1();
+                        if(texcoord) gle::disabletexcoord0();
+                        if(material)
+                        {
+                            gle::disablenormal();
+                            gle::disabletangent();
+                        }
+                        loopk(5) glEnableVertexAttribArray_(8 + k);
+                        loopk(4) glVertexAttribDivisor_(8 + k, 1);
+                        if(profile && hasTQ && glQueryCounter_ && glGetQueryObjectui64v_ &&
+                           timingcount < int(sizeof(timingqueries)/sizeof(timingqueries[0])))
+                        {
+                            query = &timingqueries[(timinghead + timingcount) % int(sizeof(timingqueries)/sizeof(timingqueries[0]))];
+                            if(!query->ids[0]) glGenQueries_(2, query->ids);
+                            query->frame = totalmillis;
+                            glQueryCounter_(query->ids[0], GL_TIMESTAMP);
+                            ++timingcount;
+                        }
+                        bound = true;
+                    }
+                    if(displaced) uploadsource(source);
+                    else uploadflat();
+                    GLuint buffer = displaced ? source.buffer : flatbuffer;
+                    GLsizei indices = displaced ? GLsizei(source.geometry.indices.size()) : 6;
+                    size_t offset = displaced ? source.indexoffset : 4*sizeof(gpuvertex);
+                    GLenum type = displaced ? source.indextype : GL_UNSIGNED_SHORT;
+                    if(buffer != currentbuffer)
+                    {
+                        gle::bindvbo(buffer);
+                        gle::bindebo(buffer);
+                        gle::vertexpointer(sizeof(gpuvertex), (const vec *)0);
+                        glVertexAttribPointer_(12, 2, GL_FLOAT, GL_FALSE, sizeof(gpuvertex), (const void *)offsetof(gpuvertex, slope));
+                        LOCALPARAMF(admsource, displaced ? 1.0f : 2.0f);
+                        gle::bindvbo(cache.instancebuffer);
+                        currentbuffer = buffer;
+                    }
+                    if(group.reversed != reversed)
+                    {
+                        reversed = group.reversed;
+                        glFrontFace(reversed ? GL_CCW : GL_CW);
+                    }
+                    loopk(4) glVertexAttribPointer_(8 + k, 4, GL_FLOAT, GL_FALSE, sizeof(instance),
+                                                   (const void *)(size_t(group.first)*sizeof(instance) + k*sizeof(vec4)));
+                    glDrawElementsInstanced_(GL_TRIANGLES, indices, type, (const void *)offset, instances);
+                    uint64_t rendered = uint64_t(indices/3)*instances;
+                    triangles += rendered;
+                    glde++;
+                    if(profile)
+                    {
+                        if(displaced) submissions.visible += instances;
+                        else submissions.flat += instances;
+                        ++submissions.draws;
+                        submissions.triangles += rendered;
+                    }
+                }
+                if(reversed) glFrontFace(GL_CW);
+            }
+            if(bound)
+            {
+                if(query) glQueryCounter_(query->ids[1], GL_TIMESTAMP);
+                LOCALPARAMF(admsource, 0.0f);
+                loopk(4) glVertexAttribDivisor_(8 + k, 0);
+                loopk(5) glDisableVertexAttribArray_(8 + k);
+                gle::bindvbo(va->vbuf);
+                gle::bindebo(va->ebuf);
+                const ::vertex *world = NULL;
+                gle::vertexpointer(sizeof(::vertex), world->pos.v);
+                gle::enabletexcoord1();
+                if(texcoord) gle::enabletexcoord0();
+                if(material)
+                {
+                    gle::enablenormal();
+                    gle::enabletangent();
+                }
+                if(profile) submissions.ticks += SDL_GetPerformanceCounter() - started;
+            }
+            return int(min(triangles, uint64_t(INT_MAX)));
+        }
+
+        void cleanupgpu()
+        {
+            for(auto &region : regioncaches) for(auto &element : region.second.elements)
+                if(element.source) element.source->releasegpu();
+            for(auto &source : sourcecache) source.second->releasegpu();
+            if(flatbuffer) glDeleteBuffers_(1, &flatbuffer);
+            flatbuffer = 0;
+            for(auto &query : timingqueries)
+            {
+                if(query.ids[0]) glDeleteQueries_(2, query.ids);
+                query = timingquery();
+            }
+            timinghead = timingcount = 0;
         }
 
         void remove(vtxarray *va)
         {
-            regioncaches.erase(va);
+            auto found = regioncaches.find(va);
+            if(found == regioncaches.end()) return;
+            if(found->second.instancebuffer) glDeleteBuffers_(1, &found->second.instancebuffer);
+            regioncaches.erase(found);
         }
 
         void renderdebug()
@@ -2330,66 +2958,30 @@ namespace renderer
                     if(heightshader) gle::texcoord0pointer(sizeof(::vertex), pointer->tc.v, GL_FLOAT, 3);
                 }
                 int offset = 0;
-                for(int i = 0; i < elements;)
+                for(int i = 0; i < elements; ++i)
                 {
                     const elementset &element = va->texelems[i];
-                    if((heightshader && !element.adaptive) || !element.length)
-                    {
-                        offset += element.length;
-                        ++i;
-                        continue;
-                    }
-
                     if(heightshader)
                     {
+                        if(!element.adaptive) { offset += element.length; continue; }
                         bool alphachannel = false;
                         Texture *texture = debugheighttexture(element, alphachannel);
-                        if(!texture)
-                        {
-                            offset += element.length;
-                            ++i;
-                            continue;
-                        }
-
-                        int length = element.length;
-                        uint minvert = element.minvert, maxvert = element.maxvert;
-                        while(++i < elements && va->texelems[i].adaptive && va->texelems[i].length)
-                        {
-                            bool nextalpha = false;
-                            Texture *nexttexture = debugheighttexture(va->texelems[i], nextalpha);
-                            if(nexttexture != texture || nextalpha != alphachannel) break;
-                            const elementset &next = va->texelems[i];
-                            length += next.length;
-                            minvert = min(minvert, next.minvert);
-                            maxvert = max(maxvert, next.maxvert);
-                        }
+                        if(!texture) { offset += element.length; continue; }
                         glBindTexture(GL_TEXTURE_2D, texture->id);
                         LOCALPARAMF(heightchannel, alphachannel ? 1.0f : 0.0f);
-                        glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, length, GL_UNSIGNED_INT,
-                                             (uint *)0 + va->eoffset + offset);
-                        offset += length;
-                        continue;
                     }
-
-                    switch(element.adaptivestate)
+                    else switch(element.adaptivestate)
                     {
                         case DEBUG_APPLIED: gle::colorub(64, 255, 64); break;
                         case DEBUG_PARTIAL: gle::colorub(255, 224, 32); break;
                         case DEBUG_FAILED: gle::colorub(255, 48, 48); break;
                         default: gle::colorub(144, 144, 144); break;
                     }
-                    int length = element.length;
-                    uint minvert = element.minvert, maxvert = element.maxvert;
-                    while(++i < elements && va->texelems[i].adaptivestate == element.adaptivestate && va->texelems[i].length)
-                    {
-                        const elementset &next = va->texelems[i];
-                        length += next.length;
-                        minvert = min(minvert, next.minvert);
-                        maxvert = max(maxvert, next.maxvert);
-                    }
-                    glDrawRangeElements_(GL_TRIANGLES, minvert, maxvert, length, GL_UNSIGNED_INT,
-                                         (uint *)0 + va->eoffset + offset);
-                    offset += length;
+                    if(element.length)
+                        glDrawRangeElements_(GL_TRIANGLES, element.minvert, element.maxvert, element.length, GL_UNSIGNED_INT,
+                                             (uint *)0 + va->eoffset + offset);
+                    if(element.adaptive) drawinstances(va, i, 1, heightshader ? INSTANCE_HEIGHT : INSTANCE_POSITION);
+                    offset += element.length;
                 }
                 previous = va;
             }
@@ -2424,6 +3016,16 @@ namespace renderer
         {
             printstatistics(inspectedstats);
             reportacmstatistics();
+            const submissionstats &frame = lastsubmissions;
+            uint64_t complete = 0;
+            for(const auto &region : regioncaches) complete += region.second.instancecount;
+            conoutf(CON_INFO, "adaptive main G-buffer: %s visible displaced, %s culled (%s drawn flat), %s instanced draws, "
+                    "%s rendered triangles, %.3f ms CPU submission",
+                    std::to_string(frame.visible).c_str(), std::to_string(complete - min(complete, frame.visible)).c_str(),
+                    std::to_string(frame.flat).c_str(), std::to_string(frame.draws).c_str(), std::to_string(frame.triangles).c_str(),
+                    1000.0*frame.ticks/SDL_GetPerformanceFrequency());
+            if(frame.gpusamples)
+                conoutf(CON_INFO, "adaptive main G-buffer: %.3f ms GPU, %d completed timestamp samples", frame.nanoseconds/1e6, frame.gpusamples);
         }
 
         void printstatistics(const statistics &stats)

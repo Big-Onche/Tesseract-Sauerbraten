@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "adaptivemesh.h"
 #include "bvh.h"
 
 #include <stddef.h>
@@ -320,22 +321,23 @@ namespace renderer
             loopi(elementCount)
             {
                 const elementset &elements = va.texelems[i];
-                for(uint index = 0; index + 2 < elements.length; index += 3)
+                // The CPU BVH uses authored surfaces as the proxy for GPU-only ADM geometry.
+                uint length, base;
+                const uint *indices = adaptivemesh::cpuindices(va, i, indexOffset, length, base);
+                for(uint index = 0; index + 2 < length; index += 3)
                 {
-                    const uint *indices = va.edata + va.eoffset + indexOffset + index;
-                    if(indices[0] < va.voffset || indices[1] < va.voffset || indices[2] < va.voffset) continue;
-                    uint local[3] = { uint(indices[0] - va.voffset), uint(indices[1] - va.voffset), uint(indices[2] - va.voffset) };
+                    uint absolute[3] = { base + indices[index], base + indices[index + 1], base + indices[index + 2] };
+                    if(absolute[0] < va.voffset || absolute[1] < va.voffset || absolute[2] < va.voffset) continue;
+                    uint local[3] = { absolute[0] - va.voffset, absolute[1] - va.voffset, absolute[2] - va.voffset };
                     if(local[0] >= uint(va.verts) || local[1] >= uint(va.verts) || local[2] >= uint(va.verts)) continue;
-                    const vec &a = va.vdata[indices[0]].pos, &b = va.vdata[indices[1]].pos, &c = va.vdata[indices[2]].pos;
-                    const vec &basea = va.vdata[indices[0]].basepos, &baseb = va.vdata[indices[1]].basepos,
-                              &basec = va.vdata[indices[2]].basepos;
-                    vec edge1 = vec(b).sub(a), edge2 = vec(c).sub(a), geometricNormal;
+                    const vertex &a = va.vdata[absolute[0]], &b = va.vdata[absolute[1]], &c = va.vdata[absolute[2]];
+                    vec edge1 = vec(b.pos).sub(a.pos), edge2 = vec(c.pos).sub(a.pos), geometricNormal;
                     if(geometricNormal.cross(edge1, edge2).squaredlen() <= 1e-12f) continue;
                     SourceTriangle triangle;
                     triangle.vertex[0] = local[0]; triangle.vertex[1] = local[1]; triangle.vertex[2] = local[2];
                     triangle.surface = elements.texture;
-                    triangle.bounds.include(a); triangle.bounds.include(b); triangle.bounds.include(c);
-                    triangle.bounds.include(basea); triangle.bounds.include(baseb); triangle.bounds.include(basec);
+                    triangle.bounds.include(a.pos); triangle.bounds.include(b.pos); triangle.bounds.include(c.pos);
+                    triangle.bounds.include(a.basepos); triangle.bounds.include(b.basepos); triangle.bounds.include(c.basepos);
                     sourceTriangles.add(triangle);
                     record.bounds.include(triangle.bounds);
                 }

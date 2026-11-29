@@ -577,12 +577,23 @@ void gl_checkextensions()
         glSamplerParameteri_ = (void (APIENTRYP)(GLuint, GLenum, GLint))getprocaddress("glSamplerParameteri");
     }
 
-    if(glversion >= 330 || (hasext("GL_ARB_draw_instanced") && hasext("GL_ARB_instanced_arrays")))
+    glDrawArraysInstanced_ = NULL;
+    glDrawElementsInstanced_ = NULL;
+    glVertexAttribDivisor_ = NULL;
+    if(glversion >= 310)
     {
         glDrawArraysInstanced_ = (PFNGLDRAWARRAYSINSTANCEDPROC)getprocaddress("glDrawArraysInstanced");
         glDrawElementsInstanced_ = (PFNGLDRAWELEMENTSINSTANCEDPROC)getprocaddress("glDrawElementsInstanced");
-        glVertexAttribDivisor_ = (PFNGLVERTEXATTRIBDIVISORPROC)getprocaddress("glVertexAttribDivisor");
     }
+    else if(hasext("GL_ARB_draw_instanced"))
+    {
+        glDrawArraysInstanced_ = (PFNGLDRAWARRAYSINSTANCEDPROC)getprocaddress("glDrawArraysInstancedARB");
+        glDrawElementsInstanced_ = (PFNGLDRAWELEMENTSINSTANCEDPROC)getprocaddress("glDrawElementsInstancedARB");
+    }
+    if(glversion >= 330)
+        glVertexAttribDivisor_ = (PFNGLVERTEXATTRIBDIVISORPROC)getprocaddress("glVertexAttribDivisor");
+    else if(hasext("GL_ARB_instanced_arrays"))
+        glVertexAttribDivisor_ = (PFNGLVERTEXATTRIBDIVISORPROC)getprocaddress("glVertexAttribDivisorARB");
 
     GLint texsize = 0, texunits = 0, vtexunits = 0, cubetexsize = 0, drawbufs = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &texsize);
@@ -3012,6 +3023,7 @@ void gl_drawframe()
 void cleanupgl()
 {
     clearminimap();
+    renderer::adaptivemesh::cleanupgpu();
     cleanuptimers();
     cleanupscreenquad();
     gle::cleanup();

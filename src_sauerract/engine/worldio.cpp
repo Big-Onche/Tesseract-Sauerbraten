@@ -1667,17 +1667,18 @@ void writeobj(char *name)
     {
         vtxarray &va = *valist[i];
         if(!va.edata || !va.vdata) continue;
-        uint *edata = va.edata + va.eoffset;
         vertex *vdata = va.vdata;
-        uint *idx = edata;
+        int offset = 0;
         loopj(va.texs)
         {
             elementset &es = va.texelems[j];
             if(usedmtl.find(es.texture) < 0) usedmtl.add(es.texture);
             vector<ivec2> &keys = mtls[es.texture];
-            loopk(es.length)
+            uint length, base;
+            const uint *indices = renderer::adaptivemesh::cpuindices(va, j, offset, length, base);
+            loopk(length)
             {
-                const vertex &v = vdata[idx[k]];
+                const vertex &v = vdata[base + indices[k]];
                 const vec &pos = v.pos;
                 const vec &tc = v.tc;
                 ivec2 &key = keys.add();
@@ -1691,7 +1692,7 @@ void writeobj(char *name)
                 key.y = sharetc.access(tc, texcoords.length());
                 if(key.y == texcoords.length()) texcoords.add(tc);
             }
-            idx += es.length;
+            offset += es.length;
         }
     }
 
@@ -1808,15 +1809,16 @@ void writecollideobj(char *name)
            va.geommax.x < selmin.x || va.geommax.y < selmin.y || va.geommax.z < selmin.z)
             continue;
         if(!va.edata || !va.vdata) continue;
-        uint *edata = va.edata + va.eoffset;
         vertex *vdata = va.vdata;
-        uint *idx = edata;
+        int offset = 0;
         loopj(va.texs)
         {
             elementset &es = va.texelems[j];
-            for(uint k = 0; k < es.length; k += 3)
+            uint length, base;
+            const uint *indices = renderer::adaptivemesh::cpuindices(va, j, offset, length, base, true);
+            for(uint k = 0; k < length; k += 3)
             {
-                const vec &v0 = vdata[idx[k]].pos, &v1 = vdata[idx[k+1]].pos, &v2 = vdata[idx[k+2]].pos;
+                const vec &v0 = vdata[base + indices[k]].pos, &v1 = vdata[base + indices[k + 1]].pos, &v2 = vdata[base + indices[k + 2]].pos;
                 if(!v0.insidebb(selmin, selmax) || !v1.insidebb(selmin, selmax) || !v2.insidebb(selmin, selmax))
                     continue;
                 int i0 = shareverts.access(v0, verts.length());
@@ -1829,7 +1831,7 @@ void writecollideobj(char *name)
                 if(i2 == verts.length()) verts.add(v2);
                 tris.add(i2);
             }
-            idx += es.length;
+            offset += es.length;
         }
     }
 

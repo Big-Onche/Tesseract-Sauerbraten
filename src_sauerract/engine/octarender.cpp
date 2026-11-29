@@ -470,22 +470,25 @@ struct vacollect : verthash
         });
         renderer::adaptivemesh::prepareworld();
         int originalworldtris = worldtris;
-        enumeratekt(indices, sortkey, k, sortval, t,
+        loopv(texs)
         {
+            const sortkey &k = texs[i];
+            sortval &t = indices[k];
             VSlot &vslot = lookupvslot(k.tex, false);
             int oldlength = t.tris.length();
             VSlot *layer = k.layertex != USHRT_MAX ? &lookupvslot(k.layertex, false) : NULL;
             int adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
-            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, t.originaltris, INT_MAX, adaptivestate);
+            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, t.originaltris, va, i, !k.alpha,
+                                                                   adaptivestate);
             t.adaptive = adaptive;
             t.adaptivestate = adaptivestate;
             if(adaptive) worldtris += t.tris.length() - oldlength;
-        });
+        }
         renderer::adaptivemesh::endworld(verts, va);
         int indexcapacity = max(worldtris, originalworldtris);
 
         va->verts = verts.length();
-        va->tris = worldtris/3;
+        va->tris = originalworldtris/3;
         va->grassBuf = 0;
         va->vbuf = 0;
         va->vdata = 0;
@@ -571,22 +574,23 @@ struct vacollect : verthash
                 e.adaptive = t.adaptive;
                 e.adaptivestate = t.adaptivestate;
                 renderer::adaptivemesh::cacheelement(va, i, t.tris, t.adaptive ? t.originaltris : t.tris, t.adaptive);
+                const vector<uint> &original = t.adaptive ? t.originaltris : t.tris;
                 uint *startbuf = curbuf;
                 e.minvert = UINT_MAX;
                 e.maxvert = 0;
 
-                if(t.tris.length())
+                if(original.length())
                 {
-                    memcpy(curbuf, t.tris.getbuf(), t.tris.length() * sizeof(uint));
+                    memcpy(curbuf, original.getbuf(), original.length() * sizeof(uint));
 
-                    loopvj(t.tris)
+                    loopvj(original)
                     {
                         curbuf[j] += va->voffset;
                         e.minvert = min(e.minvert, curbuf[j]);
                         e.maxvert = max(e.maxvert, curbuf[j]);
                     }
 
-                    curbuf += t.tris.length();
+                    curbuf += original.length();
                 }
                 e.length = curbuf-startbuf;
 
@@ -1576,6 +1580,7 @@ void setva(cube &c, const ivec &co, int size, int csi)
         vtxarray *va = newva(co, size);
         ext(c).va = va;
         calcgeombb(co, size, va->geommin, va->geommax);
+        renderer::adaptivemesh::expandbounds(va);
         calcmatbb(va, co, size, vc.matsurfs);
         va->hasmerges = vahasmerges;
         va->mergelevel = vamergemax;
