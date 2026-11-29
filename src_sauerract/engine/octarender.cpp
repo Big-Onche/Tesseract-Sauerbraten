@@ -461,7 +461,7 @@ struct vacollect : verthash
         optimize();
         gendecals();
 
-        renderer::adaptivemesh::beginworld();
+        renderer::adaptivemesh::beginworld(verts);
         enumeratekt(indices, sortkey, k, sortval, t,
         {
             VSlot &vslot = lookupvslot(k.tex, false);
@@ -469,22 +469,20 @@ struct vacollect : verthash
             renderer::adaptivemesh::registersurface(vslot, layer, k.layer, verts, t.tris);
         });
         renderer::adaptivemesh::prepareworld();
+        int originalworldtris = worldtris;
         enumeratekt(indices, sortkey, k, sortval, t,
         {
             VSlot &vslot = lookupvslot(k.tex, false);
-            t.originaltris = t.tris;
             int oldlength = t.tris.length();
             VSlot *layer = k.layertex != USHRT_MAX ? &lookupvslot(k.layertex, false) : NULL;
             int adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
-            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, INT_MAX, adaptivestate);
+            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, t.originaltris, INT_MAX, adaptivestate);
             t.adaptive = adaptive;
             t.adaptivestate = adaptivestate;
             if(adaptive) worldtris += t.tris.length() - oldlength;
         });
         renderer::adaptivemesh::endworld(verts, va);
-        int indexcapacity = worldtris, originalworldtris = 0;
-        enumeratekt(indices, sortkey, k, sortval, t, { originalworldtris += t.originaltris.length(); });
-        indexcapacity = max(indexcapacity, originalworldtris);
+        int indexcapacity = max(worldtris, originalworldtris);
 
         va->verts = verts.length();
         va->tris = worldtris/3;
@@ -572,7 +570,7 @@ struct vacollect : verthash
                 e.envmap = k.envmap;
                 e.adaptive = t.adaptive;
                 e.adaptivestate = t.adaptivestate;
-                renderer::adaptivemesh::cacheelement(va, i, t.tris, t.originaltris);
+                renderer::adaptivemesh::cacheelement(va, i, t.tris, t.adaptive ? t.originaltris : t.tris, t.adaptive);
                 uint *startbuf = curbuf;
                 e.minvert = UINT_MAX;
                 e.maxvert = 0;
@@ -852,7 +850,7 @@ void addgrasstri(int face, vertex *verts, int numv, ushort texture, int layer)
     g.blend = layer == LAYER_BLEND ? ((int(g.center.x)>>12)+1) | (((int(g.center.y)>>12)+1)<<8) : 0;
 }
 
-static inline void calctexgen(VSlot &vslot, int dim, vec4 &sgen, vec4 &tgen)
+void calctexgen(const VSlot &vslot, int dim, vec4 &sgen, vec4 &tgen)
 {
     Texture *tex = vslot.slot->sts.empty() ? notexture : vslot.slot->sts[0].t;
     const texrotation &r = texrotations[vslot.rotation];
@@ -1763,17 +1761,17 @@ void octarender()                               // creates va s for all leaf cub
         clearvas(worldroot);
         findtjoints();
     }
-    renderer::adaptivemesh::beginmapbake();
+    renderer::adaptivemesh::beginbuild();
     int csi = 0;
     while(1<<csi < worldsize) csi++;
 
     recalcprogress = 0;
     varoot.setsize(0);
     updateva(worldroot, ivec(0, 0, 0), worldsize/2, csi-1);
-    renderer::adaptivemesh::endmapbake();
     loadprogress = 0;
     flushvbo();
     renderer::worldbvh::sync();
+    renderer::adaptivemesh::endbuild();
 
     explicitsky = 0;
     loopv(valist)

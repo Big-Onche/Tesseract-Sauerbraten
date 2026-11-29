@@ -75,17 +75,16 @@ namespace renderer
         bool generate(const ImageData &image, const options &settings, mesh &output, statistics *stats = NULL);
         void invalidate();
         bool conforming();
-        void setmapname(const char *map);
-        void defermapbake(bool defer);
-        void beginmapbake(const char *map = NULL);
-        void endmapbake(const char *map = NULL);
-        void beginworld();
+        void defergeometry(bool defer);
+        void beginbuild();
+        void endbuild();
+        void beginworld(vector<::vertex> &vertices);
         void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<uint> &indices);
         void prepareworld();
-        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<uint> &indices, int maxindices,
-                         int &debugstate);
-        void endworld(vector<::vertex> &vertices, vtxarray *va);
-        void cacheelement(vtxarray *va, int index, const vector<uint> &adaptiveindices, const vector<uint> &originalindices);
+        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<uint> &indices,
+                         vector<uint> &originalindices, int maxindices, int &debugstate);
+        void endworld(const vector<::vertex> &vertices, vtxarray *va);
+        void cacheelement(vtxarray *va, int index, const vector<uint> &adaptiveindices, const vector<uint> &originalindices, bool adaptive);
         void finishworld(vtxarray *va, int indexcapacity);
         void update(vtxarray *va, const vec &position);
         void remove(vtxarray *va);

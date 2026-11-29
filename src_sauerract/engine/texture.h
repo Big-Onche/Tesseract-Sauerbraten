@@ -857,6 +857,8 @@ extern void savetga(const char *filename, ImageData &image, bool flip = false);
 extern bool loaddds(const char *filename, ImageData &image, int force = 0);
 extern bool loadimage(const char *filename, ImageData &image);
 extern bool loadtexturedata(const char *name, ImageData &image, bool msg = true);
+extern bool loadtexturedata(const Slot &slot, const Slot::Tex &tex, ImageData &image, bool msg = true);
+extern void calctexgen(const VSlot &vslot, int dim, vec4 &sgen, vec4 &tgen);
 
 extern MatSlot &lookupmaterialslot(int slot, bool load = true);
 extern Slot &lookupslot(int slot, bool load = true);

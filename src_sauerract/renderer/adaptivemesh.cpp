@@ -28,7 +28,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <atomic>
+#include <filesystem>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 
@@ -43,7 +47,6 @@ FVARP(adaptivemeshprefetchdistance, 0.0f, 0.0f, 1.0e6f);
 // 0 off, 1 adaptive triangle outlines, 2 displacement height maps.
 VARP(adaptivemeshdebug, 0, 0, 2);
 VARP(adaptivemeshthreads, 0, 0, 64);
-VARP(adaptivemeshwriteadm, 0, 0, 1);
 extern bvec outlinecolour;
 extern int dtoutline;
 
@@ -66,7 +69,6 @@ namespace renderer
             struct heightfield
             {
                 int width, height;
-                bool seamlessx, seamlessy;
                 std::vector<float> values;
 
                 float at(const point &p) const { return values[p.y*width + p.x]; }
@@ -84,27 +86,6 @@ namespace renderer
 
             static mesh inspectedmesh;
             static statistics inspectedstats;
-
-            struct materialmesh
-            {
-                struct variant
-                {
-                    int budget;
-                    mesh geometry;
-
-                    variant(int budget) : budget(budget) {}
-                };
-
-                std::string source;
-                mesh geometry;
-                statistics stats;
-                std::vector<float> heights;
-                std::vector<variant> variants;
-                int width, height;
-                bool loaded, generated, valid;
-
-                materialmesh() : width(0), height(0), loaded(false), generated(false), valid(false) {}
-            };
 
             struct worldstatistics
             {
@@ -174,15 +155,33 @@ namespace renderer
                 }
             };
 
+            struct sourcemesh
+            {
+                struct vertex
+                {
+                    vec2 uv;
+                    float height;
+                };
+
+                std::vector<vertex> vertices;
+                std::vector<uint> indices;
+                float minheight = 0, maxheight = 0;
+
+                size_t memoryusage() const
+                {
+                    return sizeof(*this) + vertices.capacity()*sizeof(vertex) + indices.capacity()*sizeof(uint);
+                }
+            };
+
             struct boundaryincident
             {
-                const Slot *slot;
+                const sourcemesh *source;
                 vec2 uv[2];
                 vec normal;
                 float scale, bias;
                 bool adaptive;
 
-                boundaryincident() : slot(NULL), scale(0), bias(0), adaptive(false) {}
+                boundaryincident() : source(NULL), scale(0), bias(0), adaptive(false) {}
             };
 
             enum boundarypolicy
@@ -199,62 +198,12 @@ namespace renderer
                 boundaryinfo() : policy(BOUNDARY_ATTENUATE) {}
             };
 
-            struct basevertex
+            struct surfaceregistration
             {
-                int index;
-                vec base;
-
-                basevertex(int index, const vec &base) : index(index), base(base) {}
-            };
-
-            struct batchrequest
-            {
-                VSlot *vslot, *layer;
+                const VSlot *vslot, *layer;
+                int layermask;
                 const vector<::vertex> *vertices;
                 const vector<uint> *indices;
-                int layermask, sourceindices, sourcevertices, debugstate;
-                float coverage;
-                uint64_t signature;
-                bool adaptive, cachehit, complete, fromcache;
-                std::vector<::vertex> generatedvertices;
-                std::vector<vec> generatedbases;
-                std::vector<uint> generatedindices;
-                worldstatistics stats;
-                bool boundsvalid;
-                vec boundsmin, boundsmax;
-
-                batchrequest(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<uint> &indices, float coverage,
-                             bool adaptive, bool cachehit)
-                    : vslot(&vslot), layer(layer), vertices(&vertices), indices(&indices), layermask(layermask), sourceindices(indices.length()),
-                      sourcevertices(vertices.length()), debugstate(DEBUG_INELIGIBLE), coverage(coverage), signature(0), adaptive(adaptive),
-                      cachehit(cachehit), complete(false), fromcache(false), boundsvalid(false)
-                {}
-            };
-
-            struct cachedbatch
-            {
-                uint64_t signature;
-                int sourceindices, sourcevertices, debugstate;
-                bool adaptive, boundsvalid;
-                std::vector<::vertex> vertices;
-                std::vector<vec> bases;
-                std::vector<uint> indices;
-                worldstatistics stats;
-                vec boundsmin, boundsmax;
-
-                cachedbatch()
-                    : signature(0), sourceindices(0), sourcevertices(0), debugstate(DEBUG_INELIGIBLE), adaptive(false), boundsvalid(false)
-                {}
-            };
-
-            struct generationcontext
-            {
-                worldstatistics stats;
-                std::vector<basevertex> basevertices;
-                bool boundsvalid;
-                vec boundsmin, boundsmax;
-
-                generationcontext() : boundsvalid(false) {}
             };
 
             struct cachedelement
@@ -265,42 +214,28 @@ namespace renderer
             struct regioncache
             {
                 std::vector<cachedelement> elements;
-                int indexcapacity, activeindices, originalindices, adaptivevertices;
+                int indexcapacity, adaptivevertices;
                 int positionserial;
                 bool active;
 
-                regioncache() : indexcapacity(0), activeindices(0), originalindices(0), adaptivevertices(0), positionserial(-1), active(true) {}
+                regioncache() : indexcapacity(0), adaptivevertices(0), positionserial(-1), active(true) {}
             };
 
-            static std::vector<materialmesh> materialmeshes;
             static std::unordered_map<vtxarray *, regioncache> regioncaches;
             static std::map<boundarykey, boundaryinfo> worldboundaries;
-            static std::vector<batchrequest> worldbatches;
-            static std::vector<basevertex> worldbasevertices;
-            static int worldsourcevertices = 0;
+            static std::vector<surfaceregistration> surfaces;
+            static size_t regionindices = 0;
+            static int regionbasevertices = 0;
+            static float builddisplacementmargin = 0;
             static worldstatistics worldstats;
-            static bool worldboundsvalid = false;
-            static vec worldboundsmin, worldboundsmax;
             static int dynamicreportmillis = 0, dynamicreporthash = -1;
             static int positionmillis = -1, positionserial = 0;
             static vec lastposition;
             static float lastactivationdistance = -1.0f, lastactivationhysteresis = -1.0f, lastprefetchdistance = -1.0f;
-            static thread_local generationcontext *activegeneration = NULL;
-            static SDL_mutex *bakemutex = NULL;
-            static std::vector<int> bakequeue;
-            static std::vector<int> hmmqueue;
-            static volatile bool bakecanceled = false, checkbakeprogress = false;
-            static int bakeprocessed = 0, baketotaljobs = 0, bakeprocessedsurfaces = 0, baketotalsurfaces = 0, bakevertices = 0,
-                       baketriangles = 0, bakeworkers = 0, bakestartmillis = 0;
-            static int hmmprocessed = 0, hmmtotal = 0;
-            static std::vector<cachedbatch> loadedbatches, mapbatches;
-            static size_t loadedbatchcursor = 0;
-            static string pendingmapname = "";
-            static bool mapcacheusable = false, mapbakecanceled = false, mapbakeactive = false, mapbakedeferred = false;
-            static int mapbakestart = 0, mapworkerpeak = 0, maphmmmillis = 0, mapworldmillis = 0, mapseammillis = 0,
-                       mapfinalizemillis = 0;
-
-            static void bakeworld();
+            static bool deferred = false, bakecanceled = false;
+            // These limits bound expansion work and keep indices well within the signed engine vector limits.
+            static constexpr size_t regionvertexlimit = 1 << 20, regionindexlimit = 3 << 20;
+            static constexpr uint64_t trianglevisitlimit = 1 << 23;
 
             static int edge(const point &a, const point &b, const point &c)
             {
@@ -317,7 +252,7 @@ namespace renderer
                 const int a20 = p0.y - p2.y, b20 = p2.x - p0.x;
                 const float area = float(edge(p0, p1, p2));
                 if(area == 0) return candidate();
-                const float z0 = field.at(p0)/area, z1 = field.at(p1)/area, z2 = field.at(p2)/area;
+                const float z0 = field.at(p0), z1 = (field.at(p1) - z0)/area, z2 = (field.at(p2) - z0)/area;
                 float maxerror = 0;
                 point best;
 
@@ -334,8 +269,8 @@ namespace renderer
                         if(w0 >= 0 && w1 >= 0 && w2 >= 0)
                         {
                             inside = true;
-                            float error = fabsf(z0*w0 + z1*w1 + z2*w2 - field.at(x, y));
-                            if(error > maxerror)
+                            float error = fabsf(z0 + z1*w1 + z2*w2 - field.at(x, y));
+                            if(error > maxerror && w0 != area && w1 != area && w2 != area)
                             {
                                 maxerror = error;
                                 best = point(x, y);
@@ -355,24 +290,10 @@ namespace renderer
                 return candidate(best, maxerror);
             }
 
-            static bool equaledges(const float *heights, int width, int height, bool horizontal)
+            static int filtercoordinate(int value, int period)
             {
-                const float tolerance = 1e-7f;
-                if(horizontal)
-                {
-                    loopi(height) if(fabsf(heights[i*width] - heights[i*width + width - 1]) > tolerance) return false;
-                }
-                else loopi(width) if(fabsf(heights[i] - heights[(height - 1)*width + i]) > tolerance) return false;
-                return true;
-            }
-
-            static int filtercoordinate(int value, int size, bool seamless)
-            {
-                if(!seamless) return clamp(value, 0, size - 1);
-                int period = size - 1;
                 value %= period;
-                if(value < 0) value += period;
-                return value;
+                return value < 0 ? value + period : value;
             }
 
             static void filterheightfield(heightfield &field, float strength)
@@ -388,28 +309,27 @@ namespace renderer
                 }
                 for(int i = 0; i <= 2*radius; ++i) weights[i] /= sum;
 
-                std::vector<float> temporary(field.values.size()), filtered(field.values.size());
+                std::vector<float> temporary(field.values.size());
                 loop(y, field.height) loop(x, field.width)
                 {
                     float value = 0;
                     for(int i = -radius; i <= radius; ++i)
-                        value += field.at(filtercoordinate(x + i, field.width, field.seamlessx), y)*weights[i + radius];
+                        value += field.at(filtercoordinate(x + i, field.width - 1), y)*weights[i + radius];
                     temporary[y*field.width + x] = value;
                 }
-                if(field.seamlessx) loop(y, field.height) temporary[y*field.width + field.width - 1] = temporary[y*field.width];
+                loop(y, field.height) temporary[y*field.width + field.width - 1] = temporary[y*field.width];
 
                 loop(y, field.height) loop(x, field.width)
                 {
                     float value = 0;
                     for(int i = -radius; i <= radius; ++i)
                     {
-                        int sourcey = filtercoordinate(y + i, field.height, field.seamlessy);
+                        int sourcey = filtercoordinate(y + i, field.height - 1);
                         value += temporary[sourcey*field.width + x]*weights[i + radius];
                     }
-                    filtered[y*field.width + x] = value;
+                    field.values[y*field.width + x] = clamp(value, 0.0f, 1.0f);
                 }
-                if(field.seamlessy) loop(x, field.width) filtered[(field.height - 1)*field.width + x] = filtered[x];
-                field.values.swap(filtered);
+                loop(x, field.width) field.values[(field.height - 1)*field.width + x] = field.values[x];
             }
 
             class triangulator
@@ -418,6 +338,7 @@ namespace renderer
                 std::vector<point> points, candidates;
                 std::vector<int> triangles, halfedges, queueindexes, queue, pending;
                 std::vector<float> errors;
+                std::vector<bool> occupied;
 
                 bool queueless(int i, int j) const { return -errors[queue[i]] < -errors[queue[j]]; }
 
@@ -495,6 +416,7 @@ namespace renderer
 
                 int addpoint(const point &p)
                 {
+                    occupied[size_t(p.y)*field.width + p.x] = true;
                     points.push_back(p);
                     return int(points.size()) - 1;
                 }
@@ -634,28 +556,15 @@ namespace renderer
                     flush();
                 }
 
-                bool haspoint(const point &p) const { return std::find(points.begin(), points.end(), p) != points.end(); }
-
-                int insertioncost(const point &p) const
+                bool haspoint(const point &p) const
                 {
-                    return p.x == 0 || p.x == field.width - 1 || p.y == 0 || p.y == field.height - 1 ? 1 : 2;
-                }
-
-                void pairedpoints(const point &p, std::vector<point> &result) const
-                {
-                    result.push_back(p);
-                    if(field.seamlessx && (p.x == 0 || p.x == field.width - 1))
-                        result.push_back(point(p.x ? 0 : field.width - 1, p.y));
-                    if(field.seamlessy && (p.y == 0 || p.y == field.height - 1))
-                        result.push_back(point(p.x, p.y ? 0 : field.height - 1));
-                    for(size_t i = 0; i < result.size(); ++i)
-                        for(size_t j = i + 1; j < result.size();) if(result[i] == result[j]) result.erase(result.begin() + j); else ++j;
+                    return occupied[size_t(p.y)*field.width + p.x];
                 }
 
             public:
-                triangulator(const heightfield &field) : field(field) {}
+                triangulator(const heightfield &field) : field(field), occupied(field.values.size()) {}
 
-                stopreason run(float maxerror, int maxtriangles)
+                stopreason run(float maxerror, int maxtriangles, const std::atomic<bool> *canceled)
                 {
                     int p0 = addpoint(point(0, 0)), p1 = addpoint(point(field.width - 1, 0));
                     int p2 = addpoint(point(0, field.height - 1)), p3 = addpoint(point(field.width - 1, field.height - 1));
@@ -665,19 +574,22 @@ namespace renderer
 
                     for(;;)
                     {
+                        if(canceled && *canceled) return STOP_INVALID_INPUT;
                         float error = errors[queue[0]];
                         if(error <= maxerror) return error == 0 ? STOP_EXACT : STOP_ERROR;
-                        std::vector<point> insertions;
-                        pairedpoints(candidates[queue[0]], insertions);
-                        int cost = 0;
-                        for(size_t i = 0; i < insertions.size(); ++i) if(!haspoint(insertions[i])) cost += insertioncost(insertions[i]);
-                        if(int(queue.size()) + cost > maxtriangles) return STOP_TRIANGLE_BUDGET;
-                        for(size_t i = 0; i < insertions.size(); ++i)
+                        int triangle = queue[0];
+                        point p = candidates[triangle], opposite = p;
+                        if(p.x == 0 || p.x == field.width - 1) opposite.x = field.width - 1 - p.x;
+                        else if(p.y == 0 || p.y == field.height - 1) opposite.y = field.height - 1 - p.y;
+                        // An interior split adds two triangles. A boundary split adds one on each side.
+                        if(int(queue.size()) + 2 > maxtriangles) return STOP_TRIANGLE_BUDGET;
+                        if(haspoint(p)) return STOP_INVALID_INPUT;
+                        split(triangle, p);
+                        if(!(opposite == p))
                         {
-                            if(haspoint(insertions[i])) continue;
-                            int triangle = findtriangle(insertions[i]);
-                            if(triangle < 0) return STOP_INVALID_INPUT;
-                            split(triangle, insertions[i]);
+                            int paired = findtriangle(opposite);
+                            if(paired < 0 || haspoint(opposite)) return STOP_INVALID_INPUT;
+                            split(paired, opposite);
                         }
                     }
                 }
@@ -840,7 +752,7 @@ namespace renderer
 
             static void reportbatchfailure(const VSlot &vslot, int surfaces, int reason, bool attempted)
             {
-                if(adaptivemeshdebug < 1 || activegeneration) return;
+                if(adaptivemeshdebug < 1) return;
                 loopi(surfaces)
                     conoutf(attempted ? CON_WARN : CON_INFO, "adaptive surface: vslot %d slot %d triangle %d %s: %s",
                             vslot.index, vslot.slot ? vslot.slot->index : -1, i, attempted ? "failed" : "skipped", reasonname(reason));
@@ -849,7 +761,7 @@ namespace renderer
             static bool supportedmaterial(const VSlot &vslot, int *reason = NULL)
             {
                 int result = worldstatistics::REASON_NONE;
-                if(!::adaptivemesh || mapbakedeferred) result = worldstatistics::REASON_DISABLED;
+                if(!::adaptivemesh || deferred) result = worldstatistics::REASON_DISABLED;
                 else if(!vslot.slot) result = worldstatistics::REASON_NO_SLOT;
                 else if(!vslot.slot->shader) result = worldstatistics::REASON_NO_SHADER;
                 else if(!vslot.scroll.iszero()) result = worldstatistics::REASON_SCROLLING;
@@ -863,121 +775,544 @@ namespace renderer
                 return diffuse && diffuse != notexture;
             }
 
-            static materialmesh *findmaterialmesh(const std::string &source)
+            static constexpr uint acmversion = 1, samplingversion = 1;
+            static constexpr size_t sourcecachelimit = 64 << 20, inputqueuelimit = 64 << 20;
+            static constexpr uint maxheightmapdimension = 1 << 13, maxsourcetriangles = 1 << 20;
+            static constexpr uint64_t fnvoffset = 14695981039346656037ULL;
+
+            struct sourceentry
             {
-                for(size_t i = 0; i < materialmeshes.size(); ++i) if(materialmeshes[i].source == source) return &materialmeshes[i];
-                return NULL;
+                explicit sourceentry(uint64_t content) : content(content) {}
+
+                sourcemesh geometry;
+                uint64_t content;
+                uint lastuse = 0;
+                size_t diskbytes = 0;
+                stopreason stoppedby = STOP_INVALID_INPUT;
+            };
+
+            struct sourceinput
+            {
+                std::shared_ptr<sourceentry> entry;
+                std::string keyname, filename;
+                uint64_t content, settingshash;
+                int width, height;
+                options settings;
+                std::vector<uchar> samples;
+            };
+
+            struct cachestatistics
+            {
+                std::set<std::string> heightmaps;
+                std::map<std::string, size_t> files;
+                size_t hits = 0, misses = 0, jobs = 0, peakprojection = 0;
+                uint start = 0, loading = 0, generating = 0, elapsed = 0;
+            };
+
+            // The render thread owns resource lookup, cache indexing and file I/O.
+            // Workers only fill their assigned source meshes while the queue is frozen.
+            static std::map<std::string, std::shared_ptr<sourceentry>> sourcecache;
+            static std::unordered_map<std::string, std::weak_ptr<sourceentry>> sourcesbyname;
+            static std::set<std::string> failedsources;
+            static std::unordered_map<const VSlot *, std::shared_ptr<const sourcemesh>> regionsources;
+            static std::vector<sourceinput> sourceinputs;
+            static size_t queuedbytes = 0;
+            static uint sourceclock = 0;
+            static cachestatistics buildstats;
+
+            static uint64_t hashbytes(uint64_t hash, const void *buffer, size_t count)
+            {
+                const uchar *bytes = static_cast<const uchar *>(buffer);
+                for(size_t i = 0; i < count; ++i) hash = (hash ^ bytes[i])*1099511628211ULL;
+                return hash;
             }
 
-            static materialmesh &preparematerialmesh(const VSlot &vslot)
+            static uint64_t hashword(uint64_t hash, uint word)
             {
-                Slot &slot = *vslot.slot;
-                int depthindex = depthtexture(slot);
-                std::string filename = depthindex >= 0 ? materialfilename(slot, slot.sts[depthindex]) : std::string();
-                materialmesh *cached = findmaterialmesh(filename);
-                if(cached) return *cached;
-                if(!cached)
+                word = lilswap(word);
+                return hashbytes(hash, &word, sizeof(word));
+            }
+
+            static uint floatbits(float value)
+            {
+                uint bits;
+                memcpy(&bits, &value, sizeof(bits));
+                return bits;
+            }
+
+            static bool finitefloat(float value)
+            {
+                // Finite-math optimizations can remove std::isfinite.
+                return (floatbits(value)&0x7F800000U) != 0x7F800000U;
+            }
+
+            static bool validheightmap(int width, int height)
+            {
+                return width > 0 && height > 0 && uint(width) <= maxheightmapdimension && uint(height) <= maxheightmapdimension;
+            }
+
+            static heightfield periodicfield(int width, int height)
+            {
+                return { width + 1, height + 1, std::vector<float>(size_t(width + 1)*(height + 1)) };
+            }
+
+            static void prepareperiodicfield(heightfield &field, float filter)
+            {
+                // The texel lattice spans [0, 1) on each axis. The final row and column close the tile at 1.
+                loop(y, field.height - 1) field.values[size_t(y)*field.width + field.width - 1] = field.at(0, y);
+                std::copy_n(field.values.begin(), field.width, field.values.begin() + size_t(field.height - 1)*field.width);
+                filterheightfield(field, filter);
+            }
+
+            static heightfield imagefield(const uchar *pixels, int width, int height, int pitch, int bpp)
+            {
+                heightfield field = periodicfield(width, height);
+                loop(y, height) loop(x, width) field.values[size_t(y)*field.width + x] = pixels[size_t(y)*pitch + x*bpp]/255.0f;
+                return field;
+            }
+
+            static stopreason generatesource(heightfield &field, const options &settings, sourcemesh &output,
+                                             const std::atomic<bool> *canceled = NULL)
+            {
+                prepareperiodicfield(field, settings.filter);
+                triangulator builder(field);
+                stopreason result = builder.run(settings.maxerror, settings.maxtriangles, canceled);
+                if(result == STOP_INVALID_INPUT) return result;
+                const std::vector<point> &points = builder.getpoints();
+                output.vertices.reserve(points.size());
+                output.minheight = output.maxheight = field.values[0];
+                for(const point &p : points)
                 {
-                    materialmeshes.push_back(materialmesh());
-                    cached = &materialmeshes.back();
+                    float height = field.at(p);
+                    output.vertices.push_back({ vec2(float(p.x)/(field.width - 1), float(p.y)/(field.height - 1)), height });
+                    output.minheight = min(output.minheight, height);
+                    output.maxheight = max(output.maxheight, height);
                 }
-                materialmesh &entry = *cached;
-                entry.source = filename;
-                entry.geometry.clear();
-                entry.stats = statistics();
-                entry.heights.clear();
-                entry.variants.clear();
-                entry.width = entry.height = 0;
-                entry.loaded = false;
-                entry.generated = false;
-                entry.valid = false;
-                if(depthindex < 0) return entry;
-                ImageData image;
-                if(!loadtexturedata(filename.c_str(), image, false) || !image.data || image.compressed) return entry;
-                entry.width = image.w;
-                entry.height = image.h;
-                entry.heights.resize(size_t(image.w)*image.h);
+                builder.gettriangles(output.indices);
+                return result;
+            }
+
+            static std::string acmfilename(std::string &resource, uint64_t settingshash)
+            {
+                std::replace(resource.begin(), resource.end(), '\\', '/');
+                if(resource.compare(0, 17, "packages/texture/") == 0) resource.erase(9, 8);
+                else if(resource.compare(0, 19, "sauerract/packages/") == 0) resource.erase(0, 10);
+                std::string filename;
+                std::filesystem::path relative = std::filesystem::path(resource).lexically_normal();
+                if(relative.is_relative() && !relative.has_root_name() && !relative.empty() && *relative.begin() != ".." &&
+                   resource.find(':') == std::string::npos)
+                {
+                    if(*relative.begin() == "packages") relative = relative.lexically_relative("packages");
+                    filename = "sauerract/packages/" + relative.generic_string();
+                }
+                else
+                {
+                    uint64_t namehash = hashbytes(fnvoffset, resource.data(), resource.size());
+                    defformatstring(hex, "%08x%08x", uint(namehash >> 32), uint(namehash));
+                    filename = std::string("sauerract/cache/") + hex;
+                }
+                // Preserve the source extension so brick.png and brick.jpg have distinct caches.
+                defformatstring(suffix, ".%08x%08x.acm", uint(settingshash >> 32), uint(settingshash));
+                return filename + suffix;
+            }
+
+            static bool acmdata(FILE *file, uint *words, size_t count, bool writing, uLong *checksum = NULL)
+            {
+                if(writing) for(size_t i = 0; i < count; ++i) words[i] = lilswap(words[i]);
+                size_t transferred = writing ? fwrite(words, sizeof(uint), count, file) : fread(words, sizeof(uint), count, file);
+                if(transferred != count) return false;
+                if(checksum) *checksum = crc32(*checksum, reinterpret_cast<const Bytef *>(words), uInt(count*sizeof(uint)));
+                if(!writing) for(size_t i = 0; i < count; ++i) words[i] = lilswap(words[i]);
+                return true;
+            }
+
+            static size_t acmfilesize(size_t vertices, size_t indices)
+            {
+                return (11 + 3*vertices + indices)*sizeof(uint);
+            }
+
+            static bool acmpayload(FILE *file, sourcemesh &geometry, bool writing, uLong &checksum)
+            {
+                for(sourcemesh::vertex &vertex : geometry.vertices)
+                {
+                    uint words[3] = {};
+                    if(writing)
+                    {
+                        words[0] = floatbits(vertex.uv.x);
+                        words[1] = floatbits(vertex.uv.y);
+                        words[2] = floatbits(vertex.height);
+                    }
+                    if(!acmdata(file, words, 3, writing, &checksum)) return false;
+                    if(writing) continue;
+                    for(uint word : words) if(word > 0x3F800000U) return false;
+                    memcpy(&vertex.uv.x, words, sizeof(float));
+                    memcpy(&vertex.uv.y, words + 1, sizeof(float));
+                    memcpy(&vertex.height, words + 2, sizeof(float));
+                }
+                for(uint &index : geometry.indices)
+                {
+                    uint word = writing ? index : 0;
+                    if(!acmdata(file, &word, 1, writing, &checksum)) return false;
+                    if(!writing) index = word;
+                }
+                return true;
+            }
+
+            static bool validacm(sourcemesh &geometry, int width, int height)
+            {
+                std::vector<point> points;
+                points.reserve(geometry.vertices.size());
+                std::map<int, float> sides[4];
+                geometry.minheight = geometry.maxheight = geometry.vertices[0].height;
+                for(const sourcemesh::vertex &vertex : geometry.vertices)
+                {
+                    point p(int(vertex.uv.x*width + 0.5f), int(vertex.uv.y*height + 0.5f));
+                    if(fabsf(vertex.uv.x - float(p.x)/width) > 1e-7f || fabsf(vertex.uv.y - float(p.y)/height) > 1e-7f) return false;
+                    if((p.x == 0 || p.x == width) && !sides[p.x ? 1 : 0].emplace(p.y, vertex.height).second) return false;
+                    if((p.y == 0 || p.y == height) && !sides[p.y ? 3 : 2].emplace(p.x, vertex.height).second) return false;
+                    geometry.minheight = min(geometry.minheight, vertex.height);
+                    geometry.maxheight = max(geometry.maxheight, vertex.height);
+                    points.push_back(p);
+                }
+                if(sides[0].size() < 2 || sides[2].size() < 2 || sides[0] != sides[1] || sides[2] != sides[3] ||
+                   sides[0].begin()->first != 0 || sides[0].rbegin()->first != height ||
+                   sides[2].begin()->first != 0 || sides[2].rbegin()->first != width)
+                    return false;
+                int64_t totalarea = 0;
+                for(size_t i = 0; i < geometry.indices.size(); i += 3)
+                {
+                    uint a = geometry.indices[i], b = geometry.indices[i + 1], c = geometry.indices[i + 2];
+                    if(a >= points.size() || b >= points.size() || c >= points.size()) return false;
+                    int area = edge(points[a], points[b], points[c]);
+                    if(area <= 0) return false;
+                    totalarea += area;
+                }
+                return totalarea == 2*int64_t(width)*height;
+            }
+
+            static uint64_t wordpair(uint low, uint high)
+            {
+                return uint64_t(low) | (uint64_t(high) << 32);
+            }
+
+            static bool loadacm(const sourceinput &input)
+            {
+                if(input.filename.empty()) return false;
+                FILE *file = fopen(input.filename.c_str(), "rb");
+                if(!file) return false;
+                uint header[11];
+                bool valid = acmdata(file, header, 11, false) && header[0] == 0x314D4341U && header[1] == acmversion &&
+                             wordpair(header[2], header[3]) == input.content && wordpair(header[4], header[5]) == input.settingshash &&
+                             header[6] == uint(input.width) && header[7] == uint(input.height) &&
+                             header[8] >= 4 && header[8] <= uint((input.width + 1)*(input.height + 1)) &&
+                             header[9] >= 6 && header[9] <= uint(input.settings.maxtriangles)*3 && header[9]%3 == 0 &&
+                             header[8] <= header[9]/3 + 2;
+                sourcemesh geometry;
+                size_t bytes = 0;
+                if(valid)
+                {
+                    bytes = acmfilesize(header[8], header[9]);
+                    valid = fseek(file, 0, SEEK_END) == 0 && ftell(file) == long(bytes) && fseek(file, sizeof(header), SEEK_SET) == 0;
+                }
+                if(valid)
+                {
+                    geometry.vertices.resize(header[8]);
+                    geometry.indices.resize(header[9]);
+                    uLong checksum = 0;
+                    valid = acmpayload(file, geometry, false, checksum) && checksum == header[10] && validacm(geometry, input.width, input.height);
+                }
+                fclose(file);
+                if(!valid) return false;
+                input.entry->geometry = std::move(geometry);
+                input.entry->diskbytes = bytes;
+                return true;
+            }
+
+            static size_t saveacm(const sourceinput &input)
+            {
+                if(input.filename.empty()) return 0;
+                std::filesystem::path destination(input.filename);
+                std::error_code error;
+                std::filesystem::create_directories(destination.parent_path(), error);
+                if(error) return 0;
+
+                // Each process gets a private staging file on the destination filesystem.
+                std::filesystem::path temporary = destination;
+                uint64_t timestamp = SDL_GetPerformanceCounter();
+                defformatstring(suffix, ".%08x%08x.tmp", uint(timestamp >> 32), uint(timestamp));
+                temporary += suffix;
+                if(!std::filesystem::create_directory(temporary, error)) return 0;
+                std::filesystem::path staging = temporary / "mesh";
+                std::string stagingname = staging.string();
+                FILE *file = fopen(stagingname.c_str(), "wb");
+                sourcemesh &geometry = input.entry->geometry;
+                uint header[] = { 0x314D4341U, acmversion, uint(input.content), uint(input.content >> 32), uint(input.settingshash),
+                                  uint(input.settingshash >> 32), uint(input.width), uint(input.height), uint(geometry.vertices.size()),
+                                  uint(geometry.indices.size()), 0 };
+                bool written = false;
+                if(file)
+                {
+                    uLong checksum = 0;
+                    written = acmdata(file, header, 11, true) && acmpayload(file, geometry, true, checksum) &&
+                              fseek(file, 10*sizeof(uint), SEEK_SET) == 0;
+                    uint word = uint(checksum);
+                    written = written && acmdata(file, &word, 1, true);
+                    written = fclose(file) == 0 && written;
+                }
+                if(written)
+                {
+#ifdef WIN32
+                    written = MoveFileExA(stagingname.c_str(), input.filename.c_str(), MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH) != 0;
+#else
+                    written = rename(stagingname.c_str(), input.filename.c_str()) == 0;
+#endif
+                }
+                std::filesystem::remove(staging, error);
+                std::filesystem::remove(temporary, error);
+                return written ? acmfilesize(geometry.vertices.size(), geometry.indices.size()) : 0;
+            }
+            static void pruneacmcache()
+            {
+                size_t memory = 0;
+                std::vector<decltype(sourcecache)::iterator> evictable;
+                for(auto entry = sourcecache.begin(); entry != sourcecache.end(); ++entry)
+                {
+                    memory += entry->second->geometry.memoryusage();
+                    if(entry->second.use_count() == 1) evictable.push_back(entry);
+                }
+                if(memory <= sourcecachelimit) return;
+                std::sort(evictable.begin(), evictable.end(), [](auto a, auto b) { return a->second->lastuse < b->second->lastuse; });
+                for(auto entry : evictable)
+                {
+                    if(memory <= sourcecachelimit) break;
+                    memory -= entry->second->geometry.memoryusage();
+                    sourcecache.erase(entry);
+                }
+            }
+
+            static void reportacmstatistics()
+            {
+                size_t vertices = 0, triangles = 0, sourcebytes = 0, diskbytes = 0, transformedbytes = 0, gpubytes = 0;
+                for(const auto &entry : sourcecache)
+                {
+                    const sourcemesh &mesh = entry.second->geometry;
+                    vertices += mesh.vertices.size();
+                    triangles += mesh.indices.size()/3;
+                    sourcebytes += mesh.memoryusage();
+                }
+                for(const auto &file : buildstats.files) diskbytes += file.second;
+                for(const auto &region : regioncaches)
+                {
+                    const regioncache &cache = region.second;
+                    gpubytes += size_t(cache.adaptivevertices)*sizeof(::vertex) + size_t(cache.indexcapacity)*sizeof(uint);
+                    for(const cachedelement &element : cache.elements)
+                        transformedbytes += (element.adaptiveindices.capacity() + element.originalindices.capacity())*sizeof(uint);
+                }
+                conoutf(CON_INFO, "adaptive ACM: %u heightmaps, %u mesh keys, %u hits, %u misses, %u HMM jobs", uint(buildstats.heightmaps.size()),
+                        uint(buildstats.files.size()), uint(buildstats.hits), uint(buildstats.misses), uint(buildstats.jobs));
+                conoutf(CON_INFO, "adaptive ACM: %u resident meshes, %u source vertices, %u source triangles, %.3f MiB disk, %.3f MiB source RAM",
+                        uint(sourcecache.size()), uint(vertices), uint(triangles), diskbytes/1048576.0, sourcebytes/1048576.0);
+                conoutf(CON_INFO, "adaptive ACM: %.3f MiB transformed RAM, %.3f MiB peak projection data, %.3f MiB region GPU",
+                        (transformedbytes + gpubytes)/1048576.0, buildstats.peakprojection/1048576.0, gpubytes/1048576.0);
+                conoutf(CON_INFO, "adaptive ACM: %u ms loading, %u ms HMM, %u ms total build",
+                        buildstats.loading, buildstats.generating, buildstats.elapsed);
+            }
+
+            struct hmmworker
+            {
+                std::atomic<size_t> next{0}, processed{0};
+                std::atomic<bool> canceled{false};
+
+                static int run(void *data)
+                {
+                    hmmworker &work = *static_cast<hmmworker *>(data);
+                    while(!work.canceled)
+                    {
+                        size_t index = work.next.fetch_add(1);
+                        if(index >= sourceinputs.size()) break;
+                        sourceinput &input = sourceinputs[index];
+                        heightfield field = imagefield(input.samples.data(), input.width, input.height, input.width, 1);
+                        std::vector<uchar>().swap(input.samples);
+                        input.entry->stoppedby = generatesource(field, input.settings, input.entry->geometry, &work.canceled);
+                        ++work.processed;
+                    }
+                    return 0;
+                }
+            };
+
+            static void generateheightmaps()
+            {
+                if(sourceinputs.empty()) return;
+                uint started = SDL_GetTicks();
+                int count = min(max(adaptivemeshthreads ? adaptivemeshthreads : numcpus, 1), int(sourceinputs.size()));
+                size_t maxsamples = 0;
+                for(const sourceinput &input : sourceinputs) maxsamples = max(maxsamples, input.samples.size());
+                count = min(count, int(max(size_t(1), (size_t(256) << 20)/(16*maxsamples))));
+                hmmworker work;
+                if(count <= 1) hmmworker::run(&work);
+                else
+                {
+                    std::vector<SDL_Thread *> threads;
+                    loopi(count) if(SDL_Thread *thread = SDL_CreateThread(hmmworker::run, "adaptive HMM bake", &work)) threads.push_back(thread);
+                    if(threads.empty()) hmmworker::run(&work);
+                    else while(work.processed < sourceinputs.size())
+                    {
+                        size_t processed = work.processed;
+                        defformatstring(text, "triangulating heightmaps: %d of %d", int(processed), int(sourceinputs.size()));
+                        renderprogress(processed/float(sourceinputs.size()), text);
+                        if(interceptkey(SDLK_ESCAPE))
+                        {
+                            work.canceled = bakecanceled = true;
+                            break;
+                        }
+                        SDL_Delay(25);
+                    }
+                    for(SDL_Thread *thread : threads) SDL_WaitThread(thread, NULL);
+                }
+                buildstats.jobs += work.processed;
+                buildstats.generating += SDL_GetTicks() - started;
+
+                for(sourceinput &input : sourceinputs)
+                {
+                    if(!input.entry->geometry.indices.empty())
+                    {
+                        input.entry->diskbytes = saveacm(input);
+                        if(!input.entry->diskbytes && !input.filename.empty() && adaptivemeshdebug)
+                            conoutf(CON_WARN, "adaptive ACM: could not save %s", input.filename.c_str());
+                        buildstats.files[input.keyname] = input.entry->diskbytes;
+                    }
+                    else if(bakecanceled) sourcecache.erase(input.keyname);
+                }
+                sourceinputs.clear();
+                queuedbytes = 0;
+            }
+
+            static bool validheightmap(const ImageData &image)
+            {
+                return image.data && !image.compressed && validheightmap(image.w, image.h) && image.bpp > 0;
+            }
+
+            static std::shared_ptr<sourceentry> resolvesourcemesh(const std::string &name, const ImageData &image)
+            {
+                size_t separator = !name.empty() && name[0] == '<' ? name.find_last_of('>') + 1 : 0;
+                std::string resource = name.substr(separator);
+                options settings = currentoptions();
+                uint64_t settingshash = hashword(fnvoffset, samplingversion);
+                settingshash = hashword(settingshash, floatbits(settings.maxerror));
+                settingshash = hashword(settingshash, floatbits(settings.filter));
+                settingshash = hashword(settingshash, uint(settings.maxtriangles));
+                settingshash = hashbytes(settingshash, name.data(), separator);
+                std::string filename = acmfilename(resource, settingshash);
+                std::string resolved;
+                if(filename.size() + strlen(homedir) < MAXSTRLEN)
+                {
+                    string native;
+                    copystring(native, filename.c_str());
+                    resolved = findfile(path(native), "wb");
+                }
+                buildstats.heightmaps.insert(resource);
+
+                uint started = SDL_GetTicks();
+                uint64_t content = hashword(hashword(fnvoffset, uint(image.w)), uint(image.h));
+                std::vector<uchar> samples(size_t(image.w)*image.h);
                 int pitch = image.pitch > 0 ? image.pitch : image.w*image.bpp;
                 loop(y, image.h)
                 {
-                    const uchar *source = image.data + y*pitch;
-                    loop(x, image.w) entry.heights[y*image.w + x] = source[x*image.bpp]/255.0f;
+                    const uchar *row = image.data + size_t(y)*pitch;
+                    uchar *target = samples.data() + size_t(y)*image.w;
+                    loop(x, image.w) target[x] = row[x*image.bpp];
+                    content = hashbytes(content, target, image.w);
                 }
-                entry.loaded = true;
+
+                auto found = sourcecache.find(filename);
+                std::shared_ptr<sourceentry> entry;
+                if(found != sourcecache.end() && found->second->content == content)
+                {
+                    entry = found->second;
+                    ++buildstats.hits;
+                }
+                else
+                {
+                    entry = std::make_shared<sourceentry>(content);
+                    sourcecache[filename] = entry;
+                    sourceinput input{ entry, filename, resolved, content, settingshash, image.w, image.h, settings, {} };
+                    if(loadacm(input)) ++buildstats.hits;
+                    else
+                    {
+                        ++buildstats.misses;
+                        queuedbytes += samples.size();
+                        input.samples = std::move(samples);
+                        sourceinputs.push_back(std::move(input));
+                    }
+                }
+                buildstats.files[filename] = entry->diskbytes;
+                entry->lastuse = ++sourceclock;
+                sourcesbyname[name] = entry;
+                buildstats.loading += SDL_GetTicks() - started;
                 return entry;
             }
 
-            static bool generatematerialmesh(materialmesh &entry)
+            static std::shared_ptr<sourceentry> preparesourcemesh(const std::string &name, const Slot *slot = NULL, const Slot::Tex *tex = NULL)
             {
-                if(entry.generated) return entry.valid;
-                if(!entry.loaded || entry.heights.empty()) return false;
-                entry.generated = true;
-                entry.valid = generate(entry.heights.data(), entry.width, entry.height, currentoptions(), entry.geometry, &entry.stats);
-                return entry.valid;
-            }
+                if(failedsources.count(name)) return NULL;
+                auto alias = sourcesbyname.find(name);
+                if(alias != sourcesbyname.end())
+                {
+                    if(auto entry = alias->second.lock())
+                    {
+                        entry->lastuse = ++sourceclock;
+                        ++buildstats.hits;
+                        return entry;
+                    }
+                }
 
-            static materialmesh &loadmaterialmesh(const VSlot &vslot)
-            {
-                materialmesh &entry = preparematerialmesh(vslot);
-                generatematerialmesh(entry);
+                uint started = SDL_GetTicks();
+                ImageData image;
+                bool loaded = slot ? loadtexturedata(*slot, *tex, image, false) : loadtexturedata(name.c_str(), image, false);
+                buildstats.loading += SDL_GetTicks() - started;
+                if(!loaded || !validheightmap(image))
+                {
+                    failedsources.insert(name);
+                    return NULL;
+                }
+                auto entry = resolvesourcemesh(name, image);
+                image.cleanup();
+                if(queuedbytes >= inputqueuelimit) generateheightmaps();
                 return entry;
             }
 
-            static const VSlot *projectionvslot(const VSlot &vslot, const VSlot *other, int layermask, int *reason = NULL, bool *cachehit = NULL,
-                                                bool geometryrequired = true)
+            static void preparevslot(const VSlot &vslot)
+            {
+                if(bakecanceled || regionsources.count(&vslot)) return;
+                std::shared_ptr<const sourcemesh> geometry;
+                if(supportedmaterial(vslot))
+                {
+                    const Slot &slot = *vslot.slot;
+                    const Slot::Tex &tex = slot.sts[depthtexture(slot)];
+                    auto entry = preparesourcemesh(materialfilename(slot, tex), &slot, &tex);
+                    if(entry) geometry = std::shared_ptr<const sourcemesh>(entry, &entry->geometry);
+                }
+                regionsources.emplace(&vslot, std::move(geometry));
+            }
+
+            static const VSlot *projectionvslot(const VSlot &vslot, const VSlot *other, int layermask, int *reason = NULL)
             {
                 const VSlot *base, *layer;
                 materiallayers(vslot, other, layermask, base, layer);
                 int basereason = worldstatistics::REASON_NONE, layerreason = worldstatistics::REASON_NONE;
-                if(supportedmaterial(*base, &basereason))
+                const VSlot *candidates[] = { base, layer };
+                int *reasons[] = { &basereason, &layerreason };
+                loopi(2)
                 {
-                    std::string source = materialfilename(*base->slot, base->slot->sts[depthtexture(*base->slot)]);
-                    materialmesh *cached = findmaterialmesh(source);
-                    bool hit = cached != NULL;
-                    materialmesh &material = geometryrequired ? loadmaterialmesh(*base) : preparematerialmesh(*base);
-                    if((geometryrequired ? material.valid && !material.geometry.indices.empty() : material.loaded))
-                    {
-                        if(cachehit) *cachehit = hit;
-                        return base;
-                    }
-                    basereason = worldstatistics::REASON_HEIGHTMAP_LOAD;
+                    const VSlot *candidate = candidates[i];
+                    if(!candidate || !supportedmaterial(*candidate, reasons[i])) continue;
+                    auto found = regionsources.find(candidate);
+                    if(found != regionsources.end() && found->second && !found->second->indices.empty()) return candidate;
+                    *reasons[i] = worldstatistics::REASON_HEIGHTMAP_LOAD;
                 }
-                if(layer && supportedmaterial(*layer, &layerreason))
-                {
-                    std::string source = materialfilename(*layer->slot, layer->slot->sts[depthtexture(*layer->slot)]);
-                    materialmesh *cached = findmaterialmesh(source);
-                    bool hit = cached != NULL;
-                    materialmesh &material = geometryrequired ? loadmaterialmesh(*layer) : preparematerialmesh(*layer);
-                    if((geometryrequired ? material.valid && !material.geometry.indices.empty() : material.loaded))
-                    {
-                        if(cachehit) *cachehit = hit;
-                        return layer;
-                    }
-                    layerreason = worldstatistics::REASON_HEIGHTMAP_LOAD;
-                }
-                if(reason)
-                    *reason = layer && basereason == worldstatistics::REASON_NO_HEIGHTMAP ? layerreason : basereason;
+                if(reason) *reason = layer && basereason == worldstatistics::REASON_NO_HEIGHTMAP ? layerreason : basereason;
                 return NULL;
             }
-
-            static const mesh &budgetmesh(materialmesh &material, int trianglebudget)
-            {
-                trianglebudget = clamp(trianglebudget, 2, adaptivemeshmaxtris);
-                if(int(material.geometry.indices.size()/3) <= trianglebudget || material.heights.empty()) return material.geometry;
-                int bucket = 2;
-                while(bucket <= trianglebudget/2 && bucket <= adaptivemeshmaxtris/2) bucket *= 2;
-                for(size_t i = 0; i < material.variants.size(); ++i)
-                    if(material.variants[i].budget == bucket) return material.variants[i].geometry;
-                material.variants.push_back(materialmesh::variant(bucket));
-                materialmesh::variant &variant = material.variants.back();
-                options settings = currentoptions();
-                settings.maxtriangles = bucket;
-                statistics stats;
-                if(!generate(material.heights.data(), material.width, material.height, settings, variant.geometry, &stats))
-                    return material.geometry;
-                return variant.geometry;
-            }
-
             struct clipvertex
             {
                 vec2 uv;
@@ -1034,11 +1369,10 @@ namespace renderer
                 return clipvertex(vec2(a.uv).add(vec2(ab).mul(amount)), a.height + (b.height - a.height)*amount);
             }
 
-            static void clipedge(std::vector<clipvertex> &polygon, const vec2 &a, const vec2 &b, float winding)
+            static void clipedge(std::vector<clipvertex> &polygon, std::vector<clipvertex> &output, const vec2 &a, const vec2 &b, float winding)
             {
                 if(polygon.empty()) return;
-                std::vector<clipvertex> output;
-                output.reserve(polygon.size() + 1);
+                output.clear();
                 clipvertex previous = polygon.back();
                 bool previousinside = insideedge(previous.uv, a, b, winding);
                 for(size_t i = 0; i < polygon.size(); ++i)
@@ -1112,26 +1446,14 @@ namespace renderer
                 if(tessscale) worldperuv *= max(tessscale[0], 0.0f);
                 scale = parallax[0]*worldperuv;
                 bias = parallax[1]*worldperuv;
-                return std::isfinite(scale) && std::isfinite(bias);
+                return finitefloat(scale) && finitefloat(bias);
             }
 
             static vec2 materialuv(const VSlot &vslot, const vec &position, int dimension)
             {
-                Texture *texture = vslot.slot && !vslot.slot->sts.empty() ? vslot.slot->sts[0].t : notexture;
-                const texrotation &rotation = texrotations[vslot.rotation];
-                float factor = TEX_SCALE/vslot.scale,
-                      width = rotation.flipx ? -texture->xs : texture->xs,
-                      height = rotation.flipy ? -texture->ys : texture->ys,
-                      scalex = factor/width, scaley = factor/height,
-                      offsetx = -(rotation.swapxy ? vslot.offset.y : vslot.offset.x)/width,
-                      offsety = -(rotation.swapxy ? vslot.offset.x : vslot.offset.y)/height;
-                static const int sdimensions[] = { 1, 0, 0 }, tdimensions[] = { 2, 2, 1 };
-                int sdimension = sdimensions[dimension], tdimension = tdimensions[dimension];
-                if(rotation.swapxy)
-                    return vec2(position[tdimension]*(dimension <= 1 ? -scalex : scalex) + offsetx,
-                                position[sdimension]*scaley + offsety);
-                return vec2(position[sdimension]*scalex + offsetx,
-                            position[tdimension]*(dimension <= 1 ? -scaley : scaley) + offsety);
+                vec4 sgen, tgen;
+                calctexgen(vslot, dimension, sgen, tgen);
+                return vec2(sgen.dot(position), tgen.dot(position));
             }
 
             static bool closeuv(const vec2 &a, const vec2 &b)
@@ -1176,24 +1498,84 @@ namespace renderer
                 return false;
             }
 
-            static bool repeatboundary(const vec2 &uv, const mesh &geometry)
+            static bool previewmesh(const heightfield &field, const options &settings, const sourcemesh &source, stopreason stopped,
+                                    uint start, mesh &output, statistics *stats)
             {
-                const float tolerance = 1e-5f;
-                return (!geometry.seamlessx && fabsf(uv.x - floorf(uv.x + 0.5f)) <= tolerance) ||
-                       (!geometry.seamlessy && fabsf(uv.y - floorf(uv.y + 0.5f)) <= tolerance);
+                output.clear();
+                int width = field.width - 1, height = field.height - 1;
+                output.width = field.width;
+                output.height = field.height;
+                output.seamlessx = output.seamlessy = true;
+                output.minheight = source.minheight;
+                output.maxheight = source.maxheight;
+                float minz = source.minheight*settings.displacementscale, maxz = source.maxheight*settings.displacementscale;
+                output.mindisplacement = min(minz, maxz);
+                output.maxdisplacement = max(minz, maxz);
+                float extent = float(max(width, height));
+                output.vertices.reserve(source.vertices.size());
+                for(const sourcemesh::vertex &input : source.vertices)
+                {
+                    vertex v;
+                    v.height = input.height;
+                    v.texcoord = input.uv;
+                    v.position = vec(input.uv.x*width/extent, (1.0f - input.uv.y)*height/extent, input.height*settings.displacementscale);
+                    output.vertices.push_back(v);
+                }
+                output.indices = source.indices;
+                evaluatemesh(field, output);
+                generatenormals(output);
+
+                statistics result;
+                result.width = width;
+                result.height = height;
+                result.generationmillis = SDL_GetTicks() - start;
+                result.vertices = int(output.vertices.size());
+                result.triangles = int(output.indices.size()/3);
+                result.memorybytes = output.memoryusage();
+                result.maxerror = output.maxerror;
+                result.averageerror = output.averageerror;
+                result.minheight = output.minheight;
+                result.maxheight = output.maxheight;
+                result.mindisplacement = output.mindisplacement;
+                result.maxdisplacement = output.maxdisplacement;
+                result.seamlessx = result.seamlessy = true;
+                bool valid = output.valid();
+                if(stopped == STOP_INVALID_INPUT && valid)
+                    stopped = output.maxerror == 0 ? STOP_EXACT : (output.maxerror <= settings.maxerror ? STOP_ERROR : STOP_TRIANGLE_BUDGET);
+                result.stoppedby = valid ? stopped : STOP_INVALID_INPUT;
+                if(stats) *stats = result;
+                return valid;
+            }
+
+            static bool inspectheightmap(const char *filename, const ImageData &image)
+            {
+                if(!validheightmap(image))
+                {
+                    conoutf(CON_ERROR, "adaptive mesh: unable to read heightmap %s", filename);
+                    return false;
+                }
+                uint start = SDL_GetTicks();
+                bool canceled = bakecanceled;
+                bakecanceled = false;
+                auto entry = resolvesourcemesh(filename, image);
+                generateheightmaps();
+                bakecanceled = canceled;
+                if(entry->geometry.indices.empty()) return false;
+
+                options settings = currentoptions();
+                int pitch = image.pitch > 0 ? image.pitch : image.w*image.bpp;
+                heightfield field = imagefield(image.data, image.w, image.h, pitch, image.bpp);
+                prepareperiodicfield(field, settings.filter);
+                if(!previewmesh(field, settings, entry->geometry, entry->stoppedby, start, inspectedmesh, &inspectedstats)) return false;
+                printstatistics(inspectedstats);
+                pruneacmcache();
+                return true;
             }
 
             static bool generatefile(const char *filename)
             {
                 ImageData image;
-                if(!loadtexturedata(filename, image, true) || !image.data || image.compressed)
-                {
-                    conoutf(CON_ERROR, "adaptive mesh: unable to read heightmap %s", filename);
-                    return false;
-                }
-                if(!generate(image, currentoptions(), inspectedmesh, &inspectedstats)) return false;
-                if(adaptivemeshdebug < 1) printstatistics(inspectedstats);
-                return true;
+                return loadtexturedata(filename, image) && inspectheightmap(filename, image);
             }
 
             static bool generatematerial(int vslotindex)
@@ -1210,16 +1592,16 @@ namespace renderer
                 }
                 VSlot &vslot = lookupvslot(vslotindex, true);
                 if(!vslot.slot) return false;
-                Slot &slot = *vslot.slot;
-                int depthindex = -1;
-                loopv(slot.sts) if(slot.sts[i].type == TEX_DEPTH) { depthindex = i; break; }
+                const Slot &slot = *vslot.slot;
+                int depthindex = depthtexture(slot);
                 if(depthindex < 0)
                 {
                     conoutf(CON_ERROR, "adaptive mesh: vslot %d has no displacement heightmap", vslotindex);
                     return false;
                 }
-                std::string filename = materialfilename(slot, slot.sts[depthindex]);
-                return generatefile(filename.c_str());
+                const Slot::Tex &tex = slot.sts[depthindex];
+                ImageData image;
+                return loadtexturedata(slot, tex, image) && inspectheightmap(materialfilename(slot, tex).c_str(), image);
             }
 
             static void exportobj(const char *filename)
@@ -1282,17 +1664,17 @@ namespace renderer
         bool mesh::valid() const
         {
             if(width < 2 || height < 2 || indices.size()%3 || triangleerrors.size() != indices.size()/3) return false;
-            if(!std::isfinite(minheight) || !std::isfinite(maxheight) || !std::isfinite(mindisplacement) ||
-               !std::isfinite(maxdisplacement) || !std::isfinite(maxerror) || !std::isfinite(averageerror)) return false;
+            if(!finitefloat(minheight) || !finitefloat(maxheight) || !finitefloat(mindisplacement) ||
+               !finitefloat(maxdisplacement) || !finitefloat(maxerror) || !finitefloat(averageerror)) return false;
             for(size_t i = 0; i < vertices.size(); ++i)
             {
                 const vertex &v = vertices[i];
-                if(!std::isfinite(v.position.x) || !std::isfinite(v.position.y) || !std::isfinite(v.position.z) ||
-                   !std::isfinite(v.normal.x) || !std::isfinite(v.normal.y) || !std::isfinite(v.normal.z) ||
-                   !std::isfinite(v.texcoord.x) || !std::isfinite(v.texcoord.y) || !std::isfinite(v.height) || !std::isfinite(v.error) ||
+                if(!finitefloat(v.position.x) || !finitefloat(v.position.y) || !finitefloat(v.position.z) ||
+                   !finitefloat(v.normal.x) || !finitefloat(v.normal.y) || !finitefloat(v.normal.z) ||
+                   !finitefloat(v.texcoord.x) || !finitefloat(v.texcoord.y) || !finitefloat(v.height) || !finitefloat(v.error) ||
                    v.texcoord.x < 0 || v.texcoord.x > 1 || v.texcoord.y < 0 || v.texcoord.y > 1 || v.error < 0) return false;
             }
-            for(size_t i = 0; i < triangleerrors.size(); ++i) if(!std::isfinite(triangleerrors[i]) || triangleerrors[i] < 0) return false;
+            for(size_t i = 0; i < triangleerrors.size(); ++i) if(!finitefloat(triangleerrors[i]) || triangleerrors[i] < 0) return false;
             loopi(int(indices.size()/3))
             {
                 uint a = indices[i*3], b = indices[i*3 + 1], c = indices[i*3 + 2];
@@ -1311,85 +1693,31 @@ namespace renderer
 
         bool generate(const float *heights, int width, int height, const options &settings, mesh &output, statistics *stats)
         {
-            int start = getclockmillis();
+            uint start = SDL_GetTicks();
             output.clear();
-            statistics result;
-            result.width = width;
-            result.height = height;
-            if(!heights || width < 2 || height < 2 || settings.maxtriangles < 2 || settings.maxerror < 0 || settings.filter < 0 ||
-               !std::isfinite(settings.maxerror) || !std::isfinite(settings.filter) || !std::isfinite(settings.displacementscale))
-            {
-                if(stats) *stats = result;
+            if(stats) *stats = statistics();
+            if(!heights || !validheightmap(width, height) || settings.maxtriangles < 2 || uint(settings.maxtriangles) > maxsourcetriangles ||
+               !finitefloat(settings.maxerror) || !finitefloat(settings.filter) || !finitefloat(settings.displacementscale) ||
+               settings.maxerror < 0 || settings.filter < 0 || settings.filter > 8)
                 return false;
-            }
 
-            heightfield field;
-            field.width = width;
-            field.height = height;
-            field.values.assign(heights, heights + size_t(width)*height);
-            for(size_t i = 0; i < field.values.size(); ++i) if(!std::isfinite(field.values[i]))
+            heightfield field = periodicfield(width, height);
+            loop(y, height) loop(x, width)
             {
-                if(stats) *stats = result;
-                return false;
+                float sample = heights[size_t(y)*width + x];
+                if(!finitefloat(sample)) return false;
+                field.values[size_t(y)*field.width + x] = clamp(sample, 0.0f, 1.0f);
             }
-            field.seamlessx = equaledges(heights, width, height, true);
-            field.seamlessy = equaledges(heights, width, height, false);
-            filterheightfield(field, settings.filter);
 
-            triangulator builder(field);
-            result.stoppedby = builder.run(settings.maxerror, settings.maxtriangles);
-            const std::vector<point> &points = builder.getpoints();
-            output.width = width;
-            output.height = height;
-            output.seamlessx = field.seamlessx;
-            output.seamlessy = field.seamlessy;
-            output.minheight = output.maxheight = field.values[0];
-            output.mindisplacement = output.maxdisplacement = field.values[0]*settings.displacementscale;
-            float extent = float(max(width - 1, height - 1));
-            output.vertices.reserve(points.size());
-            for(size_t i = 0; i < points.size(); ++i)
-            {
-                const point &p = points[i];
-                vertex v;
-                v.height = field.at(p);
-                v.texcoord = vec2(float(p.x)/(width - 1), float(p.y)/(height - 1));
-                v.position = vec(float(p.x)/extent, float(height - 1 - p.y)/extent, v.height*settings.displacementscale);
-                output.minheight = min(output.minheight, v.height);
-                output.maxheight = max(output.maxheight, v.height);
-                output.mindisplacement = min(output.mindisplacement, v.position.z);
-                output.maxdisplacement = max(output.maxdisplacement, v.position.z);
-                output.vertices.push_back(v);
-            }
-            builder.gettriangles(output.indices);
-            evaluatemesh(field, output);
-            generatenormals(output);
-
-            result.generationmillis = max(getclockmillis() - start, 0);
-            result.vertices = int(output.vertices.size());
-            result.triangles = int(output.indices.size()/3);
-            result.memorybytes = output.memoryusage();
-            result.maxerror = output.maxerror;
-            result.averageerror = output.averageerror;
-            result.minheight = output.minheight;
-            result.maxheight = output.maxheight;
-            result.mindisplacement = output.mindisplacement;
-            result.maxdisplacement = output.maxdisplacement;
-            result.seamlessx = output.seamlessx;
-            result.seamlessy = output.seamlessy;
-            bool valid = result.stoppedby != STOP_INVALID_INPUT && output.valid();
-            if(!valid) result.stoppedby = STOP_INVALID_INPUT;
-            if(stats) *stats = result;
-            if(adaptivemeshdebug >= 1 && !activegeneration) printstatistics(result);
-            if(adaptivemeshdebug >= 2 && !activegeneration)
-                conoutf(valid ? CON_INFO : CON_ERROR, "adaptive mesh validation: %s, X boundary %s, Y boundary %s", valid ? "passed" : "failed",
-                        output.seamlessx ? "repeat-compatible" : "source is non-seamless",
-                        output.seamlessy ? "repeat-compatible" : "source is non-seamless");
-            return valid;
+            sourcemesh source;
+            stopreason stopped = generatesource(field, settings, source);
+            if(stopped == STOP_INVALID_INPUT) return false;
+            return previewmesh(field, settings, source, stopped, start, output, stats);
         }
 
         bool generate(const ImageData &image, const options &settings, mesh &output, statistics *stats)
         {
-            if(!image.data || image.compressed || image.w < 2 || image.h < 2 || image.bpp < 1)
+            if(!image.data || image.compressed || !validheightmap(image.w, image.h) || image.bpp < 1)
             {
                 output.clear();
                 if(stats) *stats = statistics();
@@ -1407,495 +1735,61 @@ namespace renderer
 
         void invalidate()
         {
-            materialmeshes.clear();
-            regioncaches.clear();
+            sourcesbyname.clear();
+            failedsources.clear();
         }
 
         bool conforming()
         {
-            return ::adaptivemesh != 0 && !mapbakedeferred;
+            return ::adaptivemesh != 0 && !deferred;
         }
 
-        namespace
+        void defergeometry(bool defer)
         {
-            static uint64_t hashbytes(uint64_t hash, const void *data, size_t length)
-            {
-                const uchar *bytes = (const uchar *)data;
-                for(size_t i = 0; i < length; ++i) hash = (hash ^ bytes[i])*1099511628211ULL;
-                return hash;
-            }
-
-            template<class T>
-            static uint64_t hashvalue(uint64_t hash, const T &value)
-            {
-                return hashbytes(hash, &value, sizeof(value));
-            }
-
-            static uint64_t batchsignature(const VSlot &vslot, const VSlot *layer, int layermask, const vector<::vertex> &vertices,
-                                           const vector<uint> &indices, const VSlot *primary)
-            {
-                uint64_t hash = 1469598103934665603ULL;
-                hash = hashvalue(hash, layermask);
-                hash = hashvalue(hash, vslot.index);
-                int layerindex = layer ? layer->index : -1, primaryindex = primary ? primary->index : -1;
-                hash = hashvalue(hash, layerindex);
-                hash = hashvalue(hash, primaryindex);
-                hash = hashvalue(hash, vslot.scale);
-                hash = hashvalue(hash, vslot.rotation);
-                hash = hashvalue(hash, vslot.offset.x);
-                hash = hashvalue(hash, vslot.offset.y);
-                if(layer)
-                {
-                    hash = hashvalue(hash, layer->scale);
-                    hash = hashvalue(hash, layer->rotation);
-                    hash = hashvalue(hash, layer->offset.x);
-                    hash = hashvalue(hash, layer->offset.y);
-                }
-                hash = hashvalue(hash, adaptivemesherror);
-                hash = hashvalue(hash, adaptivemeshfilter);
-                hash = hashvalue(hash, adaptivemeshmaxtris);
-                loopv(indices)
-                {
-                    uint index = indices[i];
-                    hash = hashvalue(hash, index);
-                    if(!vertices.inrange(size_t(index))) continue;
-                    const ::vertex &vertex = vertices[index];
-                    hash = hashbytes(hash, vertex.pos.v, sizeof(vertex.pos.v));
-                    hash = hashbytes(hash, &vertex.norm, sizeof(vertex.norm));
-                    hash = hashbytes(hash, vertex.tc.v, sizeof(vertex.tc.v));
-                    hash = hashbytes(hash, &vertex.tangent, sizeof(vertex.tangent));
-                }
-                if(primary && primary->slot)
-                {
-                    Texture *diffuse = diffusetexture(*primary->slot);
-                    if(diffuse)
-                    {
-                        hash = hashvalue(hash, diffuse->xs);
-                        hash = hashvalue(hash, diffuse->ys);
-                    }
-                    int depthindex = depthtexture(*primary->slot);
-                    if(depthindex >= 0)
-                    {
-                        std::string source = materialfilename(*primary->slot, primary->slot->sts[depthindex]);
-                        hash = hashbytes(hash, source.data(), source.size());
-                        materialmesh *material = findmaterialmesh(source);
-                        if(material && !material->heights.empty())
-                            hash = hashbytes(hash, material->heights.data(), material->heights.size()*sizeof(float));
-                    }
-                    float scale = 0, bias = 0;
-                    if(displacementparams(*primary, scale, bias))
-                    {
-                        hash = hashvalue(hash, scale);
-                        hash = hashvalue(hash, bias);
-                    }
-                }
-                return hash;
-            }
-
-            static void loadcachedbatch(batchrequest &request, const cachedbatch &cached)
-            {
-                request.debugstate = cached.debugstate;
-                request.adaptive = cached.adaptive;
-                request.generatedvertices = cached.vertices;
-                request.generatedbases = cached.bases;
-                request.generatedindices = cached.indices;
-                request.stats = cached.stats;
-                request.boundsvalid = cached.boundsvalid;
-                request.boundsmin = cached.boundsmin;
-                request.boundsmax = cached.boundsmax;
-                request.complete = request.fromcache = true;
-            }
-
-            static cachedbatch storecachedbatch(const batchrequest &request)
-            {
-                cachedbatch cached;
-                cached.signature = request.signature;
-                cached.sourceindices = request.sourceindices;
-                cached.sourcevertices = request.sourcevertices;
-                cached.debugstate = request.debugstate;
-                cached.adaptive = request.adaptive;
-                cached.boundsvalid = request.boundsvalid;
-                cached.vertices = request.generatedvertices;
-                cached.bases = request.generatedbases;
-                cached.indices = request.generatedindices;
-                cached.stats = request.stats;
-                cached.boundsmin = request.boundsmin;
-                cached.boundsmax = request.boundsmax;
-                return cached;
-            }
-
-            template<class T>
-            static bool readlittle(stream *file, T &value)
-            {
-                if(file->read(&value, sizeof(value)) != sizeof(value)) return false;
-                value = lilswap(value);
-                return true;
-            }
-
-            static void writevec(stream *file, const vec &value)
-            {
-                file->putlil<float>(value.x);
-                file->putlil<float>(value.y);
-                file->putlil<float>(value.z);
-            }
-
-            static bool readvec(stream *file, vec &value)
-            {
-                return readlittle(file, value.x) && readlittle(file, value.y) && readlittle(file, value.z);
-            }
-
-            static void writestatistics(stream *file, const worldstatistics &stats)
-            {
-                const int values[] =
-                {
-                    stats.surfaces, stats.adaptedsurfaces, stats.partialbatches, stats.failedsurfaces, stats.ineligiblesurfaces,
-                    stats.heightmappedsurfaces, stats.sourcebatches, stats.originaltriangles, stats.adaptivetriangles, stats.fallbacktriangles,
-                    stats.generationmillis, stats.sharededges, stats.constrainededges, stats.constrainedvertices, stats.materialboundaries,
-                    stats.uvboundaries, stats.transitiontriangles
-                };
-                loopi(int(sizeof(values)/sizeof(values[0]))) file->putlil<int>(values[i]);
-                loopi(worldstatistics::REASON_COUNT) file->putlil<int>(stats.reasons[i]);
-                file->putlil<ullong>(ullong(stats.memorybytes));
-                file->putlil<float>(stats.mindisplacement);
-                file->putlil<float>(stats.maxdisplacement);
-            }
-
-            static bool readstatistics(stream *file, worldstatistics &stats)
-            {
-                int *values[] =
-                {
-                    &stats.surfaces, &stats.adaptedsurfaces, &stats.partialbatches, &stats.failedsurfaces, &stats.ineligiblesurfaces,
-                    &stats.heightmappedsurfaces, &stats.sourcebatches, &stats.originaltriangles, &stats.adaptivetriangles,
-                    &stats.fallbacktriangles, &stats.generationmillis, &stats.sharededges, &stats.constrainededges, &stats.constrainedvertices,
-                    &stats.materialboundaries, &stats.uvboundaries, &stats.transitiontriangles
-                };
-                loopi(int(sizeof(values)/sizeof(values[0]))) if(!readlittle(file, *values[i])) return false;
-                loopi(worldstatistics::REASON_COUNT) if(!readlittle(file, stats.reasons[i])) return false;
-                ullong memorybytes = 0;
-                if(!readlittle(file, memorybytes) || !readlittle(file, stats.mindisplacement) || !readlittle(file, stats.maxdisplacement))
-                    return false;
-                stats.memorybytes = size_t(memorybytes);
-                return true;
-            }
-
-            static void writecachedbatch(stream *file, const cachedbatch &batch)
-            {
-                file->putlil<ullong>(ullong(batch.signature));
-                file->putlil<int>(batch.sourceindices);
-                file->putlil<int>(batch.sourcevertices);
-                file->putlil<int>(batch.debugstate);
-                file->putchar(batch.adaptive ? 1 : 0);
-                file->putchar(batch.boundsvalid ? 1 : 0);
-                file->putlil<uint>(uint(batch.vertices.size()));
-                file->putlil<uint>(uint(batch.indices.size()));
-                writestatistics(file, batch.stats);
-                writevec(file, batch.boundsmin);
-                writevec(file, batch.boundsmax);
-                for(size_t i = 0; i < batch.vertices.size(); ++i)
-                {
-                    const ::vertex &vertex = batch.vertices[i];
-                    writevec(file, vertex.pos);
-                    file->write(&vertex.norm, sizeof(vertex.norm));
-                    writevec(file, vertex.tc);
-                    file->write(&vertex.tangent, sizeof(vertex.tangent));
-                    writevec(file, batch.bases[i]);
-                }
-                for(size_t i = 0; i < batch.indices.size(); ++i) file->putlil<uint>(batch.indices[i]);
-            }
-
-            static bool validbatchgeometry(int sourceindices, int sourcevertices, int debugstate, const std::vector<::vertex> &vertices,
-                                           const std::vector<vec> &bases, const std::vector<uint> &indices)
-            {
-                if(sourceindices < 0 || sourcevertices < 0 || indices.size()%3 || vertices.size() != bases.size() ||
-                   debugstate < DEBUG_INELIGIBLE || debugstate > DEBUG_FAILED)
-                    return false;
-                for(size_t i = 0; i < vertices.size(); ++i)
-                {
-                    const ::vertex &vertex = vertices[i];
-                    const vec &base = bases[i];
-                    loopk(3) if(!std::isfinite(vertex.pos[k]) || !std::isfinite(vertex.tc[k]) || !std::isfinite(base[k])) return false;
-                }
-                for(size_t i = 0; i < indices.size(); ++i)
-                {
-                    uint index = indices[i];
-                    if(index&0x80000000U)
-                    {
-                        if((index&0x7FFFFFFFU) >= vertices.size()) return false;
-                    }
-                    else if(index >= uint(sourcevertices)) return false;
-                }
-                return true;
-            }
-
-            static bool validcachedbatch(const cachedbatch &batch)
-            {
-                if(!validbatchgeometry(batch.sourceindices, batch.sourcevertices, batch.debugstate, batch.vertices, batch.bases, batch.indices) ||
-                   !std::isfinite(batch.stats.mindisplacement) || !std::isfinite(batch.stats.maxdisplacement)) return false;
-                if(batch.boundsvalid) loopk(3)
-                    if(!std::isfinite(batch.boundsmin[k]) || !std::isfinite(batch.boundsmax[k]) || batch.boundsmin[k] > batch.boundsmax[k])
-                        return false;
-                return true;
-            }
-
-            static bool readcachedbatch(stream *file, cachedbatch &batch)
-            {
-                uint numvertices = 0, numindices = 0;
-                int adaptive = file->getchar(), boundsvalid = file->getchar();
-                if(adaptive < 0 || boundsvalid < 0) return false;
-                batch.adaptive = adaptive != 0;
-                batch.boundsvalid = boundsvalid != 0;
-                if(!readlittle(file, numvertices) || !readlittle(file, numindices) || numvertices > 1U<<24 || numindices > 1U<<27 ||
-                   numindices%3 || !readstatistics(file, batch.stats) || !readvec(file, batch.boundsmin) || !readvec(file, batch.boundsmax))
-                    return false;
-                batch.vertices.resize(numvertices);
-                batch.bases.resize(numvertices);
-                batch.indices.resize(numindices);
-                for(uint i = 0; i < numvertices; ++i)
-                {
-                    ::vertex &vertex = batch.vertices[i];
-                    if(!readvec(file, vertex.pos) || file->read(&vertex.norm, sizeof(vertex.norm)) != sizeof(vertex.norm) ||
-                       !readvec(file, vertex.tc) || file->read(&vertex.tangent, sizeof(vertex.tangent)) != sizeof(vertex.tangent) ||
-                       !readvec(file, batch.bases[i])) return false;
-                    vertex.basepos = batch.bases[i];
-                }
-                for(uint i = 0; i < numindices; ++i) if(!readlittle(file, batch.indices[i])) return false;
-                return validcachedbatch(batch);
-            }
-
-            static bool getadmfilename(const char *map, char *filename)
-            {
-                if((!map || !*map) && pendingmapname[0]) map = pendingmapname;
-                if(!map || !*map) map = game::getclientmap();
-                if(!map || !*map) return false;
-                string pakname, mapname, cfgname;
-                getmapfilenames(map, NULL, pakname, mapname, cfgname);
-                nformatstring(filename, MAXSTRLEN, "sauerract/maps/%s.adm", mapname);
-                path(filename);
-                return true;
-            }
-
-            static bool loadadm(const char *map)
-            {
-                string filename;
-                if(!getadmfilename(map, filename)) return false;
-                stream *file = opengzfile(filename, "rb");
-                if(!file) return false;
-                char magic[4];
-                ushort version = 0;
-                int savedworld = 0, savedmaxtris = 0;
-                float savederror = 0, savedfilter = 0;
-                uint count = 0;
-                bool valid = file->read(magic, sizeof(magic)) == sizeof(magic) && !memcmp(magic, "OADM", 4) && readlittle(file, version) &&
-                             readlittle(file, savedworld) && readlittle(file, savederror) && readlittle(file, savedfilter) &&
-                             readlittle(file, savedmaxtris) && readlittle(file, count) && version == 1 && savedworld == worldsize &&
-                             savederror == adaptivemesherror && savedfilter == adaptivemeshfilter && savedmaxtris == adaptivemeshmaxtris &&
-                             count <= 1U<<20;
-                loadedbatches.clear();
-                if(valid)
-                {
-                    loadedbatches.resize(count);
-                    for(uint i = 0; i < count; ++i)
-                    {
-                        cachedbatch &batch = loadedbatches[i];
-                        ullong signature = 0;
-                        valid = readlittle(file, signature) && readlittle(file, batch.sourceindices) &&
-                                readlittle(file, batch.sourcevertices) && readlittle(file, batch.debugstate) &&
-                                batch.sourceindices >= 0 && batch.sourcevertices >= 0 && readcachedbatch(file, batch);
-                        batch.signature = uint64_t(signature);
-                        if(!valid) break;
-                    }
-                }
-                delete file;
-                if(!valid)
-                {
-                    loadedbatches.clear();
-                    conoutf(CON_WARN, "adaptive mesh: ignored invalid cache %s", filename);
-                    return false;
-                }
-                conoutf(CON_INFO, "adaptive mesh: loaded %d cached batches from %s", int(loadedbatches.size()), filename);
-                return true;
-            }
-
-            static stream::offset saveadm(const char *map)
-            {
-                string filename;
-                if(!getadmfilename(map, filename)) return -1;
-                defformatstring(tempname, "%s.tmp", filename);
-                for(size_t i = 0; i < mapbatches.size(); ++i) if(!validcachedbatch(mapbatches[i]))
-                {
-                    conoutf(CON_ERROR, "adaptive mesh: refusing to serialize invalid batch %d", int(i));
-                    return -1;
-                }
-                stream *file = opengzfile(tempname, "wb");
-                if(!file)
-                {
-                    conoutf(CON_ERROR, "adaptive mesh: unable to open temporary ADM %s for writing", tempname);
-                    return -1;
-                }
-                file->write("OADM", 4);
-                file->putlil<ushort>(1);
-                file->putlil<int>(worldsize);
-                file->putlil<float>(adaptivemesherror);
-                file->putlil<float>(adaptivemeshfilter);
-                file->putlil<int>(adaptivemeshmaxtris);
-                file->putlil<uint>(uint(mapbatches.size()));
-                for(size_t i = 0; i < mapbatches.size(); ++i) writecachedbatch(file, mapbatches[i]);
-                bool written = file->flush();
-                delete file;
-                string source, destination;
-                copystring(source, findfile(tempname, "wb"));
-                copystring(destination, findfile(filename, "wb"));
-                bool replaced = false;
-                if(written)
-                {
-#ifdef WIN32
-                    replaced = MoveFileExA(source, destination, MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH) != 0;
-#else
-                    replaced = rename(source, destination) == 0;
-#endif
-                }
-                if(!replaced)
-                {
-                    ::remove(source);
-                    conoutf(CON_ERROR, "adaptive mesh: unable to save %s; original retained", filename);
-                    return -1;
-                }
-                stream *saved = openrawfile(filename, "rb");
-                stream::offset size = saved ? saved->size() : stream::offset(-1);
-                delete saved;
-                if(size >= 0) conoutf(CON_INFO, "adaptive mesh: saved %s", filename);
-                else conoutf(CON_ERROR, "adaptive mesh: saved ADM could not be reopened: %s", filename);
-                return size;
-            }
+            deferred = defer;
         }
 
-        void setmapname(const char *map)
+        void beginbuild()
         {
-            copystring(pendingmapname, map ? map : "");
+            invalidate();
+            buildstats = cachestatistics();
+            buildstats.start = SDL_GetTicks();
+            builddisplacementmargin = 0;
+            bakecanceled = false;
         }
 
-        void defermapbake(bool defer)
+        void endbuild()
         {
-            mapbakedeferred = defer;
+            buildstats.elapsed = SDL_GetTicks() - buildstats.start;
+            pruneacmcache();
+            if(adaptivemeshdebug && conforming()) reportacmstatistics();
         }
 
-        void beginmapbake(const char *map)
+        void beginworld(vector<::vertex> &vertices)
         {
-            materialmeshes.clear();
-            mapbatches.clear();
-            loadedbatchcursor = 0;
-            mapbakecanceled = false;
-            mapworkerpeak = maphmmmillis = mapworldmillis = mapseammillis = mapfinalizemillis = 0;
-            mapbakestart = getclockmillis();
-            string filename;
-            mapbakeactive = ::adaptivemesh && !mapbakedeferred && getadmfilename(map, filename);
-            mapcacheusable = mapbakeactive && loadadm(map);
-        }
-
-        void endmapbake(const char *map)
-        {
-            if(!mapbakeactive) return;
-            int serializestart = getclockmillis();
-            stream::offset filesize = -1;
-            bool completecache = mapcacheusable && loadedbatchcursor == loadedbatches.size() && mapbatches.size() == loadedbatches.size();
-            bool writesidecar = adaptivemeshwriteadm != 0;
-            if(!mapbakecanceled && !completecache && writesidecar) filesize = saveadm(map);
-            else if(completecache)
-            {
-                string filename;
-                if(getadmfilename(map, filename))
-                {
-                    stream *file = openrawfile(filename, "rb");
-                    filesize = file ? file->size() : stream::offset(-1);
-                    delete file;
-                }
-            }
-            int serializationmillis = max(getclockmillis() - serializestart, 0), totalmillis = max(getclockmillis() - mapbakestart, 0);
-            size_t vertices = 0, triangles = 0;
-            for(size_t i = 0; i < mapbatches.size(); ++i)
-            {
-                vertices += mapbatches[i].vertices.size();
-                triangles += mapbatches[i].stats.adaptivetriangles;
-            }
-            if(mapbakecanceled) conoutf(CON_WARN, "adaptive mesh: map bake cancelled; existing ADM retained");
-            else if(completecache)
-            {
-                if(filesize >= 0)
-                    conoutf(CON_INFO, "adaptive mesh cache: reused %d vertices and %d triangles from ADM %.3f MiB", int(vertices), int(triangles),
-                            filesize/(1024.0f*1024.0f));
-                else conoutf(CON_ERROR, "adaptive mesh: loaded ADM could not be reopened for its file size");
-            }
-            else
-            {
-                conoutf(CON_INFO, "adaptive mesh bake: %d workers, HMM %d ms, world %d ms, seams %d ms, finalization %d ms, "
-                        "serialization %d ms, total %d ms", mapworkerpeak, maphmmmillis, mapworldmillis, mapseammillis,
-                        mapfinalizemillis, serializationmillis, totalmillis);
-                if(!writesidecar)
-                    conoutf(CON_INFO, "adaptive mesh bake: %d vertices, %d triangles (ADM writing disabled)", int(vertices), int(triangles));
-                else if(filesize >= 0)
-                    conoutf(CON_INFO, "adaptive mesh bake: %d vertices, %d triangles, ADM %.3f MiB", int(vertices), int(triangles),
-                            filesize/(1024.0f*1024.0f));
-                else conoutf(CON_ERROR, "adaptive mesh: geometry generation completed, but the ADM sidecar was not saved");
-            }
-            loadedbatches.clear();
-            mapbatches.clear();
-            mapcacheusable = false;
-        }
-
-        void beginworld()
-        {
-            worldboundsvalid = false;
+            loopv(vertices) vertices[i].basepos = vertices[i].pos;
+            regionbasevertices = vertices.length();
             worldstats.reset();
             worldboundaries.clear();
-            worldbatches.clear();
-            worldbasevertices.clear();
-            worldsourcevertices = 0;
+            surfaces.clear();
+            regionsources.clear();
+            regionindices = 0;
         }
 
         void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<uint> &indices)
         {
-            if(!::adaptivemesh || mapbakedeferred || indices.empty()) return;
-            bool cachehit = false;
-            const VSlot *primary = projectionvslot(vslot, layer, layermask, NULL, &cachehit, false);
-            float coverage = 0.0f;
-            int validsurfaces = 0;
-            for(int i = 0; primary && i + 2 < indices.length(); i += 3)
-            {
-                if(!vertices.inrange(size_t(indices[i])) || !vertices.inrange(size_t(indices[i + 1])) ||
-                   !vertices.inrange(size_t(indices[i + 2])))
-                    continue;
-                const ::vertex &a = vertices[indices[i]], &b = vertices[indices[i + 1]], &c = vertices[indices[i + 2]];
-                int dimension = clamp(int(a.tc.z), 0, 2);
-                float area = 0.5f*fabsf(uvarea(materialuv(*primary, a.pos, dimension), materialuv(*primary, b.pos, dimension),
-                                                materialuv(*primary, c.pos, dimension)));
-                if(!std::isfinite(area) || area <= 1e-10f) continue;
-                coverage += area;
-                validsurfaces++;
-            }
-            bool valid = primary && validsurfaces > 0 && std::isfinite(coverage) && coverage > 1e-10f;
-            worldsourcevertices = max(worldsourcevertices, vertices.length());
-            worldbatches.push_back(batchrequest(vslot, layer, layermask, vertices, indices, coverage, valid, cachehit));
-            batchrequest &request = worldbatches.back();
-            request.signature = batchsignature(vslot, layer, layermask, vertices, indices, primary);
-            if(mapcacheusable)
-            {
-                if(loadedbatchcursor < loadedbatches.size())
-                {
-                    const cachedbatch &cached = loadedbatches[loadedbatchcursor++];
-                    if(cached.signature == request.signature && cached.sourceindices == request.sourceindices &&
-                       cached.sourcevertices == request.sourcevertices)
-                        loadcachedbatch(request, cached);
-                    else mapcacheusable = false;
-                }
-                else mapcacheusable = false;
-            }
+            if(!conforming() || bakecanceled || indices.empty()) return;
+            surfaces.push_back({ &vslot, layer, layermask, &vertices, &indices });
+        }
 
-            if(layermask&LAYER_BOTTOM && layer) return;
-            const VSlot *base, *secondary;
-            materiallayers(vslot, layer, layermask, base, secondary);
-            (void)secondary;
+        static void registerboundaries(const surfaceregistration &surface)
+        {
+            if(surface.layermask&LAYER_BOTTOM && surface.layer) return;
+            const vector<::vertex> &vertices = *surface.vertices;
+            const vector<uint> &indices = *surface.indices;
+            const VSlot *primary = projectionvslot(*surface.vslot, surface.layer, surface.layermask);
             boundaryincident material;
-            material.slot = primary ? primary->slot : base->slot;
+            material.source = primary ? regionsources.at(primary).get() : NULL;
             material.adaptive = primary && displacementparams(*primary, material.scale, material.bias);
 
             typedef std::pair<uint, uint> indexededge;
@@ -1926,7 +1820,14 @@ namespace renderer
 
         void prepareworld()
         {
-            int seamstart = getclockmillis();
+            for(const surfaceregistration &surface : surfaces)
+            {
+                preparevslot(*surface.vslot);
+                if(surface.layer) preparevslot(*surface.layer);
+            }
+            generateheightmaps();
+            if(bakecanceled) return;
+            for(const surfaceregistration &surface : surfaces) registerboundaries(surface);
             for(std::map<boundarykey, boundaryinfo>::iterator entry = worldboundaries.begin(); entry != worldboundaries.end(); ++entry)
             {
                 boundaryinfo &boundary = entry->second;
@@ -1935,9 +1836,10 @@ namespace renderer
                 if(boundary.incidents.size() == 2)
                 {
                     const boundaryincident &a = boundary.incidents[0], &b = boundary.incidents[1];
-                    bool materialmatch = a.adaptive && b.adaptive && a.slot == b.slot && fabsf(a.scale - b.scale) <= 1e-6f &&
+                    bool materialmatch = a.adaptive && b.adaptive && a.source == b.source && fabsf(a.scale - b.scale) <= 1e-6f &&
                                          fabsf(a.bias - b.bias) <= 1e-6f;
-                    bool uvmatch = closeuv(a.uv[0], b.uv[0]) && closeuv(a.uv[1], b.uv[1]);
+                    vec2 delta = vec2(a.uv[0]).sub(b.uv[0]), period(roundf(delta.x), roundf(delta.y));
+                    bool uvmatch = closeuv(a.uv[0], vec2(b.uv[0]).add(period)) && closeuv(a.uv[1], vec2(b.uv[1]).add(period));
                     bool coplanar = a.normal.squaredlen() > 1e-20f && b.normal.squaredlen() > 1e-20f && a.normal.dot(b.normal) >= 0.999f;
                     if(materialmatch && uvmatch && coplanar) boundary.policy = BOUNDARY_CONTINUOUS;
                     else
@@ -1948,31 +1850,20 @@ namespace renderer
                 }
                 if(boundary.policy == BOUNDARY_ATTENUATE) worldstats.constrainededges++;
             }
-            mapseammillis += max(getclockmillis() - seamstart, 0);
-            bakeworld();
         }
 
-        static bool generatebatch(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<uint> &indices, int maxindices,
-                                  int &debugstate)
+        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<uint> &indices,
+                         vector<uint> &originalindices, int maxindices, int &debugstate)
         {
-            worldstatistics &stats = activegeneration ? activegeneration->stats : worldstats;
-            std::vector<basevertex> &basevertices = activegeneration ? activegeneration->basevertices : worldbasevertices;
-            bool &boundsvalid = activegeneration ? activegeneration->boundsvalid : worldboundsvalid;
-            vec &boundsmin = activegeneration ? activegeneration->boundsmin : worldboundsmin,
-                &boundsmax = activegeneration ? activegeneration->boundsmax : worldboundsmax;
+            worldstatistics &stats = worldstats;
             debugstate = DEBUG_INELIGIBLE;
-            if(indices.empty()) return false;
+            if(!conforming() || bakecanceled || indices.empty()) return false;
+            maxindices = min(maxindices, int(regionindexlimit - regionindices));
 
             int start = getclockmillis(), originaltriangles = indices.length()/3, eligibilityreason = worldstatistics::REASON_NONE;
             stats.sourcebatches++;
             stats.surfaces += originaltriangles;
             stats.originaltriangles += originaltriangles;
-            bool cachehit = false;
-            for(size_t i = 0; i < worldbatches.size(); ++i) if(worldbatches[i].indices == &indices)
-            {
-                cachehit = worldbatches[i].cachehit;
-                break;
-            }
             const VSlot *primary = projectionvslot(vslot, layer, layermask, &eligibilityreason);
             if(!primary)
             {
@@ -1983,7 +1874,6 @@ namespace renderer
             }
 
             stats.heightmappedsurfaces += originaltriangles;
-            materialmesh &material = loadmaterialmesh(*primary);
             float amplitudescale, amplitudebias;
             if(!displacementparams(*primary, amplitudescale, amplitudebias))
             {
@@ -1994,29 +1884,22 @@ namespace renderer
                 return false;
             }
 
-            const mesh &geometry = budgetmesh(material, adaptivemeshmaxtris);
-            if(geometry.indices.empty())
-            {
-                stats.failedsurfaces += originaltriangles;
-                stats.reasons[worldstatistics::REASON_HEIGHTMAP_LOAD] += originaltriangles;
-                debugstate = DEBUG_FAILED;
-                reportbatchfailure(*primary, originaltriangles, worldstatistics::REASON_HEIGHTMAP_LOAD, true);
-                return false;
-            }
-
+            const sourcemesh &geometry = *regionsources.at(primary);
             std::vector<::vertex> projectedvertices;
-            std::vector<vec> projectedbases;
             std::vector<uint> projectedindices;
             std::vector<uint> fallbackindices;
             std::map<projectedkey, uint> vertexmap;
-            projectedvertices.reserve(size_t(originaltriangles)*geometry.vertices.size());
-            projectedindices.reserve(min(size_t(maxindices), size_t(originaltriangles)*geometry.indices.size()));
+            std::vector<clipvertex> polygon, scratch;
+            std::vector<uint> polygonindices;
+            std::vector<bool> polygonconstraints;
+            int sourceindices = indices.length();
+            uint64_t remainingvisits = trianglevisitlimit;
             int appliedsources = 0, failedsources = 0;
 
             for(int sourceindex = 0; sourceindex < originaltriangles; ++sourceindex)
             {
-                if(activegeneration && bakecanceled) return false;
                 int sourceoffset = sourceindex*3, failurereason = worldstatistics::REASON_NONE;
+                size_t remainingindices = sourceindices - sourceoffset - 3;
                 size_t vertexstart = projectedvertices.size(), indexstart = projectedindices.size();
                 int constrainedstart = stats.constrainedvertices, transitionstart = stats.transitiontriangles;
                 std::vector<projectedkey> addedkeys;
@@ -2034,8 +1917,10 @@ namespace renderer
                     int dimension = clamp(int(source[0]->tc.z), 0, 2);
                     loopk(3) sourceuv[k] = materialuv(*primary, source[k]->pos, dimension);
                     float area = uvarea(sourceuv[0], sourceuv[1], sourceuv[2]);
-                    loopk(3) if(!std::isfinite(sourceuv[k].x) || !std::isfinite(sourceuv[k].y)) failurereason = worldstatistics::REASON_INVALID_UV;
-                    if(!std::isfinite(area) || fabsf(area) <= 1e-10f) failurereason = worldstatistics::REASON_INVALID_UV;
+                    loopk(3) if(!finitefloat(sourceuv[k].x) || !finitefloat(sourceuv[k].y) ||
+                               fabsf(sourceuv[k].x) > (1 << 20) || fabsf(sourceuv[k].y) > (1 << 20))
+                        failurereason = worldstatistics::REASON_INVALID_UV;
+                    if(!finitefloat(area) || fabsf(area) <= 1e-10f) failurereason = worldstatistics::REASON_INVALID_UV;
                 }
 
                 if(failurereason == worldstatistics::REASON_NONE)
@@ -2046,28 +1931,29 @@ namespace renderer
                     int minx = int(floorf(uvmin.x)), maxx = max(int(ceilf(uvmax.x)) - 1, int(floorf(uvmin.x))),
                         miny = int(floorf(uvmin.y)), maxy = max(int(ceilf(uvmax.y)) - 1, int(floorf(uvmin.y)));
 
+                    uint64_t tiles = uint64_t(maxx - minx + 1)*(maxy - miny + 1), meshtriangles = geometry.indices.size()/3;
+                    if(tiles > remainingvisits/meshtriangles) failurereason = worldstatistics::REASON_INDEX_LIMIT;
+                    else remainingvisits -= tiles*meshtriangles;
+
                     for(int tiley = miny; tiley <= maxy && failurereason == worldstatistics::REASON_NONE; ++tiley)
                         for(int tilex = minx; tilex <= maxx && failurereason == worldstatistics::REASON_NONE; ++tilex)
                             for(size_t meshindex = 0; meshindex + 2 < geometry.indices.size(); meshindex += 3)
                             {
-                                std::vector<clipvertex> polygon;
-                                polygon.reserve(6);
+                                polygon.clear();
                                 loopk(3)
                                 {
-                                    const renderer::adaptivemesh::vertex &input = geometry.vertices[geometry.indices[meshindex + k]];
-                                    polygon.push_back(clipvertex(vec2(input.texcoord).add(vec2(float(tilex), float(tiley))), input.height));
+                                    const sourcemesh::vertex &input = geometry.vertices[geometry.indices[meshindex + k]];
+                                    polygon.push_back(clipvertex(vec2(input.uv).add(vec2(float(tilex), float(tiley))), input.height));
                                 }
                                 loopk(3)
                                 {
-                                    clipedge(polygon, sourceuv[k], sourceuv[(k + 1)%3], winding);
+                                    clipedge(polygon, scratch, sourceuv[k], sourceuv[(k + 1)%3], winding);
                                     if(polygon.size() < 3) break;
                                 }
                                 if(polygon.size() < 3) continue;
 
-                                std::vector<uint> polygonindices;
-                                std::vector<bool> polygonconstraints;
-                                polygonindices.reserve(polygon.size());
-                                polygonconstraints.reserve(polygon.size());
+                                polygonindices.clear();
+                                polygonconstraints.clear();
                                 for(size_t polygonindex = 0; polygonindex < polygon.size(); ++polygonindex)
                                 {
                                     const clipvertex &clipped = polygon[polygonindex];
@@ -2080,8 +1966,8 @@ namespace renderer
                                     ::vertex output;
                                     output.pos = vec(source[0]->pos).mul(weights.x).add(vec(source[1]->pos).mul(weights.y))
                                         .add(vec(source[2]->pos).mul(weights.z));
-                                    vec baseposition(output.pos);
-                                    bool constrained = constrainvertex(output.pos, source) || repeatboundary(clipped.uv, geometry);
+                                    output.basepos = output.pos;
+                                    bool constrained = constrainvertex(output.pos, source);
                                     vec displacementnormal = decodednormal(source[0]->norm).mul(weights.x)
                                         .add(decodednormal(source[1]->norm).mul(weights.y)).add(decodednormal(source[2]->norm).mul(weights.z));
                                     if(displacementnormal.squaredlen() <= 1e-20f)
@@ -2104,11 +1990,15 @@ namespace renderer
                                         polygonconstraints.push_back(constrained);
                                         continue;
                                     }
+                                    if(size_t(vertices.length()) + projectedvertices.size() >= regionvertexlimit)
+                                    {
+                                        failurereason = worldstatistics::REASON_VERTEX_LIMIT;
+                                        break;
+                                    }
                                     output.norm = source[0]->norm;
                                     output.tangent = source[0]->tangent;
                                     uint outputindex = uint(projectedvertices.size());
                                     projectedvertices.push_back(output);
-                                    projectedbases.push_back(baseposition);
                                     vertexmap[key] = outputindex;
                                     addedkeys.push_back(key);
                                     polygonindices.push_back(outputindex);
@@ -2126,7 +2016,7 @@ namespace renderer
                                     sourcenormal.cross(vec(source[1]->pos).sub(source[0]->pos), vec(source[2]->pos).sub(source[0]->pos));
                                     if(generatednormal.squaredlen() <= 1e-16f) continue;
                                     if(generatednormal.dot(sourcenormal) < 0.0f) swap(triangle[1], triangle[2]);
-                                    if(projectedindices.size() + fallbackindices.size() + 3 > size_t(maxindices))
+                                    if(projectedindices.size() + fallbackindices.size() + 3 + remainingindices > size_t(maxindices))
                                     {
                                         failurereason = worldstatistics::REASON_INDEX_LIMIT;
                                         break;
@@ -2147,7 +2037,6 @@ namespace renderer
                 {
                     for(size_t i = 0; i < addedkeys.size(); ++i) vertexmap.erase(addedkeys[i]);
                     projectedvertices.resize(vertexstart);
-                    projectedbases.resize(vertexstart);
                     projectedindices.resize(indexstart);
                     stats.constrainedvertices = constrainedstart;
                     stats.transitiontriangles = transitionstart;
@@ -2156,7 +2045,7 @@ namespace renderer
                     stats.fallbacktriangles++;
                     stats.reasons[failurereason]++;
                     failedsources++;
-                    if(adaptivemeshdebug >= 1 && !activegeneration)
+                    if(adaptivemeshdebug >= 2)
                         conoutf(CON_WARN, "adaptive surface: vslot %d slot %d triangle %d failed: %s, UV [%.6g %.6g]-[%.6g %.6g]",
                                 primary->index, primary->slot ? primary->slot->index : -1, sourceindex, reasonname(failurereason),
                                 uvmin.x, uvmin.y, uvmax.x, uvmax.y);
@@ -2165,7 +2054,7 @@ namespace renderer
                 {
                     appliedsources++;
                     stats.adaptedsurfaces++;
-                    if(adaptivemeshdebug >= 1 && !activegeneration)
+                    if(adaptivemeshdebug >= 2)
                     {
                         const vec &first = projectedvertices[projectedindices[indexstart]].pos;
                         vec projectedmin(first), projectedmax(first);
@@ -2174,15 +2063,18 @@ namespace renderer
                             projectedmin.min(projectedvertices[projectedindices[i]].pos);
                             projectedmax.max(projectedvertices[projectedindices[i]].pos);
                         }
-                        conoutf(CON_INFO, "adaptive surface: vslot %d slot %d triangle %d applied, cache %s, UV [%.6g %.6g]-[%.6g %.6g], "
+                        conoutf(CON_INFO, "adaptive surface: vslot %d slot %d triangle %d applied, UV [%.6g %.6g]-[%.6g %.6g], "
                                 "bounds [%.6g %.6g %.6g]-[%.6g %.6g %.6g], %d triangles", primary->index,
-                                primary->slot ? primary->slot->index : -1, sourceindex, cachehit ? "hit" : "miss", uvmin.x, uvmin.y, uvmax.x,
+                                primary->slot ? primary->slot->index : -1, sourceindex, uvmin.x, uvmin.y, uvmax.x,
                                 uvmax.y, projectedmin.x, projectedmin.y, projectedmin.z, projectedmax.x, projectedmax.y, projectedmax.z,
                                 int((projectedindices.size() - indexstart)/3));
                     }
                 }
             }
 
+            size_t workingbytes = projectedvertices.capacity()*sizeof(::vertex) +
+                                  (projectedindices.capacity() + fallbackindices.capacity())*sizeof(uint);
+            buildstats.peakprojection = max(buildstats.peakprojection, workingbytes);
             if(!appliedsources)
             {
                 debugstate = DEBUG_FAILED;
@@ -2204,33 +2096,17 @@ namespace renderer
 
             generateframes(projectedvertices, projectedindices);
             int vertexbase = vertices.length();
-            for(size_t i = 0; i < projectedvertices.size(); ++i)
-            {
-                vertices.add(projectedvertices[i]);
-                basevertices.push_back(basevertex(vertexbase + int(i), projectedbases[i]));
-            }
-            indices.setsize(0);
+            for(const ::vertex &vertex : projectedvertices) vertices.add(vertex);
+            originalindices.move(indices);
             for(size_t i = 0; i < projectedindices.size(); ++i) indices.add(uint(vertexbase) + projectedindices[i]);
             for(size_t i = 0; i < fallbackindices.size(); ++i) indices.add(fallbackindices[i]);
 
             debugstate = failedsources ? DEBUG_PARTIAL : DEBUG_APPLIED;
             if(failedsources) stats.partialbatches++;
+            regionindices += indices.length();
             stats.adaptivetriangles += int(projectedindices.size()/3);
             stats.generationmillis += max(getclockmillis() - start, 0);
             stats.memorybytes += projectedvertices.size()*sizeof(::vertex) + projectedindices.size()*sizeof(uint);
-            for(size_t i = 0; i < projectedvertices.size(); ++i)
-            {
-                if(!boundsvalid)
-                {
-                    boundsmin = boundsmax = projectedvertices[i].pos;
-                    boundsvalid = true;
-                }
-                else
-                {
-                    boundsmin.min(projectedvertices[i].pos);
-                    boundsmax.max(projectedvertices[i].pos);
-                }
-            }
             float displacementa = geometry.minheight*amplitudescale + amplitudebias,
                   displacementb = geometry.maxheight*amplitudescale + amplitudebias;
             if(stats.adaptedsurfaces == appliedsources)
@@ -2246,364 +2122,9 @@ namespace renderer
             return true;
         }
 
-        namespace
+        void endworld(const vector<::vertex> &vertices, vtxarray *va)
         {
-            static Uint32 bakeprogresstimer(Uint32 interval, void *param)
-            {
-                checkbakeprogress = true;
-                return interval;
-            }
-
-            static void showbakeprogress(int processed, int surfaces, int vertices, int triangles)
-            {
-                int total = baketotaljobs, elapsed = max(getclockmillis() - bakestartmillis, 0);
-                float progress = total ? clamp(processed/float(total), 0.0f, 1.0f) : 1.0f;
-                int remaining = processed > 0 ? int((double(elapsed)*(total - processed))/processed) : 0;
-                defformatstring(text, "%d%% - %d workers, %d of %d surfaces, %d vertices, %d triangles, %.1fs elapsed, %.1fs remaining",
-                                int(progress*100), bakeworkers, surfaces, baketotalsurfaces, vertices, triangles, elapsed/1000.0f,
-                                remaining/1000.0f);
-                renderprogress(progress, text);
-                if(interceptkey(SDLK_ESCAPE)) bakecanceled = true;
-                checkbakeprogress = false;
-            }
-
-            struct hmmworker
-            {
-                SDL_Thread *thread;
-
-                hmmworker() : thread(NULL) {}
-
-                bool next()
-                {
-                    SDL_LockMutex(bakemutex);
-                    if(bakecanceled || hmmqueue.empty())
-                    {
-                        SDL_UnlockMutex(bakemutex);
-                        return false;
-                    }
-                    int materialindex = hmmqueue.back();
-                    hmmqueue.pop_back();
-                    SDL_UnlockMutex(bakemutex);
-                    generationcontext context;
-                    activegeneration = &context;
-                    generatematerialmesh(materialmeshes[materialindex]);
-                    activegeneration = NULL;
-                    SDL_LockMutex(bakemutex);
-                    hmmprocessed++;
-                    SDL_UnlockMutex(bakemutex);
-                    return !bakecanceled;
-                }
-
-                static int run(void *data)
-                {
-                    hmmworker *worker = (hmmworker *)data;
-                    while(worker->next());
-                    return 0;
-                }
-            };
-
-            static void generateheightmaps(int workers)
-            {
-                hmmqueue.clear();
-                for(int i = int(materialmeshes.size()) - 1; i >= 0; --i)
-                    if(materialmeshes[i].loaded && !materialmeshes[i].generated) hmmqueue.push_back(i);
-                if(hmmqueue.empty()) return;
-                hmmprocessed = 0;
-                hmmtotal = int(hmmqueue.size());
-                int count = min(workers, int(hmmqueue.size()));
-                renderprogress(0, "triangulating adaptive heightmaps");
-                if(count <= 1)
-                {
-                    hmmworker worker;
-                    while(worker.next());
-                }
-                else
-                {
-                    vector<hmmworker *> workers;
-                    loopi(count)
-                    {
-                        hmmworker *worker = workers.add(new hmmworker);
-                        worker->thread = SDL_CreateThread(hmmworker::run, "adaptive HMM bake", worker);
-                    }
-                    while(!bakecanceled)
-                    {
-                        SDL_Delay(50);
-                        SDL_LockMutex(bakemutex);
-                        int processed = hmmprocessed;
-                        SDL_UnlockMutex(bakemutex);
-                        float progress = hmmtotal ? processed/float(hmmtotal) : 1.0f;
-                        defformatstring(text, "triangulating heightmaps: %d of %d (%d workers)", processed, hmmtotal, count);
-                        renderprogress(progress, text);
-                        if(interceptkey(SDLK_ESCAPE)) bakecanceled = true;
-                        if(processed >= hmmtotal) break;
-                    }
-                    if(bakecanceled)
-                    {
-                        SDL_LockMutex(bakemutex);
-                        hmmqueue.clear();
-                        SDL_UnlockMutex(bakemutex);
-                    }
-                    loopv(workers) SDL_WaitThread(workers[i]->thread, NULL);
-                    workers.deletecontents();
-                }
-            }
-
-            struct bakeworker
-            {
-                SDL_Thread *thread;
-                vector<::vertex> vertices;
-                vector<uint> indices;
-
-                bakeworker() : thread(NULL) {}
-
-                bool next()
-                {
-                    SDL_LockMutex(bakemutex);
-                    if(bakecanceled || bakequeue.empty())
-                    {
-                        SDL_UnlockMutex(bakemutex);
-                        return false;
-                    }
-                    int requestindex = bakequeue.back();
-                    bakequeue.pop_back();
-                    SDL_UnlockMutex(bakemutex);
-
-                    batchrequest &request = worldbatches[requestindex];
-                    vertices = *request.vertices;
-                    indices = *request.indices;
-                    generationcontext context;
-                    activegeneration = &context;
-                    bool adaptive = generatebatch(*request.vslot, request.layer, request.layermask, vertices, indices, INT_MAX, request.debugstate);
-                    activegeneration = NULL;
-
-                    request.stats = context.stats;
-                    request.boundsvalid = context.boundsvalid;
-                    request.boundsmin = context.boundsmin;
-                    request.boundsmax = context.boundsmax;
-                    request.adaptive = adaptive && !bakecanceled;
-                    if(request.adaptive)
-                    {
-                        request.generatedvertices.assign(vertices.getbuf() + request.sourcevertices, vertices.getbuf() + vertices.length());
-                        request.generatedbases.resize(request.generatedvertices.size());
-                        for(size_t i = 0; i < request.generatedvertices.size(); ++i) request.generatedbases[i] = request.generatedvertices[i].pos;
-                        for(size_t i = 0; i < context.basevertices.size(); ++i)
-                        {
-                            int index = context.basevertices[i].index - request.sourcevertices;
-                            if(index >= 0 && size_t(index) < request.generatedbases.size())
-                                request.generatedbases[index] = context.basevertices[i].base;
-                        }
-                        request.generatedindices.reserve(indices.length());
-                        loopv(indices)
-                        {
-                            uint index = indices[i];
-                            request.generatedindices.push_back(index >= uint(request.sourcevertices) ?
-                                                               0x80000000U | (index - request.sourcevertices) : index);
-                        }
-                    }
-                    if(request.adaptive && !validbatchgeometry(request.sourceindices, request.sourcevertices, request.debugstate,
-                                                               request.generatedvertices, request.generatedbases, request.generatedindices))
-                    {
-                        request.generatedvertices.clear();
-                        request.generatedbases.clear();
-                        request.generatedindices.clear();
-                        request.adaptive = false;
-                        request.debugstate = DEBUG_FAILED;
-                    }
-                    request.complete = !bakecanceled;
-
-                    SDL_LockMutex(bakemutex);
-                    bakeprocessed++;
-                    bakeprocessedsurfaces += request.sourceindices/3;
-                    bakevertices += int(request.generatedvertices.size());
-                    baketriangles += int(request.generatedindices.size()/3);
-                    SDL_UnlockMutex(bakemutex);
-                    return !bakecanceled;
-                }
-
-                static int run(void *data)
-                {
-                    bakeworker *worker = (bakeworker *)data;
-                    while(worker->next());
-                    return 0;
-                }
-            };
-
-            static void bakeworld()
-            {
-                if(!::adaptivemesh || mapbakedeferred || worldbatches.empty()) return;
-                if(!bakemutex) bakemutex = SDL_CreateMutex();
-                bakequeue.clear();
-                for(int i = int(worldbatches.size()) - 1; i >= 0; --i) if(!worldbatches[i].complete) bakequeue.push_back(i);
-                if(bakequeue.empty()) return;
-                std::sort(bakequeue.begin(), bakequeue.end(), [](int a, int b)
-                {
-                    double costa = worldbatches[a].sourceindices*max(worldbatches[a].coverage, 1.0f);
-                    double costb = worldbatches[b].sourceindices*max(worldbatches[b].coverage, 1.0f);
-                    return costa != costb ? costa < costb : a > b;
-                });
-                baketotaljobs = int(bakequeue.size());
-                baketotalsurfaces = 0;
-                for(size_t i = 0; i < bakequeue.size(); ++i) baketotalsurfaces += worldbatches[bakequeue[i]].sourceindices/3;
-                bakeprocessed = bakeprocessedsurfaces = bakevertices = baketriangles = 0;
-                bakecanceled = checkbakeprogress = false;
-                bakestartmillis = getclockmillis();
-                bakeworkers = max(adaptivemeshthreads > 0 ? adaptivemeshthreads : numcpus, 1);
-                bakeworkers = min(bakeworkers, max(int(bakequeue.size()), 1));
-                mapworkerpeak = max(mapworkerpeak, bakeworkers);
-                SDL_TimerID timer = SDL_AddTimer(250, bakeprogresstimer, NULL);
-                int hmmstart = getclockmillis();
-                generateheightmaps(bakeworkers);
-                maphmmmillis += max(getclockmillis() - hmmstart, 0);
-                int worldstart = getclockmillis();
-
-                if(!bakecanceled && bakeworkers <= 1)
-                {
-                    bakeworker worker;
-                    while(worker.next())
-                        if(checkbakeprogress) showbakeprogress(bakeprocessed, bakeprocessedsurfaces, bakevertices, baketriangles);
-                }
-                else if(!bakecanceled)
-                {
-                    vector<bakeworker *> workers;
-                    loopi(bakeworkers)
-                    {
-                        bakeworker *worker = workers.add(new bakeworker);
-                        worker->thread = SDL_CreateThread(bakeworker::run, "adaptive mesh bake", worker);
-                    }
-                    showbakeprogress(0, 0, 0, 0);
-                    while(!bakecanceled)
-                    {
-                        SDL_Delay(50);
-                        SDL_LockMutex(bakemutex);
-                        int processed = bakeprocessed, surfaces = bakeprocessedsurfaces, vertices = bakevertices, triangles = baketriangles;
-                        bool finished = processed >= baketotaljobs;
-                        SDL_UnlockMutex(bakemutex);
-                        if(checkbakeprogress || finished) showbakeprogress(processed, surfaces, vertices, triangles);
-                        if(finished) break;
-                    }
-                    SDL_LockMutex(bakemutex);
-                    bakequeue.clear();
-                    SDL_UnlockMutex(bakemutex);
-                    loopv(workers) SDL_WaitThread(workers[i]->thread, NULL);
-                    workers.deletecontents();
-                }
-                if(timer) SDL_RemoveTimer(timer);
-                mapworldmillis += max(getclockmillis() - worldstart, 0);
-                if(bakecanceled)
-                {
-                    mapbakecanceled = true;
-                    for(size_t i = 0; i < worldbatches.size(); ++i)
-                    {
-                        worldbatches[i].generatedvertices.clear();
-                        worldbatches[i].generatedbases.clear();
-                        worldbatches[i].generatedindices.clear();
-                        worldbatches[i].complete = worldbatches[i].adaptive = false;
-                    }
-                    conoutf(CON_WARN, "adaptive mesh bake aborted; preserving source geometry");
-                }
-            }
-
-            static void mergebatchstatistics(const worldstatistics &source)
-            {
-                int previousadapted = worldstats.adaptedsurfaces;
-                worldstats.surfaces += source.surfaces;
-                worldstats.adaptedsurfaces += source.adaptedsurfaces;
-                worldstats.partialbatches += source.partialbatches;
-                worldstats.failedsurfaces += source.failedsurfaces;
-                worldstats.ineligiblesurfaces += source.ineligiblesurfaces;
-                worldstats.heightmappedsurfaces += source.heightmappedsurfaces;
-                worldstats.sourcebatches += source.sourcebatches;
-                worldstats.originaltriangles += source.originaltriangles;
-                worldstats.adaptivetriangles += source.adaptivetriangles;
-                worldstats.fallbacktriangles += source.fallbacktriangles;
-                worldstats.generationmillis += source.generationmillis;
-                worldstats.constrainedvertices += source.constrainedvertices;
-                worldstats.transitiontriangles += source.transitiontriangles;
-                loopi(worldstatistics::REASON_COUNT) worldstats.reasons[i] += source.reasons[i];
-                worldstats.memorybytes += source.memorybytes;
-                if(source.adaptedsurfaces)
-                {
-                    if(!previousadapted)
-                    {
-                        worldstats.mindisplacement = source.mindisplacement;
-                        worldstats.maxdisplacement = source.maxdisplacement;
-                    }
-                    else
-                    {
-                        worldstats.mindisplacement = min(worldstats.mindisplacement, source.mindisplacement);
-                        worldstats.maxdisplacement = max(worldstats.maxdisplacement, source.maxdisplacement);
-                    }
-                }
-            }
-        }
-
-        bool triangulate(VSlot &vslot, VSlot *layer, int layermask, vector<::vertex> &vertices, vector<uint> &indices, int maxindices,
-                         int &debugstate)
-        {
-            batchrequest *request = NULL;
-            for(size_t i = 0; i < worldbatches.size(); ++i) if(worldbatches[i].indices == &indices)
-            {
-                request = &worldbatches[i];
-                break;
-            }
-            if(!request || !request->complete)
-            {
-                debugstate = DEBUG_INELIGIBLE;
-                return false;
-            }
-            debugstate = request->debugstate;
-            mergebatchstatistics(request->stats);
-            if(!request->adaptive) return false;
-            if(request->generatedindices.size() > size_t(maxindices) || vertices.length() + request->generatedvertices.size() > INT_MAX)
-            {
-                debugstate = DEBUG_FAILED;
-                return false;
-            }
-
-            int vertexbase = vertices.length();
-            for(size_t i = 0; i < request->generatedvertices.size(); ++i)
-            {
-                vertices.add(request->generatedvertices[i]);
-                worldbasevertices.push_back(basevertex(vertexbase + int(i), request->generatedbases[i]));
-            }
-            indices.setsize(0);
-            for(size_t i = 0; i < request->generatedindices.size(); ++i)
-            {
-                uint index = request->generatedindices[i];
-                indices.add(index&0x80000000U ? uint(vertexbase) + (index&0x7FFFFFFFU) : index);
-            }
-            if(request->boundsvalid)
-            {
-                if(!worldboundsvalid)
-                {
-                    worldboundsmin = request->boundsmin;
-                    worldboundsmax = request->boundsmax;
-                    worldboundsvalid = true;
-                }
-                else
-                {
-                    worldboundsmin.min(request->boundsmin);
-                    worldboundsmax.max(request->boundsmax);
-                }
-            }
-            return true;
-        }
-
-        void endworld(vector<::vertex> &vertices, vtxarray *va)
-        {
-            int finalizestart = getclockmillis();
-            loopv(vertices) vertices[i].basepos = vertices[i].pos;
-            for(size_t i = 0; i < worldbasevertices.size(); ++i)
-            {
-                const basevertex &vertex = worldbasevertices[i];
-                if(vertices.inrange(vertex.index)) vertices[vertex.index].basepos = vertex.base;
-            }
-            if(va && !worldbasevertices.empty()) regioncaches[va].adaptivevertices = int(worldbasevertices.size());
-            if(worldboundsvalid && va)
-            {
-                va->geommin.min(ivec(int(floorf(worldboundsmin.x)), int(floorf(worldboundsmin.y)), int(floorf(worldboundsmin.z))));
-                va->geommax.max(ivec(int(ceilf(worldboundsmax.x)), int(ceilf(worldboundsmax.y)), int(ceilf(worldboundsmax.z))));
-            }
+            if(va && vertices.length() > regionbasevertices) regioncaches[va].adaptivevertices = vertices.length() - regionbasevertices;
             if(adaptivemeshdebug >= 1 && worldstats.surfaces)
             {
                 conoutf(CON_INFO, "adaptive world mesh: %d source batches, %d surfaces, %d heightmapped, %d applied, %d failed, %d ineligible, "
@@ -2622,15 +2143,14 @@ namespace renderer
                             "%d material boundaries, %d UV boundaries", worldstats.sharededges, worldstats.constrainededges,
                             worldstats.constrainedvertices, worldstats.transitiontriangles, worldstats.materialboundaries, worldstats.uvboundaries);
             }
-            for(size_t i = 0; i < worldbatches.size(); ++i)
-            {
-                if(!worldbatches[i].complete) mapbakecanceled = true;
-                else mapbatches.push_back(storecachedbatch(worldbatches[i]));
-            }
-            mapfinalizemillis += max(getclockmillis() - finalizestart, 0);
+            builddisplacementmargin = max(builddisplacementmargin, max(fabsf(worldstats.mindisplacement), fabsf(worldstats.maxdisplacement)));
+            surfaces.clear();
+            regionsources.clear();
+            worldboundaries.clear();
+            pruneacmcache();
         }
 
-        void cacheelement(vtxarray *va, int index, const vector<uint> &adaptiveindices, const vector<uint> &originalindices)
+        void cacheelement(vtxarray *va, int index, const vector<uint> &adaptiveindices, const vector<uint> &originalindices, bool adaptive)
         {
             if(!va || index < 0) return;
             std::unordered_map<vtxarray *, regioncache>::iterator found = regioncaches.find(va);
@@ -2638,14 +2158,12 @@ namespace renderer
             regioncache &cache = found->second;
             if(cache.elements.size() <= size_t(index)) cache.elements.resize(index + 1);
             cachedelement &element = cache.elements[index];
-            if(adaptiveindices.length())
+            if(adaptive && adaptiveindices.length())
                 element.adaptiveindices.assign(adaptiveindices.getbuf(), adaptiveindices.getbuf() + adaptiveindices.length());
             else element.adaptiveindices.clear();
             if(originalindices.length())
                 element.originalindices.assign(originalindices.getbuf(), originalindices.getbuf() + originalindices.length());
             else element.originalindices.clear();
-            cache.activeindices += adaptiveindices.length();
-            cache.originalindices += originalindices.length();
         }
 
         void finishworld(vtxarray *va, int indexcapacity)
@@ -2707,7 +2225,7 @@ namespace renderer
             {
                 const vtxarray *va = entry->first;
                 const regioncache &cache = entry->second;
-                memory += cache.adaptivevertices*sizeof(vec) + cache.indexcapacity*sizeof(uint);
+                memory += size_t(cache.adaptivevertices)*sizeof(::vertex) + cache.indexcapacity*sizeof(uint);
                 if(cache.active)
                 {
                     active++;
@@ -2896,11 +2414,17 @@ namespace renderer
 
         float displacementmargin()
         {
-            return ::adaptivemesh ? max(fabsf(worldstats.mindisplacement), fabsf(worldstats.maxdisplacement)) : 0.0f;
+            return ::adaptivemesh ? builddisplacementmargin : 0.0f;
         }
 
         const mesh &lastmesh() { return inspectedmesh; }
         const statistics &laststatistics() { return inspectedstats; }
+
+        static void printallstatistics()
+        {
+            printstatistics(inspectedstats);
+            reportacmstatistics();
+        }
 
         void printstatistics(const statistics &stats)
         {
@@ -2917,5 +2441,5 @@ namespace renderer
 
 ICOMMAND(adaptivemeshinspect, "s", (char *filename), renderer::adaptivemesh::generatefile(filename));
 ICOMMAND(adaptivemeshmaterial, "i", (int *vslot), renderer::adaptivemesh::generatematerial(*vslot));
-ICOMMAND(adaptivemeshstats, "", (), renderer::adaptivemesh::printstatistics(renderer::adaptivemesh::laststatistics()));
+ICOMMAND(adaptivemeshstats, "", (), renderer::adaptivemesh::printallstatistics());
 ICOMMAND(adaptivemeshexport, "s", (char *filename), renderer::adaptivemesh::exportobj(filename));

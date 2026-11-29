@@ -1706,6 +1706,11 @@ bool loadtexturedata(const char *name, ImageData &image, bool msg)
     return texturedata(image, name, msg);
 }
 
+bool loadtexturedata(const Slot &slot, const Slot::Tex &tex, ImageData &image, bool msg)
+{
+    return texturedata(image, tex.name, msg, NULL, NULL, slot.texturedir(), tex.type);
+}
+
 static inline bool texturedata(ImageData &d, Slot &slot, Slot::Tex &tex, bool msg = true, int *compress = NULL, int *wrap = NULL)
 {
     return texturedata(d, tex.name, msg, compress, wrap, slot.texturedir(), tex.type);

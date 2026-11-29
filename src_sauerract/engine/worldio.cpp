@@ -1169,9 +1169,9 @@ void finishload(const char *mname, const char *cname, Texture *mapshot) // sauer
 
     if(maxspotangle!=90) clampSpotAngles();
 
-    renderer::adaptivemesh::defermapbake(true);
+    renderer::adaptivemesh::defergeometry(true);
     mpcalclight(true, false, false); // sauerract | some maps needs a remip to have good looking lights
-    renderer::adaptivemesh::defermapbake(false);
+    renderer::adaptivemesh::defergeometry(false);
 
     allchanged(true);
 
@@ -1638,7 +1638,6 @@ bool tryoldmap(const char *mname, const char *cname) // sauerract | fallback to 
 
 bool load_world(const char *mname, const char *cname)
 {
-    renderer::adaptivemesh::setmapname(cname ? cname : mname);
     if(trynewmap(mname, cname)) return true;
     else if(tryoldmap(mname, cname)) return true;
     return false;
