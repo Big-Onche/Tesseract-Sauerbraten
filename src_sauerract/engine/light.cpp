@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "geometryprofile.h"
 
 CVAR1R(ambient, 0x191919);
 CVAR1R(shadowmapambient, 0x191919);
@@ -538,8 +539,9 @@ static Uint32 calclighttimer(Uint32 interval, void *param)
     return interval;
 }
 
-void calclight(bool cancelable = true, bool msg = true)
+static void calclight(bool cancelable, bool msg, bool load = false)
 {
+    Uint64 started = geometryprofiling ? SDL_GetPerformanceCounter() : 0;
     renderbackground("computing lighting... (esc to abort)");
     remip();
     optimizeblendmap();
@@ -555,12 +557,19 @@ void calclight(bool cancelable = true, bool msg = true)
     Uint32 end = SDL_GetTicks();
     if(timer) SDL_RemoveTimer(timer);
     renderbackground("lighting done...");
-    allchanged();
+    if(started)
+        logoutf("geometry profile lighting preparation %.3f ms", (SDL_GetPerformanceCounter() - started)*1000.0/SDL_GetPerformanceFrequency());
+    allchanged(load);
     if(calclight_canceled && cancelable)
         conoutf("calclight aborted");
     else if(msg)
         conoutf("computed lighting (%.1f seconds)",
             (end - start) / 1000.0f);
+}
+
+void loadworldlighting()
+{
+    calclight(false, false, true);
 }
 
 void mpcalclight(bool local, bool cancelable, bool msg)

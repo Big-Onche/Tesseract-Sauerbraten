@@ -306,7 +306,7 @@ namespace renderer
                        flatteneddepth(tlasNodes, node.data0 + 1, depth + 1, orderedBlases, activeRecords));
         }
 
-        static bool buildblas(BLASRecord &record, vtxarray &va)
+        static bool buildblas(BLASRecord &record, const vtxarray &va)
         {
             record.nodes.shrink(0);
             record.triangles.shrink(0);
@@ -321,12 +321,12 @@ namespace renderer
             loopi(elementCount)
             {
                 const elementset &elements = va.texelems[i];
-                // The CPU BVH uses authored surfaces as the proxy for GPU-only ADM geometry.
-                uint length, base;
-                const uint *indices = adaptivemesh::cpuindices(va, i, indexOffset, length, base);
+                // Use authored surfaces for both instanced and clipped ADM materials.
+                uint length;
+                const uint *indices = adaptivemesh::authoredindices(va, i, indexOffset, length);
                 for(uint index = 0; index + 2 < length; index += 3)
                 {
-                    uint absolute[3] = { base + indices[index], base + indices[index + 1], base + indices[index + 2] };
+                    uint absolute[3] = { indices[index], indices[index + 1], indices[index + 2] };
                     if(absolute[0] < va.voffset || absolute[1] < va.voffset || absolute[2] < va.voffset) continue;
                     uint local[3] = { absolute[0] - va.voffset, absolute[1] - va.voffset, absolute[2] - va.voffset };
                     if(local[0] >= uint(va.verts) || local[1] >= uint(va.verts) || local[2] >= uint(va.verts)) continue;
@@ -337,11 +337,10 @@ namespace renderer
                     triangle.vertex[0] = local[0]; triangle.vertex[1] = local[1]; triangle.vertex[2] = local[2];
                     triangle.surface = elements.texture;
                     triangle.bounds.include(a.pos); triangle.bounds.include(b.pos); triangle.bounds.include(c.pos);
-                    triangle.bounds.include(a.basepos); triangle.bounds.include(b.basepos); triangle.bounds.include(c.basepos);
                     sourceTriangles.add(triangle);
                     record.bounds.include(triangle.bounds);
                 }
-                indexOffset += elements.length;
+                indexOffset += length;
             }
             if(sourceTriangles.empty()) return false;
 
@@ -370,9 +369,9 @@ namespace renderer
                     destination.a[k] = a.pos[k];
                     destination.edge1[k] = b.pos[k] - a.pos[k];
                     destination.edge2[k] = c.pos[k] - a.pos[k];
-                    destination.basea[k] = a.basepos[k];
-                    destination.baseedge1[k] = b.basepos[k] - a.basepos[k];
-                    destination.baseedge2[k] = c.basepos[k] - a.basepos[k];
+                    destination.basea[k] = destination.a[k];
+                    destination.baseedge1[k] = destination.edge1[k];
+                    destination.baseedge2[k] = destination.edge2[k];
                 }
                 destination.surface = source.surface;
                 destination.reserved0 = 0;
@@ -710,7 +709,7 @@ namespace renderer
                     stats.gpuBytes/(1024.0f*1024.0f));
             conoutf("BVH last update: %u rebuilt BLAS, %u preserved BLAS; %u full and %u incremental rebuilds total", stats.rebuiltBlas,
                     stats.preservedBlas, stats.fullRebuilds, stats.incrementalRebuilds);
-            conoutf("BVH geometry: world element sets including blend/alpha/refract; sky, decals, material surfaces, and mapmodels excluded");
+            conoutf("BVH geometry: authored opaque world surfaces");
         }
         COMMANDN(bvhstats, printstats, "");
 

@@ -234,6 +234,7 @@ void restorevfcP()
 
 void visiblecubes(bool cull)
 {
+    renderer::adaptivemesh::prepareframe();
     if(cull)
     {
         setvfcP();
@@ -2840,10 +2841,10 @@ static void genshadowmesh(int idx, extentity &e)
         int offset = 0;
         loopj(va->texs)
         {
-            uint length, base;
-            const uint *indices = renderer::adaptivemesh::cpuindices(*va, j, offset, length, base, true);
-            genshadowmeshtris(m, sides, draws, indices, length/3, va->vdata + base);
-            offset += va->texelems[j].length;
+            uint length;
+            const uint *indices = renderer::adaptivemesh::authoredindices(*va, j, offset, length);
+            genshadowmeshtris(m, sides, draws, indices, length/3, va->vdata);
+            offset += length;
         }
         if(skyshadow && va->sky) genshadowmeshtris(m, sides, draws, va->skydata + va->skyoffset, va->sky/3, va->vdata);
     }

@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "acoustics.h"
 #include "../renderer/adaptivemesh.h"
+#include "geometryprofile.h"
 
 static const char *const mapversioncompatvar = "__sauerract_mapversion";
 
@@ -256,10 +257,13 @@ void setmapfilenames(const char *fname, const char *cname = NULL)
 
 static void execmapconfigs()
 {
+    Uint64 started = geometryprofiling ? SDL_GetPerformanceCounter() : 0;
     execfile("sauerract/config/default_map_settings.cfg", false);
     execfile(cfgname, false);
     execfile(sauerractcfgname, false);
     reloadenhancedmaterials();
+    if(started)
+        logoutf("geometry profile map configuration %.3f ms", (SDL_GetPerformanceCounter() - started)*1000.0/SDL_GetPerformanceFrequency());
 }
 
 void mapcfgname()
@@ -1154,6 +1158,7 @@ extern int maxspotangle;
 extern void clampSpotAngles();
 void finishload(const char *mname, const char *cname, Texture *mapshot) // sauerract | finishing to load and prepare map
 {
+    Uint64 started = geometryprofiling ? SDL_GetPerformanceCounter() : 0;
     preloadusedmapmodels(true);
 
     game::preload();
@@ -1169,17 +1174,20 @@ void finishload(const char *mname, const char *cname, Texture *mapshot) // sauer
 
     if(maxspotangle!=90) clampSpotAngles();
 
-    renderer::adaptivemesh::defergeometry(true);
-    mpcalclight(true, false, false); // sauerract | some maps needs a remip to have good looking lights
-    renderer::adaptivemesh::defergeometry(false);
+    if(started)
+        logoutf("geometry profile map resource preload %.3f ms", (SDL_GetPerformanceCounter() - started)*1000.0/SDL_GetPerformanceFrequency());
 
-    allchanged(true);
+    // Remip and calculate lighting before the single load-time rebuild.
+    loadworldlighting();
 
+    started = geometryprofiling ? SDL_GetPerformanceCounter() : 0;
     renderbackground("loading...", mapshot, mname, game::getmapinfo());
 
     if(maptitle[0] && strcmp(maptitle, "Untitled Map by Unknown")) conoutf(CON_ECHO, "%s", maptitle);
 
     startmap(cname ? cname : mname);
+    if(started)
+        logoutf("geometry profile map presentation and spawn %.3f ms", (SDL_GetPerformanceCounter() - started)*1000.0/SDL_GetPerformanceFrequency());
 }
 
 bool trynewmap(const char *mname, const char *cname) // sauerract | try to load newer maps
@@ -1638,9 +1646,11 @@ bool tryoldmap(const char *mname, const char *cname) // sauerract | fallback to 
 
 bool load_world(const char *mname, const char *cname)
 {
-    if(trynewmap(mname, cname)) return true;
-    else if(tryoldmap(mname, cname)) return true;
-    return false;
+    Uint64 started = geometryprofiling ? SDL_GetPerformanceCounter() : 0;
+    bool loaded = trynewmap(mname, cname) || tryoldmap(mname, cname);
+    if(started && loaded)
+        logoutf("geometry profile map %s ready in %.3f ms", mname, (SDL_GetPerformanceCounter() - started)*1000.0/SDL_GetPerformanceFrequency());
+    return loaded;
 }
 
 void savecurrentmap() { save_world(game::getclientmap()); }
@@ -1667,18 +1677,21 @@ void writeobj(char *name)
     {
         vtxarray &va = *valist[i];
         if(!va.edata || !va.vdata) continue;
-        vertex *vdata = va.vdata;
+        vector<vertex> projected;
+        vector<uint> projectedindices, projectedlengths;
+        bool adaptive = renderer::adaptivemesh::exportgeometry(va, projected, projectedindices, projectedlengths);
+        const vertex *vdata = adaptive ? projected.getbuf() : va.vdata;
         int offset = 0;
         loopj(va.texs)
         {
             elementset &es = va.texelems[j];
             if(usedmtl.find(es.texture) < 0) usedmtl.add(es.texture);
             vector<ivec2> &keys = mtls[es.texture];
-            uint length, base;
-            const uint *indices = renderer::adaptivemesh::cpuindices(va, j, offset, length, base);
+            uint length = adaptive ? projectedlengths[j] : 0;
+            const uint *indices = adaptive ? projectedindices.getbuf() + offset : renderer::adaptivemesh::authoredindices(va, j, offset, length);
             loopk(length)
             {
-                const vertex &v = vdata[base + indices[k]];
+                const vertex &v = vdata[indices[k]];
                 const vec &pos = v.pos;
                 const vec &tc = v.tc;
                 ivec2 &key = keys.add();
@@ -1692,7 +1705,7 @@ void writeobj(char *name)
                 key.y = sharetc.access(tc, texcoords.length());
                 if(key.y == texcoords.length()) texcoords.add(tc);
             }
-            offset += es.length;
+            offset += length;
         }
     }
 
@@ -1813,12 +1826,11 @@ void writecollideobj(char *name)
         int offset = 0;
         loopj(va.texs)
         {
-            elementset &es = va.texelems[j];
-            uint length, base;
-            const uint *indices = renderer::adaptivemesh::cpuindices(va, j, offset, length, base, true);
+            uint length;
+            const uint *indices = renderer::adaptivemesh::authoredindices(va, j, offset, length);
             for(uint k = 0; k < length; k += 3)
             {
-                const vec &v0 = vdata[base + indices[k]].pos, &v1 = vdata[base + indices[k + 1]].pos, &v2 = vdata[base + indices[k + 2]].pos;
+                const vec &v0 = vdata[indices[k]].pos, &v1 = vdata[indices[k + 1]].pos, &v2 = vdata[indices[k + 2]].pos;
                 if(!v0.insidebb(selmin, selmax) || !v1.insidebb(selmin, selmax) || !v2.insidebb(selmin, selmax))
                     continue;
                 int i0 = shareverts.access(v0, verts.length());
@@ -1831,7 +1843,7 @@ void writecollideobj(char *name)
                 if(i2 == verts.length()) verts.add(v2);
                 tris.add(i2);
             }
-            offset += es.length;
+            offset += length;
         }
     }
 

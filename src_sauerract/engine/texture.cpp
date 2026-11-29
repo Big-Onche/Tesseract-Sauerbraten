@@ -3473,8 +3473,11 @@ void reloadtex(char *name)
     }
     else
     {
-        renderer::adaptivemesh::invalidate();
-        allchanged();
+        if(t->xs != oldtex.xs || t->ys != oldtex.ys || !renderer::adaptivemesh::reloadheightmap(t))
+        {
+            renderer::adaptivemesh::invalidate();
+            allchanged();
+        }
     }
 }
 

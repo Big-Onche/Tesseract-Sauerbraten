@@ -1,9 +1,66 @@
 // octarender.cpp: fill vertex arrays with different cube surfaces.
 
 #include "engine.h"
+#include "geometryprofile.h"
 #include "../renderer/bvh.h"
 #include "../renderer/skylight.h"
 #include "../renderer/adaptivemesh.h"
+
+#include <unordered_map>
+
+VAR(geometryprofiling, 0, 0, 1);
+
+namespace geometryprofile
+{
+    thread_local measurements *collecting = NULL;
+
+    void record(stage step, Uint64 ticks, Uint64 items)
+    {
+        sample &entry = collecting->stages[step];
+        entry.ticks += ticks;
+        entry.calls++;
+        entry.items += items;
+    }
+
+    void report(const measurements &data, const char *prefix)
+    {
+        static const char *const names[STAGES] = {
+            "rebuild", "world setup", "deferred lighting shaders", "clearing progress display", "clear VAs", "environment map setup",
+            "entity registration",
+            "T-joint edge collection", "T-joint matching", "octree and VAs", "cube geometry collection",
+            "VA batching", "world buffer allocation/upload", "world BVH", "materials and bounds", "post-load",
+            "ADM registration", "ADM resource preparation", "ADM HMM worker phase", "ADM worker join", "ADM edge policy",
+            "ADM tile classification and instances", "ADM boundary processing", "ADM clipping samples", "ADM projection/correction samples",
+            "ADM cache and bounds", "ADM buffer upload", "ADM queue mutex wait"
+        };
+        const double milliseconds = 1000.0/SDL_GetPerformanceFrequency();
+        loopi(STAGES)
+        {
+            const sample &entry = data.stages[i];
+            if(entry.calls)
+                logoutf("%s %-38s %10.3f ms %10.0f calls %12.0f items", prefix, names[i], entry.ticks*milliseconds,
+                        double(entry.calls), double(entry.items));
+        }
+    }
+
+    struct run
+    {
+        measurements data;
+        bool owner;
+
+        run() : owner(geometryprofiling && !collecting)
+        {
+            if(owner) collecting = &data;
+        }
+
+        ~run()
+        {
+            if(!owner) return;
+            collecting = NULL;
+            report(data, "geometry profile");
+        }
+    };
+}
 
 struct vboinfo
 {
@@ -46,6 +103,7 @@ void destroyvbo(GLuint vbo)
 
 void genvbo(int type, void *buf, int len, vtxarray **vas, int numva)
 {
+    geometryprofile::timer profile(geometryprofile::WORLD_UPLOAD, len);
     gle::disable();
 
     GLuint vbo;
@@ -270,11 +328,7 @@ static inline uint hthash(const decalkey &k)
 
 struct sortval
 {
-     vector<uint> tris, originaltris;
-     bool adaptive;
-     uchar adaptivestate;
-
-     sortval() : adaptive(false), adaptivestate(renderer::adaptivemesh::DEBUG_INELIGIBLE) {}
+     vector<uint> tris;
 };
 
 struct vacollect : verthash
@@ -458,37 +512,16 @@ struct vacollect : verthash
 
     void setupdata(vtxarray *va)
     {
+        geometryprofile::timer profile(geometryprofile::BATCH);
         optimize();
         gendecals();
 
-        renderer::adaptivemesh::beginworld(verts);
-        enumeratekt(indices, sortkey, k, sortval, t,
-        {
-            VSlot &vslot = lookupvslot(k.tex, false);
-            VSlot *layer = k.layertex != USHRT_MAX ? &lookupvslot(k.layertex, false) : NULL;
-            renderer::adaptivemesh::registersurface(vslot, layer, k.layer, verts, t.tris);
-        });
-        renderer::adaptivemesh::prepareworld();
-        int originalworldtris = worldtris;
-        loopv(texs)
-        {
-            const sortkey &k = texs[i];
-            sortval &t = indices[k];
-            VSlot &vslot = lookupvslot(k.tex, false);
-            int oldlength = t.tris.length();
-            VSlot *layer = k.layertex != USHRT_MAX ? &lookupvslot(k.layertex, false) : NULL;
-            int adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
-            bool adaptive = renderer::adaptivemesh::triangulate(vslot, layer, k.layer, verts, t.tris, t.originaltris, va, i, !k.alpha,
-                                                                   adaptivestate);
-            t.adaptive = adaptive;
-            t.adaptivestate = adaptivestate;
-            if(adaptive) worldtris += t.tris.length() - oldlength;
-        }
-        renderer::adaptivemesh::endworld(verts, va);
-        int indexcapacity = max(worldtris, originalworldtris);
+        loopv(verts) verts[i].basepos = verts[i].pos;
+        int indexcapacity = worldtris;
 
         va->verts = verts.length();
-        va->tris = originalworldtris/3;
+        profile.items = worldtris/3;
+        va->tris = worldtris/3;
         va->grassBuf = 0;
         va->vbuf = 0;
         va->vdata = 0;
@@ -571,10 +604,9 @@ struct vacollect : verthash
                 e.orient = k.orient;
                 e.layer = k.layer;
                 e.envmap = k.envmap;
-                e.adaptive = t.adaptive;
-                e.adaptivestate = t.adaptivestate;
-                renderer::adaptivemesh::cacheelement(va, i, t.tris, t.adaptive ? t.originaltris : t.tris, t.adaptive);
-                const vector<uint> &original = t.adaptive ? t.originaltris : t.tris;
+                e.adaptive = false;
+                e.adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
+                const vector<uint> &original = t.tris;
                 uint *startbuf = curbuf;
                 e.minvert = UINT_MAX;
                 e.maxvert = 0;
@@ -609,7 +641,6 @@ struct vacollect : verthash
                 loopvj(slot.sts) va->texmask |= 1<<slot.sts[j].type;
                 if(slot.shader->type&SHADER_ENVMAP) va->texmask |= 1<<TEX_ENVMAP;
             }
-            renderer::adaptivemesh::finishworld(va, indexcapacity);
         }
 
         va->alphatris = va->alphabacktris + va->alphafronttris + va->refracttris;
@@ -1133,15 +1164,36 @@ void gencubeedges(cube &c, const ivec &co, int size)
     }
 }
 
-void gencubeedges(cube *c = worldroot, const ivec &co = ivec(0, 0, 0), int size = worldsize>>1)
+struct tjointsnapshot
+{
+    cube *leaf;
+    vtxarray *owner;
+    int first;
+};
+
+struct tjointchanges
+{
+    vector<tjointsnapshot> leaves;
+    std::unordered_map<const vtxarray *, cube *> owners;
+};
+
+static void gencubeedges(cube *c, const ivec &co, int size, tjointchanges *changes, vtxarray *parent = NULL)
 {
     progress("fixing t-joints...");
     neighbourstack[++neighbourdepth] = c;
     loopi(8)
     {
         ivec o(i, co, size);
+        vtxarray *owner = parent;
+        if(changes && c[i].ext && c[i].ext->va)
+        {
+            owner = c[i].ext->va;
+            changes->owners.emplace(owner, &c[i]);
+        }
+        if(changes && owner && !c[i].children && !isempty(c[i]))
+            changes->leaves.add({ &c[i], owner, c[i].ext ? c[i].ext->tjoints : -1 });
         if(c[i].ext) c[i].ext->tjoints = -1;
-        if(c[i].children) gencubeedges(c[i].children, o, size>>1);
+        if(c[i].children) gencubeedges(c[i].children, o, size>>1, changes, owner);
         else if(!isempty(c[i])) gencubeedges(c[i], o, size);
     }
     --neighbourdepth;
@@ -1573,14 +1625,17 @@ void setva(cube &c, const ivec &co, int size, int csi)
     }
 
     int maxlevel = -1;
-    rendercube(c, co, size, csi, maxlevel);
+    {
+        geometryprofile::timer profile(geometryprofile::COLLECT);
+        rendercube(c, co, size, csi, maxlevel);
+        profile.items = vc.verts.length();
+    }
 
     if(size == min(0x1000, worldsize/2) || !vc.emptyva())
     {
         vtxarray *va = newva(co, size);
         ext(c).va = va;
         calcgeombb(co, size, va->geommin, va->geommax);
-        renderer::adaptivemesh::expandbounds(va);
         calcmatbb(va, co, size, vc.matsurfs);
         va->hasmerges = vahasmerges;
         va->mergelevel = vamergemax;
@@ -1747,35 +1802,87 @@ void findtjoints(int cur, const edgegroup &g)
     }
 }
 
-void findtjoints()
+static bool sametjoints(const vector<tjoint> &previous, int a, int b)
 {
-    recalcprogress = 0;
-    gencubeedges();
-    tjoints.setsize(0);
-    enumeratekt(edgegroups, edgegroup, g, int, e, findtjoints(e, g));
-    cubeedges.setsize(0);
-    edgegroups.clear();
+    while(a >= 0 && b >= 0)
+    {
+        if(previous[a].edge != tjoints[b].edge || previous[a].offset != tjoints[b].offset) return false;
+        a = previous[a].next;
+        b = tjoints[b].next;
+    }
+    return a == b;
 }
 
-void octarender()                               // creates va s for all leaf cubes that don't already have them
+static void findworldtjoints(bool preserve)
 {
-    if(renderer::adaptivemesh::conforming())
+    recalcprogress = 0;
+    tjointchanges changes;
     {
-        // A changed octree edge may split a patch in an otherwise unchanged VA. Rebuild the source topology as one transaction.
-        // This runs only on geometry edits/recalculation, never during rendering.
-        clearvas(worldroot);
-        findtjoints();
+        geometryprofile::timer profile(geometryprofile::TJOINT_EDGES);
+        gencubeedges(worldroot, ivec(0, 0, 0), worldsize>>1, preserve ? &changes : NULL);
+        profile.items = cubeedges.length();
     }
+    vector<tjoint> previous;
+    if(preserve) previous.move(tjoints);
+    {
+        geometryprofile::timer profile(geometryprofile::TJOINT_MATCH);
+        tjoints.setsize(0);
+        enumeratekt(edgegroups, edgegroup, g, int, e, findtjoints(e, g));
+        profile.items = tjoints.length();
+        cubeedges.setsize(0);
+        edgegroups.clear();
+    }
+    if(!preserve) return;
+
+    vector<cube *> dirty;
+    loopv(changes.leaves)
+    {
+        const tjointsnapshot &leaf = changes.leaves[i];
+        int first = leaf.leaf->ext ? leaf.leaf->ext->tjoints : -1;
+        if(sametjoints(previous, leaf.first, first)) continue;
+        vtxarray *owner = leaf.owner;
+        do
+        {
+            dirty.addunique(changes.owners.at(owner));
+            owner = leaf.leaf->merged ? owner->parent : NULL;
+        }
+        while(owner);
+    }
+    geometryprofile::timer clear(geometryprofile::CLEAR, dirty.length());
+    loopv(dirty)
+    {
+        cubeext &extension = *dirty[i]->ext;
+        destroyva(extension.va);
+        extension.va = NULL;
+    }
+}
+
+void findtjoints()
+{
+    findworldtjoints(false);
+}
+
+void octarender(bool worldcleared)                               // creates va s for all leaf cubes that don't already have them
+{
+    geometryprofile::run profile;
+    geometryprofile::timer rebuild(geometryprofile::REBUILD);
+    if(renderer::adaptivemesh::conforming() || (worldcleared && filltjoints)) findworldtjoints(!worldcleared);
     renderer::adaptivemesh::beginbuild();
     int csi = 0;
     while(1<<csi < worldsize) csi++;
 
     recalcprogress = 0;
     varoot.setsize(0);
-    updateva(worldroot, ivec(0, 0, 0), worldsize/2, csi-1);
+    {
+        geometryprofile::timer traversal(geometryprofile::OCTREE, allocnodes);
+        updateva(worldroot, ivec(0, 0, 0), worldsize/2, csi-1);
+    }
     loadprogress = 0;
     flushvbo();
-    renderer::worldbvh::sync();
+    {
+        geometryprofile::timer bvh(geometryprofile::BVH, valist.length());
+        renderer::worldbvh::sync();
+    }
     renderer::adaptivemesh::endbuild();
 
     explicitsky = 0;
@@ -1817,24 +1924,48 @@ void precachetextures()
 
 void allchanged(bool load)
 {
+    geometryprofile::run profile;
     if(mainmenu && !isconnected()) load = false;
-    if(load) initlights();
-    renderprogress(0, "clearing vertex arrays...");
-    clearvas(worldroot);
-    resetqueries();
-    resetclipplanes();
-    if(load) initenvmaps();
-    entitiesinoctanodes();
-    tjoints.setsize(0);
-    if(filltjoints && !renderer::adaptivemesh::conforming()) findtjoints();
-    octarender();
-    if(load) precachetextures();
-    setupmaterials();
-    clearshadowcache();
-    updatevabbs(true);
-    renderer::skylight::invalidate();
+    {
+        geometryprofile::timer setup(geometryprofile::MAP_SETUP);
+        if(load)
+        {
+            geometryprofile::timer lighting(geometryprofile::LIGHT_SHADERS);
+            initlights();
+        }
+        {
+            geometryprofile::timer display(geometryprofile::PROGRESS);
+            renderprogress(0, "clearing vertex arrays...");
+        }
+        {
+            geometryprofile::timer clear(geometryprofile::CLEAR, valist.length());
+            clearvas(worldroot);
+        }
+        resetqueries();
+        resetclipplanes();
+        if(load)
+        {
+            geometryprofile::timer envmaps(geometryprofile::ENVMAPS);
+            initenvmaps();
+        }
+        {
+            geometryprofile::timer entities(geometryprofile::ENTITIES, entities::getents().length());
+            entitiesinoctanodes();
+        }
+        tjoints.setsize(0);
+    }
+    octarender(true);
+    {
+        geometryprofile::timer materials(geometryprofile::MATERIALS, valist.length());
+        if(load) precachetextures();
+        setupmaterials();
+        clearshadowcache();
+        updatevabbs(true);
+        renderer::skylight::invalidate();
+    }
     if(load)
     {
+        geometryprofile::timer postload(geometryprofile::POSTLOAD);
         genshadowmeshes();
         updateblendtextures();
         seedparticles();

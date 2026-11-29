@@ -1,6 +1,7 @@
 // main.cpp: initialisation & main loop
 
 #include "engine.h"
+#include "../renderer/adaptivemesh.h"
 
 #ifdef SDL_VIDEO_DRIVER_X11
 #include "SDL_syswm.h"
@@ -18,6 +19,7 @@ void cleanup()
     SDL_SetRelativeMouseMode(SDL_FALSE);
     if(screen) SDL_SetWindowGrab(screen, SDL_FALSE);
     cleargamma();
+    renderer::adaptivemesh::cleanupgpu();
     freeocta(worldroot);
     UI::cleanup();
     extern void clear_command(); clear_command();
