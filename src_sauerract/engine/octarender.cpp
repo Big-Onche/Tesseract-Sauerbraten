@@ -1763,12 +1763,14 @@ void octarender()                               // creates va s for all leaf cub
         clearvas(worldroot);
         findtjoints();
     }
+    renderer::adaptivemesh::beginmapbake();
     int csi = 0;
     while(1<<csi < worldsize) csi++;
 
     recalcprogress = 0;
     varoot.setsize(0);
     updateva(worldroot, ivec(0, 0, 0), worldsize/2, csi-1);
+    renderer::adaptivemesh::endmapbake();
     loadprogress = 0;
     flushvbo();
     renderer::worldbvh::sync();

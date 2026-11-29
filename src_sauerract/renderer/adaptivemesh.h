@@ -75,6 +75,10 @@ namespace renderer
         bool generate(const ImageData &image, const options &settings, mesh &output, statistics *stats = NULL);
         void invalidate();
         bool conforming();
+        void setmapname(const char *map);
+        void defermapbake(bool defer);
+        void beginmapbake(const char *map = NULL);
+        void endmapbake(const char *map = NULL);
         void beginworld();
         void registersurface(VSlot &vslot, VSlot *layer, int layermask, const vector<::vertex> &vertices, const vector<uint> &indices);
         void prepareworld();
