@@ -4829,9 +4829,16 @@ void rendertransparent()
         glClear(GL_COLOR_BUFFER_BIT);
         if(scissor) glDisable(GL_SCISSOR_TEST);
         GLOBALPARAMF(refractdepth, 1.0f/refractdepth);
-        SETSHADER(refractmask);
-        if(hasalphavas&4) renderrefractmask();
-        if(hasmats&4) rendermaterialmask();
+        if(hasalphavas&4)
+        {
+            SETSHADER(refractmaskadaptive);
+            renderrefractmask();
+        }
+        if(hasmats&4)
+        {
+            SETSHADER(refractmask);
+            rendermaterialmask();
+        }
 
         glDepthMask(GL_TRUE);
     }
