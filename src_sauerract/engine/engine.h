@@ -757,7 +757,7 @@ extern void bindskyboxtextures(int firstunit);
 extern float getskyboxrotation();
 extern bool limitsky();
 extern bool renderexplicitsky(bool outline = false);
-extern void getskycubetints(vec colors[6], vec2 &front);
+extern Texture *const *getskyboxfaces();
 extern void cleanupsky();
 
 // ui

@@ -5,9 +5,6 @@ CVAR1R(ambient, 0x191919);
 CVAR1R(shadowmapambient, 0x191919);
 FVARR(ambientscale, 0, 1, 16);
 
-CVAR1R(skylight, 0);
-FVARR(skylightscale, 0, 1, 16);
-
 extern void setupsunlight();
 CVAR1FR(sunlight, 0,
 {

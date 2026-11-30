@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		4C5A02456D0041A1B5011001 /* skylight.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011002 /* skylight.cpp */; };
 		B94198C309207E810029DAD1 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1058C7A1FEA54F0111CA2CBB /* Cocoa.framework */; };
 		B94198C409207E810029DAD1 /* OpenGL.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B2F67ED704C74A3F00A80002 /* OpenGL.framework */; };
 		D10F2F73111E240F0004BCB9 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 089C165CFE840E0CC02AAC07 /* InfoPlist.strings */; };
@@ -79,6 +80,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		4C5A02456D0041A1B5011002 /* skylight.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = skylight.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011003 /* skylight.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = skylight.h; sourceTree = "<group>"; };
 		089C165DFE840E0CC02AAC07 /* English */ = {isa = PBXFileReference; fileEncoding = 10; lastKnownFileType = text.plist.strings; name = English; path = English.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		1058C7A1FEA54F0111CA2CBB /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = /System/Library/Frameworks/Cocoa.framework; sourceTree = "<absolute>"; };
 		29B97324FDCFA39411CA2CEA /* AppKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppKit.framework; path = /System/Library/Frameworks/AppKit.framework; sourceTree = "<absolute>"; };
@@ -280,9 +283,20 @@
 				D1FCB17E18832C7600AFC227 /* shared */,
 				D1FCB0C918832B7500AFC227 /* enet */,
 				D1FCB0E618832B7500AFC227 /* engine */,
+				4C5A02456D0041A1B5011004 /* renderer */,
 				D1FCB12618832B7500AFC227 /* game */,
 			);
 			name = Sources;
+			sourceTree = "<group>";
+		};
+		4C5A02456D0041A1B5011004 /* renderer */ = {
+			isa = PBXGroup;
+			children = (
+				4C5A02456D0041A1B5011002 /* skylight.cpp */,
+				4C5A02456D0041A1B5011003 /* skylight.h */,
+			);
+			name = renderer;
+			path = ../renderer;
 			sourceTree = "<group>";
 		};
 		D1FCB0C918832B7500AFC227 /* enet */ = {
@@ -536,6 +550,7 @@
 				D1FCB16018832B7500AFC227 /* rendermodel.cpp in Sources */,
 				D1FCB16118832B7500AFC227 /* renderparticles.cpp in Sources */,
 				D1FCB16218832B7500AFC227 /* rendersky.cpp in Sources */,
+				4C5A02456D0041A1B5011001 /* skylight.cpp in Sources */,
 				D1FCB16318832B7500AFC227 /* rendertext.cpp in Sources */,
 				D1FCB16418832B7500AFC227 /* renderva.cpp in Sources */,
 				D1FCB16518832B7500AFC227 /* server.cpp in Sources */,

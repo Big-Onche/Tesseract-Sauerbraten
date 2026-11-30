@@ -1250,7 +1250,6 @@ VAR(rhdyntex, 0, 0, 1);
 VAR(rhdynmm, 0, 0, 1);
 VARFR(gidist, 0, 384, 1024, { clearradiancehintscache(); cleardeferredlightshaders(); if(!gidist) cleanupradiancehints(); });
 FVARFR(giscale, 0, 1.5f, 1e3f, { cleardeferredlightshaders(); if(!giscale) cleanupradiancehints(); });
-FVARR(giaoscale, 0, 3, 1e3f);
 VARFP(gi, 0, 1, 1, { cleardeferredlightshaders(); cleanupradiancehints(); });
 
 VAR(debugrsm, 0, 0, 2);
@@ -2402,12 +2401,8 @@ void bindvolumetriclighting(int shadowunit, int rhunit, int skyunit, int &csmcou
     }
     if(rhcount) rh.bindparams();
 
-    renderer::skylight::bindtexture(skyunit);
-    renderer::skylight::bindocclusionparams();
+    renderer::skylight::bindvolumetric(skyunit);
     GLOBALPARAMF(shadowatlasscale, 1.0f/shadowatlaspacker.w, 1.0f/shadowatlaspacker.h);
-    float lightscale = 2.0f*ldrscaleb;
-    GLOBALPARAMF(cvolambientcolor, giaoscale*skylight.x*lightscale*skylightscale,
-                 giaoscale*skylight.y*lightscale*skylightscale, giaoscale*skylight.z*lightscale*skylightscale);
     glActiveTexture_(GL_TEXTURE0);
 }
 
@@ -2794,7 +2789,7 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
         glActiveTexture_(GL_TEXTURE11);
         glBindTexture(GL_TEXTURE_RECTANGLE, smfilter ? shadowfiltertex : shadowcolortex);
     }
-    renderer::skylight::bindtexture(12);
+    renderer::skylight::binddeferred(csm.rendered != 0);
     if((uselocalpcss() || (usecsmpcss() && csm.rendered)) && drawtex != DRAWTEX_MINIMAP)
     {
         if(!csmpcsssampler)
@@ -2821,7 +2816,6 @@ static inline void setlightglobals(bool transparent = false)
     GLOBALPARAMF(pbrparams, renderer::pbrroughnessscale, renderer::pbrspecularscale);
     GLOBALPARAMF(localpcssadaptive, localpcssadaptive);
     GLOBALPARAMF(shadowatlasscale, 1.0f/shadowatlaspacker.w, 1.0f/shadowatlaspacker.h);
-    renderer::skylight::bindambientparams();
 
     if(ao)
     {
@@ -2851,7 +2845,6 @@ static inline void setlightglobals(bool transparent = false)
             GLOBALPARAMF(sunlightdir, 0, 0, 0);
             GLOBALPARAMF(sunlightcolor, 0, 0, 0);
             GLOBALPARAMF(giscale, 0);
-            GLOBALPARAMF(skylightcolor, 0, 0, 0);
         }
         else
         {
@@ -2860,7 +2853,6 @@ static inline void setlightglobals(bool transparent = false)
             float scale = lightscale*getdirectionallightscale()*getdirectionallightvisibility();
             GLOBALPARAMF(sunlightcolor, color.x*scale, color.y*scale, color.z*scale);
             GLOBALPARAMF(giscale, 2*giscale);
-            GLOBALPARAMF(skylightcolor, 2*giaoscale*skylight.x*lightscale*skylightscale, 2*giaoscale*skylight.y*lightscale*skylightscale, 2*giaoscale*skylight.z*lightscale*skylightscale);
         }
     }
 

@@ -10,6 +10,7 @@
 
 #include "engine.h"
 #include "volumetrics.h"
+#include "skylight.h"
 
 namespace renderer
 {
@@ -352,7 +353,7 @@ namespace renderer
             vec sun = getdirectionallightdir();
             const bvec &sunbytes = _sunvolcolour ? sunvolcolour : getdirectionallightcolor();
             vec suncolor = sunbytes.tocolor().mul(getdirectionallightscale()*getdirectionallightvisibility());
-            vec ambientcolor = skylight.tocolor().mul(skylightscale);
+            vec ambientcolor = skylight::ambientcolor();
             int csmcount = 0, rhcount = 0;
             static const int maximumLocalLights = 16;
             locallight localLights[maximumLocalLights];

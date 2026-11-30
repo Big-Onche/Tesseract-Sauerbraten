@@ -53,20 +53,19 @@
 					<Variable name="WINDRES_TARGET" value="pe-x86-64" />
 				</Environment>
 			</Target>
-			<Target title="client32">
+			<Target title="debug64">
 				<Option output="../../binaries/windows/sauerract.exe" prefix_auto="0" extension_auto="0" />
 				<Option working_dir="../../" />
-				<Option object_output=".objs/client32" />
+				<Option object_output=".objs/debug64" />
 				<Option type="0" />
 				<Option compiler="gcc" />
 				<Option parameters="-t0 -w640 -h480 -qhome -fullscreen0" />
 				<Compiler>
-					<Add option="-std=c++17" />
-					<Add option="-fomit-frame-pointer" />
-					<Add option="-O3" />
-					<Add option="-ffast-math" />
 					<Add option="-Wall" />
-					<Add option="-m32" />
+					<Add option="-std=c++17" />
+					<Add option="-m64" />
+					<Add option="-g" />
+					<Add option="-ffast-math" />
 					<Add option="-fsigned-char" />
 					<Add option="-fno-exceptions" />
 					<Add option="-fno-rtti" />
@@ -81,8 +80,7 @@
 					<Add directory="../vcpp" />
 				</ResourceCompiler>
 				<Linker>
-					<Add option="-s" />
-					<Add option="-m32" />
+					<Add option="-m64" />
 					<Add option="-mwindows" />
 					<Add library="SDL2" />
 					<Add library="SDL2_image" />
@@ -94,15 +92,15 @@
 					<Add library="ws2_32" />
 					<Add library="winmm" />
 					<Add directory="../../binaries/windows" />
-					<Add directory="../lib" />
+					<Add directory="../lib64" />
 				</Linker>
 				<Environment>
-					<Variable name="WINDRES_TARGET" value="pe-i386" />
+					<Variable name="WINDRES_TARGET" value="pe-x86-64" />
 				</Environment>
 			</Target>
 		</Build>
 		<VirtualTargets>
-			<Add alias="All" targets="client32;client64;" />
+			<Add alias="All" targets="debug64;client64;" />
 		</VirtualTargets>
 		<Unit filename="../engine/aa.cpp" />
 		<Unit filename="../engine/acoustics.cpp" />
@@ -193,9 +191,9 @@
 		<Unit filename="../game/server.cpp" />
 		<Unit filename="../game/waypoint.cpp" />
 		<Unit filename="../game/weapon.cpp" />
-		<Unit filename="../renderer/bloom.cpp" />
 		<Unit filename="../renderer/adaptivemesh.cpp" />
 		<Unit filename="../renderer/adaptivemesh.h" />
+		<Unit filename="../renderer/bloom.cpp" />
 		<Unit filename="../renderer/bvh.cpp" />
 		<Unit filename="../renderer/bvh.h" />
 		<Unit filename="../renderer/cortao.cpp" />
@@ -208,8 +206,6 @@
 		<Unit filename="../renderer/renderer.h" />
 		<Unit filename="../renderer/skylight.cpp" />
 		<Unit filename="../renderer/skylight.h" />
-		<Unit filename="../renderer/tesselation.cpp" />
-		<Unit filename="../renderer/tesselation.h" />
 		<Unit filename="../renderer/tonemap.cpp" />
 		<Unit filename="../renderer/volumetrics.cpp" />
 		<Unit filename="../renderer/volumetrics.h" />

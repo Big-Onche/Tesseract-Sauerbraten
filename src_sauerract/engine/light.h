@@ -43,8 +43,8 @@ struct PackNode
     void reserve(ushort tx, ushort ty, ushort tw, ushort th);
 };
 
-extern bvec ambient, skylight, sunlight, moonlight;
-extern float ambientscale, skylightscale, sunlightscale, moonlightscale;
+extern bvec ambient, sunlight, moonlight;
+extern float ambientscale, sunlightscale, moonlightscale;
 extern float sunlightyaw, sunlightpitch, moonlightyaw, moonlightpitch;
 extern vec sunlightdir, moonlightdir;
 extern bool getatmospheremoon(vec &direction, float &halfangle);

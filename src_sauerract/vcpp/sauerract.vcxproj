@@ -1217,7 +1217,7 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\..\config\glsl\skylight.cfg" />
+    <None Include="..\..\sauerract\config\glsl\skylight.cfg" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="sauerract.rc" />

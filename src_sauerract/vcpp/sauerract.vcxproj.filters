@@ -296,7 +296,7 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\..\config\glsl\skylight.cfg">
+    <None Include="..\..\sauerract\config\glsl\skylight.cfg">
       <Filter>config</Filter>
     </None>
   </ItemGroup>

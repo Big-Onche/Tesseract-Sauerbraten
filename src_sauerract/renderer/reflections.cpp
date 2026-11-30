@@ -1,9 +1,9 @@
 #include "engine.h"
 #include "reflections.h"
 #include "bvh.h"
+#include "skylight.h"
 
 extern GLuint gcolortex, gnormaltex, gdepthtex, mscolortex, msnormaltex, msdepthtex, hdrfbo;
-extern bvec skyboxcolour;
 
 namespace renderer
 {
@@ -441,18 +441,7 @@ namespace renderer
                     LOCALPARAMV(rtLightColor, lightColor, lightCount);
                     LOCALPARAMV(rtLightDirectionCone, lightDirectionCone, lightCount);
                 }
-                vec skycolors[6];
-                vec2 skyfront;
-                getskycubetints(skycolors, skyfront);
-                LOCALPARAM(rtSkyLeft, skycolors[0]);
-                LOCALPARAM(rtSkyRight, skycolors[1]);
-                LOCALPARAM(rtSkyBack, skycolors[2]);
-                LOCALPARAM(rtSkyFront, skycolors[3]);
-                LOCALPARAM(rtSkyDown, skycolors[4]);
-                LOCALPARAM(rtSkyUp, skycolors[5]);
-                vec skytint = skyboxcolour.tocolor().mul(ldrscale);
-                LOCALPARAM(rtSkyTint, skytint);
-                bindskyboxtextures(4);
+                skylight::bindreflection();
                 worldbvh::bind();
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 6, hitbuffer);
                 glActiveTexture_(GL_TEXTURE0);
