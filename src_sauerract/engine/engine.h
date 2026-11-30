@@ -664,6 +664,15 @@ enum { TI_CONSOLE = 1<<0, TI_GUI = 1<<1 };
 extern void textinput(bool on, int mask = ~0);
 
 // physics
+struct bulletimpactsurface
+{
+    vec normal;
+    int material;
+    const char *texture;
+};
+
+extern float tracebulletimpact(const vec &o, const vec &ray, float limit, bulletimpactsurface &surface, bool shot);
+
 extern void modifyorient(float yaw, float pitch);
 extern void mousemove(int dx, int dy);
 extern bool overlapsdynent(const vec &o, float radius);

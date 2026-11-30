@@ -125,11 +125,12 @@ extern void entselectionbox(const entity &e, vec &eo, vec &es);
 float hitentdist;
 int hitent, hitorient;
 
-static float disttoent(octaentities *oc, const vec &o, const vec &ray, float radius, int mode, extentity *t)
+static float disttoent(octaentities *oc, const vec &o, const vec &ray, float radius, int mode, extentity *t, bulletimpactsurface *surface = NULL)
 {
     vec eo, es;
     int orient = -1;
     float dist = radius, f = 0.0f;
+    const char *texture = NULL;
     const vector<extentity *> &ents = entities::getents();
 
     #define entintersect(mask, type, func) {\
@@ -138,17 +139,28 @@ static float disttoent(octaentities *oc, const vec &o, const vec &ray, float rad
             extentity &e = *ents[oc->type[i]]; \
             if(!(e.flags&EF_OCTA) || &e==t) continue; \
             func; \
-            if(f<dist && f>0 && vec(ray).mul(f).add(o).insidebb(oc->o, oc->size)) \
+            if(f<dist && (surface ? f>=0 : f>0) && vec(ray).mul(f).add(o).insidebb(oc->o, oc->size)) \
             { \
-                hitentdist = dist = f; \
-                hitent = oc->type[i]; \
-                hitorient = orient; \
+                dist = f; \
+                if(surface) \
+                { \
+                    surface->normal = hitsurface; \
+                    if(surface->normal.dot(ray) > 0) surface->normal.neg(); \
+                    surface->material = MAT_AIR; \
+                    surface->texture = texture; \
+                } \
+                else \
+                { \
+                    hitentdist = f; \
+                    hitent = oc->type[i]; \
+                    hitorient = orient; \
+                } \
             } \
         } \
     }
 
     entintersect(RAY_POLY, mapmodels,
-        if(!mmintersect(e, o, ray, radius, mode, f)) continue;
+        if(!mmintersect(e, o, ray, surface ? dist : radius, mode, f, surface ? &texture : NULL)) continue;
     );
 
     entintersect(RAY_ENTS, other,
@@ -215,7 +227,7 @@ static float disttooutsideent(const vec &o, const vec &ray, float radius, int mo
         dist += disttoworld; \
     }
 
-#define DOWNOCTREE(disttoent) \
+#define DOWNOCTREE(entitydist) \
         cube *lc = levels[lshift]; \
         for(;;) \
         { \
@@ -223,7 +235,7 @@ static float disttooutsideent(const vec &o, const vec &ray, float radius, int mo
             lc += octastep(x, y, z, lshift); \
             if(lc->ext && lc->ext->ents && lshift < elvl) \
             { \
-                float edist = disttoent(lc->ext->ents, o, ray, dent, mode, t); \
+                float edist = entitydist; \
                 if(edist < dent) \
                 { \
                     elvl = lshift; \
@@ -271,7 +283,7 @@ float raycube(const vec &o, const vec &ray, float radius, int mode, int size, ex
     int closest = -1, x = int(v.x), y = int(v.y), z = int(v.z);
     for(;;)
     {
-        DOWNOCTREE(disttoent);
+        DOWNOCTREE(disttoent(lc->ext->ents, o, ray, dent, mode, t));
 
         int lsize = 1<<lshift;
 
@@ -303,6 +315,99 @@ float raycube(const vec &o, const vec &ray, float radius, int mode, int size, ex
 
         UPOCTREE(return min(dent, radius>0 ? radius : dist));
     }
+}
+
+static bool bulletcubeintersect(const clipplanes &p, const vec &v, const vec &ray, const vec &invray, float &dist, int &side, vec &normal)
+{
+    int planeentry = -1, boxentry = -1;
+    INTERSECTPLANES(planeentry = i, return false);
+    INTERSECTBOX(boxentry = i, return false);
+    if(exitdist < 0 || (enterdist < 0 && exitdist <= 0)) return false;
+    dist = max(enterdist, 0.0f);
+    if(boxentry >= 0)
+    {
+        side = 2*boxentry + (ray[boxentry] < 0 ? 1 : 0);
+        normal = vec(0, 0, 0);
+        normal[boxentry] = ray[boxentry] > 0 ? -1 : 1;
+    }
+    else if(planeentry >= 0)
+    {
+        side = p.side[planeentry];
+        normal = p.p[planeentry];
+    }
+    return true;
+}
+
+float tracebulletimpact(const vec &o, const vec &ray, float limit, bulletimpactsurface &surface, bool shot)
+{
+    if(!worldroot || !insideworld(o) || ray.iszero() || limit <= 0) return limit;
+
+    const int mode = RAY_CLIPMAT | (shot ? RAY_ALPHAPOLY : RAY_POLY);
+    const vec invray(ray.x ? 1/ray.x : 1e16f, ray.y ? 1/ray.y : 1e16f, ray.z ? 1/ray.z : 1e16f);
+    const vec savednormal = hitsurface;
+    float dent = limit;
+    double dist = 0;
+    cube *levels[20];
+    levels[worldscale] = worldroot;
+    int lshift = worldscale, elvl = worldscale, side = -1;
+    ivec cell(o);
+    loopi(3) if(ray[i] < 0 && o[i] == cell[i]) --cell[i];
+    if(!insideworld(cell)) return limit;
+
+    // Step by octree cell boundaries without the gameplay ray's forward bias.
+    for(;;)
+    {
+        int x = cell.x, y = cell.y, z = cell.z;
+        DOWNOCTREE(disttoent(lc->ext->ents, o, ray, dent, mode, NULL, &surface));
+        elvl = worldscale;
+        if(dent <= dist) break;
+
+        const cube &c = *lc;
+        int size = 1<<lshift;
+        ivec lo = ivec(cell).mask(~0U<<lshift);
+        float contact = float(dist);
+        int face = side;
+        vec normal(0, 0, 0);
+        if(side >= 0) normal[dimension(side)] = (side&1) ? 1 : -1;
+
+        if(isentirelysolid(c) || isclipped(c.material&MATF_VOLUME) ||
+           (!isempty(c) && bulletcubeintersect(getclipplanes(c, lo, size), o, ray, invray, contact, face, normal)))
+        {
+            contact = max(contact, float(dist));
+            if(contact < dent)
+            {
+                int tex = face < 0 ? -1 : c.texture[face];
+                const Slot *slot = tex < 0 ? NULL : lookupvslot(tex, false).slot;
+                int diffuse = slot ? slot->findtextype(1<<TEX_DIFFUSE) : -1;
+                surface.normal = normal;
+                surface.material = c.material;
+                surface.texture = diffuse >= 0 ? slot->sts[diffuse].name : NULL;
+                dent = contact;
+            }
+            break;
+        }
+
+        double exit[3];
+        int axis = 0;
+        loopi(3)
+        {
+            exit[i] = ray[i] ? (double(lo[i] + (ray[i] > 0 ? size : 0)) - o[i])/ray[i] : 1e16;
+            if(exit[i] < exit[axis]) axis = i;
+        }
+        dist = exit[axis];
+        if(dist >= dent) break;
+        side = 2*axis + (ray[axis] < 0 ? 1 : 0);
+        loopi(3)
+        {
+            int next = int(double(o[i]) + ray[i]*dist);
+            cell[i] = exit[i] == dist ? lo[i] + (ray[i] > 0 ? size : -1) : clamp(next, lo[i], lo[i] + size - 1);
+        }
+        if(!insideworld(cell)) break;
+        uint diff = uint((lo.x^cell.x)|(lo.y^cell.y)|(lo.z^cell.z)) >> lshift;
+        while(diff) { ++lshift; diff >>= 1; }
+    }
+    hitsurface = savednormal;
+    return dent;
 }
 
 float rayent(const vec &o, const vec &ray, float radius, int mode, int size, int &orient, int &ent)

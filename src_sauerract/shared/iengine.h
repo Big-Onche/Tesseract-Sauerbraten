@@ -343,6 +343,7 @@ enum
     PART_TEXT_ICON,
     PART_METER, PART_METER_VS,
     PART_HAZE_NOISE, PART_HAZE_MUZZLE_FLASH,
+    PART_IMPACT_SPARK, PART_IMPACT_CHIP, PART_IMPACT_PLUME,
     PART_LENS_FLARE
 };
 
@@ -352,6 +353,7 @@ extern void particle_flying_flare(const vec &o, const vec &d, int fade, int type
 extern void regular_particle_splash(int type, int num, int fade, const vec &p, int color = 0xFFFFFF, float size = 1.0f, int radius = 150, int gravity = 2, int delay = 0);
 extern void regular_particle_flame(int type, const vec &p, float radius, float height, int color, int density = 3, float scale = 2.0f, float speed = 200.0f, float fade = 600.0f, int gravity = -15);
 extern void particle_splash(int type, int num, int fade, const vec &p, int color = 0xFFFFFF, float size = 1.0f, int radius = 150, int gravity = 2);
+extern bool particle_bulletimpact(const vec &from, const vec &end, float strength);
 extern void particle_trail(int type, int fade, const vec &from, const vec &to, int color = 0xFFFFFF, float size = 1.0f, int gravity = 20);
 extern void particle_text(const vec &s, const char *t, int type, int fade = 2000, int color = 0xFFFFFF, float size = 2.0f, int gravity = 0, int icons = 0);
 extern void particle_textcopy(const vec &s, const char *t, int type, int fade = 2000, int color = 0xFFFFFF, float size = 2.0f, int gravity = 0);

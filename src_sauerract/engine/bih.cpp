@@ -2,7 +2,7 @@
 
 extern vec hitsurface;
 
-bool BIH::triintersect(const mesh &m, int tidx, const vec &mo, const vec &mray, float maxdist, float &dist, int mode)
+bool BIH::triintersect(const mesh &m, int tidx, const vec &mo, const vec &mray, float maxdist, float &dist, int mode, const char **texture)
 {
     const tri &t = m.tris[tidx];
     vec a = m.getpos(t.vert[0]), b = m.getpos(t.vert[1]).sub(a), c = m.getpos(t.vert[2]).sub(a),
@@ -10,7 +10,7 @@ bool BIH::triintersect(const mesh &m, int tidx, const vec &mo, const vec &mray, 
     float det = mray.dot(n), v, w, f;
     if(det >= 0)
     {
-        if(m.flags&MESH_CULLFACE) return false;
+        if(m.flags&MESH_CULLFACE && (!texture || (mode&RAY_ALPHAPOLY)==RAY_ALPHAPOLY)) return false;
         v = e.dot(c);
         if(v < 0 || v > det) return false;
         w = -e.dot(b);
@@ -37,6 +37,7 @@ bool BIH::triintersect(const mesh &m, int tidx, const vec &mo, const vec &mray, 
         if(!(m.tex->alphamask[ti*((m.tex->xs+7)/8) + si/8] & (1<<(si%8)))) return false;
     }
     hitsurface = m.xformnorm.transform(n).normalize();
+    if(texture) *texture = m.tex ? m.tex->name : NULL;
     dist = f*invdet;
     return true;
 }
@@ -47,12 +48,18 @@ struct traversestate
     float tmin, tmax;
 };
 
-inline bool BIH::traverse(const mesh &m, const vec &o, const vec &ray, const vec &invray, float maxdist, float &dist, int mode, node *curnode, float tmin, float tmax)
+inline bool BIH::traverse(const mesh &m, const vec &o, const vec &ray, const vec &invray, float maxdist, float &dist, int mode,
+                          node *curnode, float tmin, float tmax, const char **texture)
 {
     traversestate stack[128];
     int stacksize = 0;
     ivec order(ray.x>0 ? 0 : 1, ray.y>0 ? 0 : 1, ray.z>0 ? 0 : 1);
     vec mo = m.invxform.transform(o), mray = m.invxformnorm.transform(ray);
+    // The cosmetic trace needs the nearest triangle. Legacy rays keep their first-hit traversal.
+    auto hittriangle = [&](int index)
+    {
+        return triintersect(m, index, mo, mray, texture ? dist : maxdist, dist, mode, texture) && !texture;
+    };
     for(;;)
     {
         int axis = curnode->axis();
@@ -70,12 +77,12 @@ inline bool BIH::traverse(const mesh &m, const vec &o, const vec &ray, const vec
                     tmin = max(tmin, farsplit);
                     continue;
                 }
-                else if(triintersect(m, curnode->childindex(faridx), mo, mray, maxdist, dist, mode)) return true;
+                else if(hittriangle(curnode->childindex(faridx))) return true;
             }
         }
         else if(curnode->isleaf(nearidx))
         {
-            if(triintersect(m, curnode->childindex(nearidx), mo, mray, maxdist, dist, mode)) return true;
+            if(hittriangle(curnode->childindex(nearidx))) return true;
             if(farsplit < tmax)
             {
                 if(!curnode->isleaf(faridx))
@@ -84,7 +91,7 @@ inline bool BIH::traverse(const mesh &m, const vec &o, const vec &ray, const vec
                     tmin = max(tmin, farsplit);
                     continue;
                 }
-                else if(triintersect(m, curnode->childindex(faridx), mo, mray, maxdist, dist, mode)) return true;
+                else if(hittriangle(curnode->childindex(faridx))) return true;
             }
         }
         else
@@ -102,13 +109,14 @@ inline bool BIH::traverse(const mesh &m, const vec &o, const vec &ray, const vec
                     }
                     else
                     {
-                        if(traverse(m, o, ray, invray, maxdist, dist, mode, curnode + curnode->childindex(nearidx), tmin, min(tmax, nearsplit))) return true;
+                        if(traverse(m, o, ray, invray, maxdist, dist, mode, curnode + curnode->childindex(nearidx), tmin,
+                                    min(tmax, nearsplit), texture)) return true;
                         curnode += curnode->childindex(faridx);
                         tmin = max(tmin, farsplit);
                         continue;
                     }
                 }
-                else if(triintersect(m, curnode->childindex(faridx), mo, mray, maxdist, dist, mode)) return true;
+                else if(hittriangle(curnode->childindex(faridx))) return true;
             }
             curnode += curnode->childindex(nearidx);
             tmax = min(tmax, nearsplit);
@@ -122,8 +130,9 @@ inline bool BIH::traverse(const mesh &m, const vec &o, const vec &ray, const vec
     }
 }
 
-inline bool BIH::traverse(const vec &o, const vec &ray, float maxdist, float &dist, int mode)
+inline bool BIH::traverse(const vec &o, const vec &ray, float maxdist, float &dist, int mode, const char **texture)
 {
+    if(texture) dist = maxdist;
     vec invray(ray.x ? 1/ray.x : 1e16f, ray.y ? 1/ray.y : 1e16f, ray.z ? 1/ray.z : 1e16f);
     loopi(nummeshes)
     {
@@ -139,10 +148,11 @@ inline bool BIH::traverse(const vec &o, const vec &ray, float maxdist, float &di
         t1 = (m.bbmin.z - o.z)*invray.z;
         t2 = (m.bbmax.z - o.z)*invray.z;
         if(invray.z > 0) { tmin = max(tmin, t1); tmax = min(tmax, t2); } else { tmin = max(tmin, t2); tmax = min(tmax, t1); }
-        tmax = min(tmax, maxdist);
-        if(tmin < tmax && traverse(m, o, ray, invray, maxdist, dist, mode, m.nodes, tmin, tmax)) return true;
+        tmax = min(tmax, texture ? dist : maxdist);
+        if((texture ? tmin <= tmax : tmin < tmax) && traverse(m, o, ray, invray, maxdist, dist, mode, m.nodes, tmin, tmax, texture))
+            return true;
     }
-    return false;
+    return texture && dist < maxdist;
 }
 
 void BIH::build(mesh &m, ushort *indices, int numindices, const ivec &vmin, const ivec &vmax)
@@ -308,7 +318,7 @@ BIH::~BIH()
     delete[] tribbs;
 }
 
-bool mmintersect(const extentity &e, const vec &o, const vec &ray, float maxdist, int mode, float &dist)
+bool mmintersect(const extentity &e, const vec &o, const vec &ray, float maxdist, int mode, float &dist, const char **texture)
 {
     model *m = loadmapmodel(e.attr2);
     if(!m) return false;
@@ -337,7 +347,7 @@ bool mmintersect(const extentity &e, const vec &o, const vec &ray, float maxdist
         mo.rotate_around_y(rot);
         mray.rotate_around_y(rot);
     }
-    if(m->bih->traverse(mo, mray, maxdist ? maxdist*scale : 1e16f, dist, mode))
+    if(m->bih->traverse(mo, mray, maxdist ? maxdist*scale : 1e16f, dist, mode, texture))
     {
         dist /= scale;
         if(roll != 0) hitsurface.rotate_around_y(sincosmod360(-roll));

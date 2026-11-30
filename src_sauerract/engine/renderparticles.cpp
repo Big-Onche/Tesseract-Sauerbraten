@@ -164,6 +164,7 @@ struct partrenderer
     int texclamp;
     uint type;
     int stain;
+    float softblenddistance = 0;
     string info;
 
     partrenderer(const char *texname, int texclamp, int type, int stain = -1)
@@ -812,7 +813,7 @@ struct varenderer : partrenderer
         else genpos<T>(o, d, p->size, ts, p->gravity, vs);
     }
 
-    void genverts()
+    virtual void genverts()
     {
         loopi(numparts)
         {
@@ -876,6 +877,7 @@ typedef varenderer<PT_PART> quadrenderer;
 typedef varenderer<PT_TAPE> taperenderer;
 typedef varenderer<PT_TRAIL> trailrenderer;
 
+#include "bulletimpact.h"
 #include "explosion.h"
 #include "lensflare.h"
 #include "lightning.h"
@@ -944,6 +946,9 @@ static partrenderer *parts[] =
     &metervs,                                                                                                   // meter vs.
     new hazeRenderer("sauerract/particle/haze.png", PT_HAZE|PT_PART|PT_FEW|PT_SOFT|PT_LERP|PT_SCROLL|PT_FADE),  // heat haze (noise)
     new hazeRenderer("sauerract/particle/muzzlehaze.jpg", PT_HAZE|PT_PART|PT_FEW|PT_FLIP|PT_TRACK|PT_LERP),     // heat haze (muzzle flash)
+    &impactsparks,
+    &impactchips,
+    &impactplumes,
     &flares                                                                                                     // lens flares - must be done last
 };
 
@@ -969,6 +974,7 @@ void initparticles()
 
 void clearparticles()
 {
+    bulletimpactparticles.setsize(0);
     loopi(sizeof(parts)/sizeof(parts[0])) parts[i]->reset();
     clearparticleemitters();
 }
@@ -1040,11 +1046,7 @@ void renderparticles(int layer)
             {
                 if(changedbits&(PT_LERP|PT_SOFT|PT_NOTEX|PT_SHADER))
                 {
-                    if(flags&PT_SOFT && softparticles)
-                    {
-                        particlesoftshader->set();
-                        LOCALPARAMF(softparams, -1.0f/softparticleblend, 0, 0);
-                    }
+                    if(flags&PT_SOFT && softparticles) particlesoftshader->set();
                     else if(flags&PT_NOTEX) particlenotextureshader->set();
                     else particleshader->set();
                 }
@@ -1056,6 +1058,11 @@ void renderparticles(int layer)
                 }
             }
             lastflags = flags;
+        }
+        if((flags&(PT_SOFT|PT_SHADER)) == PT_SOFT && softparticles)
+        {
+            float distance = p->softblenddistance > 0 ? p->softblenddistance : float(softparticleblend);
+            LOCALPARAMF(softparams, -1.0f/distance, 0, 0);
         }
         p->render();
     }
@@ -1512,6 +1519,7 @@ void updateparticles()
     if(regenemitters) addparticleemitters();
 
     if(minimized) { canemit = false; return; }
+    updatebulletimpactparticles();
 
     if(lastmillis - lastemitframe >= emitmillis)
     {

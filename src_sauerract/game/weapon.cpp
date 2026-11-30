@@ -661,6 +661,10 @@ namespace game
 
     VARP(muzzleflash, 0, 1, 1);
     VARP(muzzlelight, 0, 1, 1);
+    FVARP(ibishotgunstrength, 0.1f, 0.55f, 3.0f);
+    FVARP(ibichaingunstrength, 0.1f, 1.0f, 3.0f);
+    FVARP(ibipistolstrength, 0.1f, 0.8f, 3.0f);
+    FVARP(ibiriflestrength, 0.1f, 1.5f, 3.0f);
 
     void shoteffects(int gun, const vec &from, const vec &to, fpsent *d, bool local, int id, int prevaction)     // create visual effect from a shot
     {
@@ -683,8 +687,11 @@ namespace game
                 loopi(guns[gun].rays)
                 {
                     grass::addImpulse(rays[i], vec(rays[i]).sub(from), 18.0f, 0.8f, 450, grass::IMPULSE_BULLET, 0, 0.35f, 0.4f);
-                    particle_splash(PART_SPARK, 20, 250, rays[i], 0xB49B4B, 0.24f);
-                    if(improvedparticles) particle_splash(PART_SMOKE, 2, 750, rays[i], 0x554433, 4.0f, 30, -100);
+                    if(!particle_bulletimpact(from, rays[i], ibishotgunstrength))
+                    {
+                        particle_splash(PART_SPARK, 20, 250, rays[i], 0xB49B4B, 0.24f);
+                        if(improvedparticles) particle_splash(PART_SMOKE, 2, 750, rays[i], 0x554433, 4.0f, 30, -100);
+                    }
                     particle_flare(hudgunorigin(gun, from, rays[i], d), rays[i], 300, PART_STREAK, 0xFFC864, 0.28f);
                     if(!local) addstain(STAIN_BULLET_HOLE, rays[i], vec(from).sub(rays[i]).safenormalize(), 2.0f);
                     if(improveddynlights) lighttrail(hudgunorigin(gun, from, rays[i], d), rays[i], 30, 40, 20, vec(0.05, 0.03, 0.01f));
@@ -702,8 +709,11 @@ namespace game
             {
                 bool isCg = (gun==GUN_CG);
                 grass::addImpulse(to, vec(to).sub(from), isCg ? 24.0f : 18.0f, isCg ? 1.0f : 0.8f, isCg ? 600 : 450, grass::IMPULSE_BULLET, 0, 0.35f, 0.4f);
-                particle_splash(PART_SPARK, 200, 250, to, 0xB49B4B, 0.24f);
-                if(improvedparticles) particle_splash(PART_SMOKE, 3, 750, to, 0x554433, 5.0f, 40, -100);
+                if(!particle_bulletimpact(from, to, isCg ? ibichaingunstrength : ibipistolstrength))
+                {
+                    particle_splash(PART_SPARK, 200, 250, to, 0xB49B4B, 0.24f);
+                    if(improvedparticles) particle_splash(PART_SMOKE, 3, 750, to, 0x554433, 5.0f, 40, -100);
+                }
                 particle_flare(hudgunorigin(gun, from, to, d), to, 600, PART_STREAK, 0xFFC864, 0.28f);
                 if(muzzleflash && d->muzzle.x >= 0)
                 {
@@ -756,8 +766,11 @@ namespace game
 
             case GUN_RIFLE:
                 grass::addImpulse(to, vec(to).sub(from), 28.0f, 1.0f, 600, grass::IMPULSE_BULLET, 0, 0.35f, 0.4f);
-                particle_splash(PART_SPARK, 200, 250, to, 0xB49B4B, 0.24f);
-                if(improvedparticles) particle_splash(PART_SMOKE, 4, 1000, to, 0x4A3A3A, 5.0f, 40, -100);
+                if(!particle_bulletimpact(from, to, ibiriflestrength))
+                {
+                    particle_splash(PART_SPARK, 200, 250, to, 0xB49B4B, 0.24f);
+                    if(improvedparticles) particle_splash(PART_SMOKE, 4, 1000, to, 0x4A3A3A, 5.0f, 40, -100);
+                }
                 particle_trail(PART_SMOKE, 500, hudgunorigin(gun, from, to, d), to, 0x404040, 0.6f, 20);
                 if(muzzleflash && d->muzzle.x >= 0)
                 {
