@@ -474,7 +474,7 @@ const char *addpackagedir(const char *dir)
     return pf.dir;
 }
 
-static bool sauerractresource(const char *filename, string &overlay, string &vanilla)
+static bool sauerractresource(const char *filename, string &overlay, string &vanilla, string &bundled)
 {
     string normalized;
     copystring(normalized, filename);
@@ -484,11 +484,16 @@ static bool sauerractresource(const char *filename, string &overlay, string &van
     if(strncmp(normalized, packaged, sizeof(packaged)-1)) return false;
 
     const char *relative = normalized + sizeof(packaged)-1;
-    if(enhancedpbrtextures && !strncmp(relative, "texture/", 8))
+    if(!strncmp(relative, "texture/", 8))
     {
-        formatstring(overlay, "sauerract/packages/%s", relative+8);
-        formatstring(vanilla, "packages/%s", relative+8);
-        return true;
+        const char *texture = relative + 8;
+        formatstring(bundled, "sauerract/texture/%s", !strcmp(texture, "game/norender.png") ? "textures/norender.png" : texture);
+        if(enhancedpbrtextures)
+        {
+            formatstring(overlay, "sauerract/packages/%s", texture);
+            formatstring(vanilla, "packages/%s", texture);
+            return true;
+        }
     }
     if(!strncmp(relative, "map/", 4))
     {
@@ -523,8 +528,9 @@ static bool sauerractresource(const char *filename, string &overlay, string &van
 
 const char *findfile(const char *filename, const char *mode)
 {
-    static string s, overlay, vanilla;
-    const bool mapped = sauerractresource(filename, overlay, vanilla);
+    static string s, overlay, vanilla, bundled;
+    bundled[0] = '\0';
+    const bool mapped = sauerractresource(filename, overlay, vanilla, bundled);
     const char *writable = mapped ? overlay : filename;
     if(homedir[0])
     {
@@ -559,6 +565,7 @@ const char *findfile(const char *filename, const char *mode)
         formatstring(s, "%s%s", pf.dir, filename);
         if(fileexists(s, mode)) return s;
     }
+    if(bundled[0] && fileexists(bundled, mode)) return bundled;
     if(mapped && fileexists(vanilla, mode)) return vanilla;
     if(mode[0]=='e') return NULL;
     return filename;
