@@ -484,6 +484,7 @@ static bool sauerractresource(const char *filename, string &overlay, string &van
     if(strncmp(normalized, packaged, sizeof(packaged)-1)) return false;
 
     const char *relative = normalized + sizeof(packaged)-1;
+    if(!strncmp(relative, "base/", 5)) return false;
     if(!strncmp(relative, "texture/", 8))
     {
         const char *texture = relative + 8;
@@ -535,6 +536,7 @@ const char *findfile(const char *filename, const char *mode)
     if(homedir[0])
     {
         formatstring(s, "%s%s", homedir, writable);
+        if(mapped) path(s);
         if(fileexists(s, mode)) return s;
         if(mode[0]=='w' || mode[0]=='a')
         {

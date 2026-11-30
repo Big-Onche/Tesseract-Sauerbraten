@@ -1043,7 +1043,7 @@ bool save_world(const char *mname, bool nolms)
     setmapfilenames(*mname ? mname : "untitled");
     if(savebak) backup(ogzname, bakname);
     stream *f = opengzfile(ogzname, "wb");
-    if(!f) { conoutf(CON_WARN, "could not write map to %s", ogzname); return false; }
+    if(!f) { conoutf(CON_WARN, "could not write map to %s", findfile(ogzname, "wb")); return false; }
 
     int numvslots = vslots.length();
     if(!nolms && !multiplayer(false))
@@ -1145,7 +1145,7 @@ bool save_world(const char *mname, bool nolms)
     if(shouldsaveblendmap()) { renderprogress(0, "saving blendmap..."); saveblendmap(f); }
 
     delete f;
-    conoutf("wrote map file %s", ogzname);
+    conoutf("wrote map file %s", findfile(ogzname, "wb"));
     return true;
 }
 
