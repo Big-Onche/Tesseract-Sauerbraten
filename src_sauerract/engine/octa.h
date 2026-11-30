@@ -10,8 +10,8 @@ struct elementset
     };
     uint length;
     uint minvert, maxvert;
-    bool adaptive;
-    uchar adaptivestate;
+    bool hmmactive;
+    uchar hmmstate;
 };
 
 enum
@@ -197,7 +197,7 @@ struct vtxarray
     vector<octaentities *> mapmodels, decals;
     vector<grass::Triangle> grassTris;
     vector<grass::Patch> grassPatches;
-    vector<uint> admtjoints;
+    vector<uint> hmmtjoints;
     int hasmerges, mergelevel;
     int shadowmask, shadowtransparent;
 };

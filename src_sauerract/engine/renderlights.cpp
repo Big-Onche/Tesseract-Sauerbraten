@@ -1,10 +1,8 @@
 #include "engine.h"
-#include "../renderer/adaptivemesh.h"
+#include "../renderer/hmm.h"
 #include "../renderer/bvh.h"
 #include "../renderer/cortao.h"
 #include "../renderer/reflections.h"
-
-namespace adm = renderer::adaptivemesh;
 #include "../renderer/renderer.h"
 #include "../renderer/skylight.h"
 #include "../renderer/volumetrics.h"
@@ -1542,18 +1540,18 @@ struct shadowmapinfo
     uchar sidemask, transparent, cacheable;
     int light;
     shadowcacheval *cached;
-    adm::shadowstate adaptive;
+    renderer::hmm::shadowstate hmmstate;
 };
 
 struct shadowcacheval
 {
     ushort x, y, size;
     uchar sidemask, transparent;
-    adm::shadowstate adaptive;
+    renderer::hmm::shadowstate hmmstate;
 
     shadowcacheval() {}
     shadowcacheval(const shadowmapinfo &sm)
-        : x(sm.x), y(sm.y), size(sm.size), sidemask(sm.sidemask), transparent(sm.transparent), adaptive(sm.adaptive)
+        : x(sm.x), y(sm.y), size(sm.size), sidemask(sm.sidemask), transparent(sm.transparent), hmmstate(sm.hmmstate)
     {
     }
 };
@@ -2029,7 +2027,7 @@ void cascadedshadowmap::getprojmatrix()
     updatesplitdist();
 
     // find z extent
-    float displacementmargin = renderer::adaptivemesh::displacementmargin();
+    float displacementmargin = renderer::hmm::displacementmargin();
     float minz = lightview.project_bb(worldmin, worldmax) - displacementmargin,
           maxz = lightview.project_bb(worldmax, worldmin) + displacementmargin,
           zmargin = max((maxz - minz)*csmdepthmargin, 0.5f*(csmdepthrange - (maxz - minz)));
@@ -3216,7 +3214,7 @@ static void renderlightbatches(Shader *s, int stencilref, bool transparent, floa
 
 void renderlights(float bsx1 = -1, float bsy1 = -1, float bsx2 = 1, float bsy2 = 1, const uint *tilemask = NULL, int stencilmask = 0, int msaapass = 0, bool transparent = false)
 {
-    adm::profiletimer profiletimer(adm::PROFILE_LIGHTS);
+    renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_LIGHTS);
     lightdebug::scope lighttimer(lightdebug::LIGHTS);
     Shader *s = drawtex == DRAWTEX_MINIMAP ? deferredminimapshader : (msaapass <= 0 ? deferredlightshader : (msaapass > 1 ? deferredmsaasampleshader : deferredmsaapixelshader));
     if(!s || s == nullshader) return;
@@ -4254,7 +4252,7 @@ void rendercsmshadowmaps()
     {
         const cascadedshadowmap::splitinfo &split = csm.splits[i];
         const shadowmapinfo &sm = shadowmaps[split.idx];
-        if(adm::profile) ++adm::profile->cascades;
+        if(renderer::hmm::profile) ++renderer::hmm::profile->cascades;
 
         shadowmatrix.mul(split.proj, csm.model);
         GLOBALPARAM(shadowmatrix, shadowmatrix);
@@ -4431,28 +4429,28 @@ void rendershadowmaps(int offset = 0)
         if(smcache)
         {
             int dynmask = smcache <= 1 ? batcheddynamicmodels() | dynamicshadowvas() : 0;
-            sm.adaptive = adm::captureshadowstate();
+            sm.hmmstate = renderer::hmm::captureshadowstate();
             cached = sm.cached;
             if(cached)
             {
-                int adaptivechanges = 0;
-                if(!debugshadowatlas && adm::conforming() && !(cached->adaptive == sm.adaptive))
+                int hmmchanges = 0;
+                if(!debugshadowatlas && renderer::hmm::conforming() && !(cached->hmmstate == sm.hmmstate))
                 {
                     int reusable = cached->sidemask & ~dynmask;
-                    for(vtxarray *va = shadowva; va && (reusable & ~adaptivechanges); va = va->rnext)
-                        if(va->shadowmask & reusable & ~adaptivechanges)
-                            adaptivechanges |= va->shadowmask & adm::shadowchanges(va, cached->adaptive, sm.adaptive);
+                    for(vtxarray *va = shadowva; va && (reusable & ~hmmchanges); va = va->rnext)
+                        if(va->shadowmask & reusable & ~hmmchanges)
+                            hmmchanges |= va->shadowmask & renderer::hmm::shadowchanges(va, cached->hmmstate, sm.hmmstate);
                 }
-                if(!debugshadowatlas) cachemask = cached->sidemask & ~(dynmask | adaptivechanges);
+                if(!debugshadowatlas) cachemask = cached->sidemask & ~(dynmask | hmmchanges);
                 sm.sidemask |= cachemask;
             }
             sm.sidemask &= ~dynmask;
 
             sidemask &= ~cachemask;
-            if(adm::profile) loop(side, 6) if(requested & (1<<side))
+            if(renderer::hmm::profile) loop(side, 6) if(requested & (1<<side))
             {
-                if(cachemask & (1<<side)) ++adm::profile->cachehits;
-                else ++adm::profile->cachemisses;
+                if(cachemask & (1<<side)) ++renderer::hmm::profile->cachehits;
+                else ++renderer::hmm::profile->cachemisses;
             }
             if(!sidemask)
             {
@@ -4468,7 +4466,7 @@ void rendershadowmaps(int offset = 0)
         loop(side, 6) if(sidemask&(1<<side))
         {
             lightshadowfaces++;
-            if(adm::profile) ++adm::profile->localfaces;
+            if(renderer::hmm::profile) ++renderer::hmm::profile->localfaces;
         }
         float smnearclip = SQRT3 / l.radius, smfarclip = SQRT3;
         matrix4 smprojmatrix(vec4(float(sm.size - border) / sm.size, 0, 0, 0),
@@ -4703,7 +4701,7 @@ void filtershadowcolors()
 
 void rendershadowatlas()
 {
-    adm::profiletimer profiletimer(adm::PROFILE_SHADOW);
+    renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_SHADOW);
     lightdebug::scope lighttimer(lightdebug::SHADOWATLAS);
     timer *smcputimer = begintimer("shadow map", false);
     timer *smtimer = begintimer("shadow map");
@@ -4777,7 +4775,7 @@ void workinoq()
 
         if((csminoq || sminoq) && !debugshadowatlas)
         {
-            adm::profiletimer profiletimer(adm::PROFILE_EARLY_SHADOW);
+            renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_EARLY_SHADOW);
             if(csminoq) rendercsmshadowmaps();
             if(sminoq) rendershadowmaps();
         }
@@ -4831,7 +4829,7 @@ void rendertransparent()
         GLOBALPARAMF(refractdepth, 1.0f/refractdepth);
         if(hasalphavas&4)
         {
-            SETSHADER(refractmaskadaptive);
+            SETSHADER(hmmrefractmask);
             renderrefractmask();
         }
         if(hasmats&4)
@@ -5080,10 +5078,10 @@ void preparegbuffer(bool depthclear)
     GLOBALPARAMF(hdrgamma, hdrgamma, 1.0f/hdrgamma);
     GLOBALPARAM(camera, camera1->o);
     GLOBALPARAM(bvhcamera, camera1->o);
-    float adaptivedistance = max(adaptivemeshdistance, 0.0f), adaptivefade = min(max(adaptivemeshfadedistance, 0.0f), adaptivedistance);
-    GLOBALPARAMF(adaptivemeshfade, adaptivedistance, adaptivefade > 0.0f ? 1.0f/adaptivefade : 0.0f);
-    GLOBALPARAMF(adaptivemeshscale, adaptivemeshscale);
-    GLOBALPARAMF(bvhadaptivemeshfade, adaptivedistance, adaptivefade > 0.0f ? 1.0f/adaptivefade : 0.0f, adaptivemeshscale);
+    float hmmdrawdistance = max(hmmdistance, 0.0f), hmmblend = min(max(hmmfadedistance, 0.0f), hmmdrawdistance);
+    GLOBALPARAMF(hmmfade, hmmdrawdistance, hmmblend > 0.0f ? 1.0f/hmmblend : 0.0f);
+    GLOBALPARAMF(hmmscale, hmmscale);
+    GLOBALPARAMF(bvhhmmfade, hmmdrawdistance, hmmblend > 0.0f ? 1.0f/hmmblend : 0.0f, hmmscale);
     GLOBALPARAMF(millis, lastmillis/1000.0f);
     GLOBALPARAMF(rtreflectionactive, renderer::reflections::active() ? 1.0f : 0.0f);
 
@@ -5096,7 +5094,7 @@ void preparegbuffer(bool depthclear)
 
 void rendergbuffer(bool depthclear)
 {
-    adm::profiletimer profiletimer(adm::PROFILE_GBUFFER);
+    renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_GBUFFER);
     timer *gcputimer = drawtex ? NULL : begintimer("g-buffer", false);
     timer *gtimer = drawtex ? NULL : begintimer("g-buffer");
 

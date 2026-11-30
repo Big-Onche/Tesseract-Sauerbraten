@@ -191,8 +191,8 @@
 		<Unit filename="../game/server.cpp" />
 		<Unit filename="../game/waypoint.cpp" />
 		<Unit filename="../game/weapon.cpp" />
-		<Unit filename="../renderer/adaptivemesh.cpp" />
-		<Unit filename="../renderer/adaptivemesh.h" />
+		<Unit filename="../renderer/hmm.cpp" />
+		<Unit filename="../renderer/hmm.h" />
 		<Unit filename="../renderer/bloom.cpp" />
 		<Unit filename="../renderer/bvh.cpp" />
 		<Unit filename="../renderer/bvh.h" />

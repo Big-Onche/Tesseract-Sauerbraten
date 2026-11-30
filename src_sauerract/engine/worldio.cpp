@@ -2,7 +2,7 @@
 
 #include "engine.h"
 #include "acoustics.h"
-#include "../renderer/adaptivemesh.h"
+#include "../renderer/hmm.h"
 #include "geometryprofile.h"
 
 static const char *const mapversioncompatvar = "__sauerract_mapversion";
@@ -1679,16 +1679,16 @@ void writeobj(char *name)
         if(!va.edata || !va.vdata) continue;
         vector<vertex> projected;
         vector<uint> projectedindices, projectedlengths;
-        bool adaptive = renderer::adaptivemesh::exportgeometry(va, projected, projectedindices, projectedlengths);
-        const vertex *vdata = adaptive ? projected.getbuf() : va.vdata;
+        bool hmmexported = renderer::hmm::exportgeometry(va, projected, projectedindices, projectedlengths);
+        const vertex *vdata = hmmexported ? projected.getbuf() : va.vdata;
         int offset = 0;
         loopj(va.texs)
         {
             elementset &es = va.texelems[j];
             if(usedmtl.find(es.texture) < 0) usedmtl.add(es.texture);
             vector<ivec2> &keys = mtls[es.texture];
-            uint length = adaptive ? projectedlengths[j] : 0;
-            const uint *indices = adaptive ? projectedindices.getbuf() + offset : renderer::adaptivemesh::authoredindices(va, j, offset, length);
+            uint length = hmmexported ? projectedlengths[j] : 0;
+            const uint *indices = hmmexported ? projectedindices.getbuf() + offset : renderer::hmm::authoredindices(va, j, offset, length);
             loopk(length)
             {
                 const vertex &v = vdata[indices[k]];
@@ -1827,7 +1827,7 @@ void writecollideobj(char *name)
         loopj(va.texs)
         {
             uint length;
-            const uint *indices = renderer::adaptivemesh::authoredindices(va, j, offset, length);
+            const uint *indices = renderer::hmm::authoredindices(va, j, offset, length);
             for(uint k = 0; k < length; k += 3)
             {
                 const vec &v0 = vdata[indices[k]].pos, &v1 = vdata[indices[k + 1]].pos, &v2 = vdata[indices[k + 2]].pos;

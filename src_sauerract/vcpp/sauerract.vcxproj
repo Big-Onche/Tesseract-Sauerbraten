@@ -439,7 +439,7 @@
     <ClInclude Include="..\shared\igame.h" />
     <ClInclude Include="..\shared\tools.h" />
     <ClInclude Include="..\renderer\skylight.h" />
-    <ClInclude Include="..\renderer\adaptivemesh.h" />
+    <ClInclude Include="..\renderer\hmm.h" />
     <ClInclude Include="..\game\ai.h" />
     <ClInclude Include="..\game\aiman.h" />
     <ClInclude Include="..\game\ctf.h" />
@@ -767,7 +767,7 @@
       <PrecompiledHeaderOutputFile Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">$(IntDir)engine.pch</PrecompiledHeaderOutputFile>
       <PrecompiledHeaderOutputFile Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(IntDir)engine.pch</PrecompiledHeaderOutputFile>
     </ClCompile>
-    <ClCompile Include="..\renderer\adaptivemesh.cpp">
+    <ClCompile Include="..\renderer\hmm.cpp">
       <LanguageStandard>stdcpp17</LanguageStandard>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

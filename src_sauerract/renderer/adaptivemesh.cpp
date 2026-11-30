@@ -45,7 +45,7 @@ extern int smbbcull, smdistcull;
 extern int filltjoints;
 
 static constexpr int maxmeshquality = 2;
-static constexpr int defaultmaxtris = 3096;
+static constexpr int defaultmaxtris = 4096;
 static constexpr float defaultthreshold = 0.04f;
 
 namespace renderer
@@ -60,7 +60,7 @@ namespace renderer
 }
 
 VARFP(adaptivemesh, 0, 0, 1, { if(filltjoints) renderer::adaptivemesh::refresh(); else allchanged(); });
-VARFP(adaptivemeshquality, 0, maxmeshquality, maxmeshquality, renderer::adaptivemesh::generationchanged(true));
+VARFP(adaptivemeshquality, 1, maxmeshquality, maxmeshquality, renderer::adaptivemesh::generationchanged(true));
 VARFP(adaptivemeshmaxtris, 2, defaultmaxtris, 1<<20, renderer::adaptivemesh::generationchanged(true));
 FVARFP(adaptivemeshthreshold, 0.0f, defaultthreshold, 1.0f, renderer::adaptivemesh::generationchanged(true));
 FVARFP(adaptivemeshscale, 0.0f, 1.0f, 8.0f, renderer::adaptivemesh::scalechanged());

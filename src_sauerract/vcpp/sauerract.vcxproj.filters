@@ -103,7 +103,7 @@
     <ClCompile Include="..\renderer\skylight.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\renderer\adaptivemesh.cpp">
+    <ClCompile Include="..\renderer\hmm.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\engine\rendersky.cpp">
@@ -285,7 +285,7 @@
     <ClInclude Include="..\renderer\skylight.h">
       <Filter>renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\renderer\adaptivemesh.h">
+    <ClInclude Include="..\renderer\hmm.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\engine\vertmodel.h">

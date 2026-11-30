@@ -1,9 +1,7 @@
 // renderva.cpp: handles the occlusion and rendering of vertex arrays
 
 #include "engine.h"
-#include "../renderer/adaptivemesh.h"
-
-namespace adm = renderer::adaptivemesh;
+#include "../renderer/hmm.h"
 
 static inline void drawtris(GLsizei numindices, const GLvoid *indices, uint minvert, uint maxvert)
 {
@@ -22,18 +20,18 @@ static inline void drawvaskytris(vtxarray *va)
     drawtris(va->sky, (ushort *)0 + va->skyoffset, va->minvert, va->maxvert);
 }
 
-static void drawworlddepth(vtxarray *va, bool adaptive)
+static void drawworlddepth(vtxarray *va, bool hmmactive)
 {
     if(!va->tris) return;
-    if(!adm::profile)
+    if(!renderer::hmm::profile)
     {
         drawvatris(va, 3*va->tris, 0);
         return;
     }
 
-    adm::profilesample &sample = *adm::profile;
+    renderer::hmm::profilesample &sample = *renderer::hmm::profile;
     sample.depthtris += va->tris;
-    if(!adaptive)
+    if(!hmmactive)
     {
         drawvatris(va, 3*va->tris, 0);
         return;
@@ -44,13 +42,13 @@ static void drawworlddepth(vtxarray *va, bool adaptive)
     int start = 0, offset = 0;
     loopi(va->texs)
     {
-        int boundary = adm::boundaryindices(va, i);
+        int boundary = renderer::hmm::boundaryindices(va, i);
         if(boundary)
         {
             if(offset > start)
                 drawvatris(va, offset - start, start);
             {
-                adm::profiletimer timer(adm::PROFILE_BOUNDARY);
+                renderer::hmm::profiletimer timer(renderer::hmm::PROFILE_BOUNDARY);
                 drawvatris(va, boundary, offset);
             }
             sample.depthboundarytris += boundary/3;
@@ -162,7 +160,7 @@ static vtxarray *vasort[VASORTSIZE];
 static inline void addvisibleva(vtxarray *va)
 {
     float dist = vadist(va, camera1->o);
-    renderer::adaptivemesh::update(va, camera1->o);
+    renderer::hmm::update(va, camera1->o);
     va->distance = int(dist); /*cv.dist(camera1->o) - va->size*SQRT3/2*/
 
     int hash = clamp(int(dist*VASORTSIZE/worldsize), 0, VASORTSIZE-1);
@@ -276,7 +274,7 @@ void restorevfcP()
 
 void visiblecubes(bool cull)
 {
-    renderer::adaptivemesh::prepareframe();
+    renderer::hmm::prepareframe();
     if(cull)
     {
         setvfcP();
@@ -665,7 +663,7 @@ VAR(dtoutline, 0, 1, 1);
 
 void renderoutline()
 {
-    SETSHADER(adaptivemeshoutline);
+    SETSHADER(hmmoutline);
 
     gle::enablevertex();
     gle::enabletexcoord1();
@@ -694,7 +692,7 @@ void renderoutline()
         if(va->texs && va->occluded < OCCLUDE_GEOM)
         {
             if(va->tris) drawvatris(va, 3*va->tris, 0);
-            renderer::adaptivemesh::drawinstances(va, 0, va->texs);
+            renderer::hmm::drawinstances(va, 0, va->texs);
             xtravertsva += va->verts;
         }
         if(va->alphatris)
@@ -753,7 +751,7 @@ void renderblendbrush(GLuint tex, float x, float y, float w, float h)
         }
 
         if(va->tris) drawvatris(va, 3*va->tris, 0);
-        renderer::adaptivemesh::drawinstances(va, 0, va->texs);
+        renderer::hmm::drawinstances(va, 0, va->texs);
         xtravertsva += va->verts;
 
         prev = va;
@@ -924,7 +922,7 @@ vtxarray *shadowva = NULL;
 
 static inline void addshadowva(vtxarray *va, float dist)
 {
-    renderer::adaptivemesh::update(va, camera1->o);
+    renderer::hmm::update(va, camera1->o);
     va->rdistance = int(dist);
 
     int hash = clamp(int(dist*VASORTSIZE/shadowradius), 0, VASORTSIZE-1);
@@ -1087,7 +1085,7 @@ void rendershadowmapworld()
     gle::enablevertex();
     gle::enabletexcoord1();
     vtxarray *prev = NULL;
-    int previousadaptive = -1;
+    int previoushmm = -1;
     for(vtxarray *va = shadowva; va; va = va->rnext) if(va->texs && va->shadowmask&(1<<shadowside))
     {
         if(!prev || va->vbuf != prev->vbuf)
@@ -1101,25 +1099,25 @@ void rendershadowmapworld()
 
         if(!smnodraw)
         {
-            bool adaptive = adm::active(va);
-            if(adaptive != previousadaptive)
+            bool hmmactive = renderer::hmm::active(va);
+            if(hmmactive != previoushmm)
             {
-                if(adaptive) SETSHADER(smworld);
+                if(hmmactive) SETSHADER(hmmworldshadow);
                 else SETSHADER(smworldrigid);
-                previousadaptive = adaptive;
+                previoushmm = hmmactive;
             }
-            if(adaptive)
+            if(hmmactive)
             {
-                adm::drawshadowindices(va);
-                adm::drawinstances(va, 0, va->texs, adm::INSTANCE_SHADOW);
+                renderer::hmm::drawshadowindices(va);
+                renderer::hmm::drawinstances(va, 0, va->texs, renderer::hmm::INSTANCE_SHADOW);
             }
             else if(va->tris)
             {
                 drawvatris(va, 3*va->tris, 0);
-                if(adm::profile)
+                if(renderer::hmm::profile)
                 {
-                    adm::profile->shadowtris += va->tris;
-                    ++adm::profile->shadowdraws;
+                    renderer::hmm::profile->shadowtris += va->tris;
+                    ++renderer::hmm::profile->shadowdraws;
                 }
             }
         }
@@ -1150,10 +1148,10 @@ void rendershadowmapworld()
             if(!smnodraw)
             {
                 drawvaskytris(va);
-                if(adm::profile)
+                if(renderer::hmm::profile)
                 {
-                    adm::profile->shadowtris += va->sky/3;
-                    ++adm::profile->shadowdraws;
+                    renderer::hmm::profile->shadowtris += va->sky/3;
+                    ++renderer::hmm::profile->shadowdraws;
                 }
             }
             xtravertsva += va->sky/3;
@@ -1654,7 +1652,7 @@ static inline void changeshader(renderstate &cur, int pass, geombatch &b)
     VSlot &vslot = b.vslot;
     Slot &slot = *vslot.slot;
     if(pass == RENDERPASS_SHADOW)
-        useshaderbyname("smworld")->set();
+        useshaderbyname("hmmworldshadow")->set();
     else if(pass == RENDERPASS_SMALPHA)
     {
         extern Shader *smalphaworldshader;
@@ -1685,8 +1683,8 @@ static inline void updateshader(T &cur)
 
 static void renderbatch(renderstate &cur, int pass, geombatch &b)
 {
-    adm::instancepass instancepass = adm::INSTANCE_MATERIAL;
-    if(pass == RENDERPASS_GBUFFER) instancepass = drawtex ? adm::INSTANCE_VIEW : adm::INSTANCE_GBUFFER;
+    renderer::hmm::instancepass instancepass = renderer::hmm::INSTANCE_MATERIAL;
+    if(pass == RENDERPASS_GBUFFER) instancepass = drawtex ? renderer::hmm::INSTANCE_VIEW : renderer::hmm::INSTANCE_GBUFFER;
     gbatches++;
     for(geombatch *curbatch = &b;; curbatch = &geombatches[curbatch->batch])
     {
@@ -1696,20 +1694,20 @@ static void renderbatch(renderstate &cur, int pass, geombatch &b)
             const elementset &es = curbatch->es;
             const uint *indices = (uint *)0 + curbatch->va->eoffset + curbatch->offset;
             int boundary = 0;
-            if(adm::profile && instancepass == adm::INSTANCE_GBUFFER)
+            if(renderer::hmm::profile && instancepass == renderer::hmm::INSTANCE_GBUFFER)
             {
-                boundary = adm::boundaryindices(curbatch->va, int(&es - curbatch->va->texelems));
-                adm::profile->maintris += len/3;
-                adm::profile->mainboundarytris += boundary/3;
+                boundary = renderer::hmm::boundaryindices(curbatch->va, int(&es - curbatch->va->texelems));
+                renderer::hmm::profile->maintris += len/3;
+                renderer::hmm::profile->mainboundarytris += boundary/3;
             }
-            else if(adm::profile && pass == RENDERPASS_SMALPHA)
+            else if(renderer::hmm::profile && pass == RENDERPASS_SMALPHA)
             {
-                adm::profile->shadowtris += len/3;
-                ++adm::profile->shadowdraws;
+                renderer::hmm::profile->shadowtris += len/3;
+                ++renderer::hmm::profile->shadowdraws;
             }
             if(boundary)
             {
-                adm::profiletimer timer(adm::PROFILE_BOUNDARY);
+                renderer::hmm::profiletimer timer(renderer::hmm::PROFILE_BOUNDARY);
                 glDrawRangeElements_(GL_TRIANGLES, es.minvert, es.maxvert, boundary, GL_UNSIGNED_INT, indices);
                 glde++;
             }
@@ -1720,10 +1718,10 @@ static void renderbatch(renderstate &cur, int pass, geombatch &b)
             }
             vtris += min(len/3, INT_MAX - vtris);
         }
-        if(curbatch->es.adaptive && !cur.alphaing)
+        if(curbatch->es.hmmactive && !cur.alphaing)
         {
             int element = int(&curbatch->es - curbatch->va->texelems);
-            int triangles = adm::drawinstances(curbatch->va, element, 1, instancepass);
+            int triangles = renderer::hmm::drawinstances(curbatch->va, element, 1, instancepass);
             vtris += min(triangles, INT_MAX - vtris);
         }
         if(curbatch->batch < 0) break;
@@ -1791,20 +1789,20 @@ void renderzpass(renderstate &cur, vtxarray *va)
     if(!cur.depthmask) { cur.depthmask = true; glDepthMask(GL_TRUE); }
     if(cur.colormask) { cur.colormask = false; glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE); }
 
-    bool adaptive = adm::active(va);
-    if(adaptive) SETSHADER(admworlddepth);
+    bool hmmactive = renderer::hmm::active(va);
+    if(hmmactive) SETSHADER(hmmworlddepth);
     else nocolorshader->set();
     if(cur.alphaing)
     {
         if(va->alphatris) drawvatris(va, 3*va->alphatris, 3*(va->tris + va->blendtris));
-        if(adm::profile) adm::profile->depthtris += va->alphatris;
+        if(renderer::hmm::profile) renderer::hmm::profile->depthtris += va->alphatris;
         xtravertsva += 3*va->alphatris;
     }
     else
     {
         xtravertsva += va->verts;
-        drawworlddepth(va, adaptive);
-        if(adaptive) adm::drawinstances(va, 0, va->texs, adm::INSTANCE_DEPTH);
+        drawworlddepth(va, hmmactive);
+        if(hmmactive) renderer::hmm::drawinstances(va, 0, va->texs, renderer::hmm::INSTANCE_DEPTH);
     }
 }
 
@@ -2049,17 +2047,17 @@ int dynamicshadowvas()
     return vis;
 }
 
-int adaptiveshadowvas()
+int hmmshadowvas()
 {
     int vis = 0;
-    for(vtxarray *va = shadowva; va; va = va->rnext) if(renderer::adaptivemesh::active(va)) vis |= va->shadowmask;
+    for(vtxarray *va = shadowva; va; va = va->rnext) if(renderer::hmm::active(va)) vis |= va->shadowmask;
     return vis;
 }
 
 int dynamicshadowvabounds(int mask, vec &bbmin, vec &bbmax)
 {
     int vis = 0;
-    for(vtxarray *va = shadowva; va; va = va->rnext) if(va->shadowmask&mask && (va->dyntexs || renderer::adaptivemesh::active(va)))
+    for(vtxarray *va = shadowva; va; va = va->rnext) if(va->shadowmask&mask && (va->dyntexs || renderer::hmm::active(va)))
     {
         bbmin.min(vec(va->geommin));
         bbmax.max(vec(va->geommax));
@@ -2907,7 +2905,7 @@ static void genshadowmesh(int idx, extentity &e)
         loopj(va->texs)
         {
             uint length;
-            const uint *indices = renderer::adaptivemesh::authoredindices(*va, j, offset, length);
+            const uint *indices = renderer::hmm::authoredindices(*va, j, offset, length);
             genshadowmeshtris(m, sides, draws, indices, length/3, va->vdata);
             offset += length;
         }
@@ -2958,7 +2956,7 @@ void genshadowmeshes()
 
 shadowmesh *findshadowmesh(int idx, extentity &e)
 {
-    if(adaptiveshadowvas()) return NULL;
+    if(hmmshadowvas()) return NULL;
     shadowmesh *m = shadowmeshes.access(idx);
     if(!m || m->type != shadowmapping || m->radius < shadowradius) return NULL;
     vec offset = vec(shadoworigin).sub(m->origin).abs();
@@ -2989,10 +2987,10 @@ void rendershadowmesh(shadowmesh *m)
         if(ebuf != d.ebuf) { gle::bindebo(d.ebuf); ebuf = d.ebuf; }
         if(vbuf != d.vbuf) { gle::bindvbo(d.vbuf); vbuf = d.vbuf; gle::vertexpointer(sizeof(vec), 0); }
         drawtris(3*d.tris, (ushort *)0 + d.offset, d.minvert, d.maxvert);
-        if(adm::profile)
+        if(renderer::hmm::profile)
         {
-            adm::profile->shadowtris += d.tris;
-            ++adm::profile->shadowdraws;
+            renderer::hmm::profile->shadowtris += d.tris;
+            ++renderer::hmm::profile->shadowdraws;
         }
         xtravertsva += 3*d.tris;
         draw = d.next;

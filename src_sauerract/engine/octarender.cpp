@@ -4,7 +4,7 @@
 #include "geometryprofile.h"
 #include "../renderer/bvh.h"
 #include "../renderer/skylight.h"
-#include "../renderer/adaptivemesh.h"
+#include "../renderer/hmm.h"
 
 #include <unordered_map>
 
@@ -29,9 +29,9 @@ namespace geometryprofile
             "entity registration",
             "T-joint edge collection", "T-joint matching", "octree and VAs", "cube geometry collection",
             "VA batching", "world buffer allocation/upload", "world BVH", "materials and bounds", "post-load",
-            "ADM registration", "ADM resource preparation", "ADM HMM worker phase", "ADM worker join", "ADM edge policy",
-            "ADM tile classification and instances", "ADM boundary processing", "ADM clipping samples", "ADM projection/correction samples",
-            "ADM cache and bounds", "ADM buffer upload", "ADM queue mutex wait"
+            "HMM registration", "HMM resource preparation", "HMM generation workers", "HMM worker join", "HMM edge policy",
+            "HMM tile classification and instances", "HMM boundary processing", "HMM clipping samples", "HMM projection/correction samples",
+            "HMM cache and bounds", "HMM buffer upload", "HMM queue mutex wait"
         };
         const double milliseconds = 1000.0/SDL_GetPerformanceFrequency();
         loopi(STAGES)
@@ -341,7 +341,7 @@ struct vacollect : verthash
     vector<sortkey> texs;
     vector<decalkey> decaltexs;
     vector<grass::Triangle> grassTris;
-    vector<uint> admtjoints;
+    vector<uint> hmmtjoints;
     vector<materialsurface> matsurfs;
     vector<octaentities *> mapmodels, decals, extdecals;
     int worldtris, skytris, decaltris;
@@ -362,7 +362,7 @@ struct vacollect : verthash
         decals.setsize(0);
         extdecals.setsize(0);
         grassTris.setsize(0);
-        admtjoints.setsize(0);
+        hmmtjoints.setsize(0);
         texs.setsize(0);
         decaltexs.setsize(0);
         alphamin = refractmin = skymin = vec(1e16f, 1e16f, 1e16f);
@@ -521,7 +521,7 @@ struct vacollect : verthash
         loopv(verts) verts[i].basepos = verts[i].pos;
         int indexcapacity = worldtris;
 
-        va->admtjoints.move(admtjoints);
+        va->hmmtjoints.move(hmmtjoints);
         va->verts = verts.length();
         profile.items = worldtris/3;
         va->tris = worldtris/3;
@@ -607,8 +607,8 @@ struct vacollect : verthash
                 e.orient = k.orient;
                 e.layer = k.layer;
                 e.envmap = k.envmap;
-                e.adaptive = false;
-                e.adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
+                e.hmmactive = false;
+                e.hmmstate = renderer::hmm::DEBUG_INELIGIBLE;
                 const vector<uint> &original = t.tris;
                 uint *startbuf = curbuf;
                 e.minvert = UINT_MAX;
@@ -667,8 +667,8 @@ struct vacollect : verthash
                 e.layertexture = USHRT_MAX;
                 e.reuse = k.reuse;
                 e.envmap = k.envmap;
-                e.adaptive = false;
-                e.adaptivestate = renderer::adaptivemesh::DEBUG_INELIGIBLE;
+                e.hmmactive = false;
+                e.hmmstate = renderer::hmm::DEBUG_INELIGIBLE;
                 ushort *startbuf = curbuf;
                 e.minvert = UINT_MAX;
                 e.maxvert = 0;
@@ -835,7 +835,7 @@ void addtris(VSlot &vslot, int orient, const sortkey &key, vertex *verts, int *i
                         vt.tangent.w = orientation_bitangent[vslot.rotation][dimension(orient)].scalartriple(vt.norm.tonormal(), vt.tangent.tonormal()) < 0 ? 0 : 255;
                     int i2 = vc.addvert(vt);
                     if(i2 < 0) return;
-                    vc.admtjoints.add(i2);
+                    vc.hmmtjoints.add(i2);
                     if(i1 >= 0)
                     {
                         if(key.tex == DEFAULT_SKY)
@@ -1214,7 +1214,7 @@ void gencubeverts(cube &c, const ivec &co, int size, int csi)
     if(!(c.visible&0x80)) vismask &= c.visible;
     if(!vismask) return;
 
-    int tj = (filltjoints || renderer::adaptivemesh::conforming()) && c.ext ? c.ext->tjoints : -1, vis;
+    int tj = (filltjoints || renderer::hmm::conforming()) && c.ext ? c.ext->tjoints : -1, vis;
     loopi(6) if(vismask&(1<<i) && (vis = visibletris(c, i, co, size)))
     {
         vec pos[MAXFACEVERTS];
@@ -1316,7 +1316,7 @@ vtxarray *newva(const ivec &o, int size)
 void destroyva(vtxarray *va, bool reparent)
 {
     renderer::worldbvh::invalidate(va);
-    renderer::adaptivemesh::remove(va);
+    renderer::hmm::remove(va);
     wverts -= va->verts;
     wtris -= va->tris + va->blends + va->alphatris + va->decaltris;
     allocva--;
@@ -1390,7 +1390,7 @@ void updatevabb(vtxarray *va, bool force)
         va->bbmin.min(oe->bbmin);
         va->bbmax.max(oe->bbmax);
     }
-    int margin = int(ceilf(renderer::adaptivemesh::displacementmargin()));
+    int margin = int(ceilf(renderer::hmm::displacementmargin()));
     va->bbmin.max(ivec(va->o).sub(margin));
     va->bbmax.min(ivec(va->o).add(va->size + margin));
     worldmin.min(va->bbmin);
@@ -1874,8 +1874,8 @@ void octarender(bool worldcleared)                               // creates va s
 {
     geometryprofile::run profile;
     geometryprofile::timer rebuild(geometryprofile::REBUILD);
-    if(renderer::adaptivemesh::conforming() || (worldcleared && filltjoints)) findworldtjoints(!worldcleared);
-    renderer::adaptivemesh::beginbuild();
+    if(renderer::hmm::conforming() || (worldcleared && filltjoints)) findworldtjoints(!worldcleared);
+    renderer::hmm::beginbuild();
     int csi = 0;
     while(1<<csi < worldsize) csi++;
 
@@ -1891,7 +1891,7 @@ void octarender(bool worldcleared)                               // creates va s
         geometryprofile::timer bvh(geometryprofile::BVH, valist.length());
         renderer::worldbvh::sync();
     }
-    renderer::adaptivemesh::endbuild();
+    renderer::hmm::endbuild();
 
     explicitsky = 0;
     loopv(valist)

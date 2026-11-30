@@ -1,7 +1,7 @@
 // rendergl.cpp: core opengl rendering stuff
 
 #include "engine.h"
-#include "../renderer/adaptivemesh.h"
+#include "../renderer/hmm.h"
 #include "../renderer/reflections.h"
 #include "../renderer/volumetrics.h"
 
@@ -2567,7 +2567,7 @@ void gl_drawview()
     ldrscale = 0.5f;
     ldrscaleb = ldrscale/255;
 
-    renderer::adaptivemesh::beginprofile();
+    renderer::hmm::beginprofile();
     visiblecubes();
 
     if(wireframe && editmode) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
@@ -2615,7 +2615,7 @@ void gl_drawview()
     }
 
     rendertransparent();
-    renderer::adaptivemesh::endprofile();
+    renderer::hmm::endprofile();
     GLERROR;
 
     if(!drawtex)
@@ -2630,7 +2630,7 @@ void gl_drawview()
     rendervolumetric(fogmat != MAT_AIR);
     GLERROR;
 
-    renderer::adaptivemesh::renderdebug();
+    renderer::hmm::renderdebug();
     GLERROR;
 
     if(editmode)
@@ -3025,7 +3025,7 @@ void gl_drawframe()
 void cleanupgl()
 {
     clearminimap();
-    renderer::adaptivemesh::cleanupgpu();
+    renderer::hmm::cleanupgpu();
     cleanuptimers();
     cleanupscreenquad();
     gle::cleanup();

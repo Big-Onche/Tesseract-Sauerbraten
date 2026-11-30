@@ -1,5 +1,5 @@
 #include "engine.h"
-#include "adaptivemesh.h"
+#include "hmm.h"
 #include "bvh.h"
 
 #include <stddef.h>
@@ -321,9 +321,9 @@ namespace renderer
             loopi(elementCount)
             {
                 const elementset &elements = va.texelems[i];
-                // Use authored surfaces for both instanced and clipped ADM materials.
+                // Use authored surfaces for both instanced and clipped HMM materials.
                 uint length;
-                const uint *indices = adaptivemesh::authoredindices(va, i, indexOffset, length);
+                const uint *indices = hmm::authoredindices(va, i, indexOffset, length);
                 for(uint index = 0; index + 2 < length; index += 3)
                 {
                     uint absolute[3] = { indices[index], indices[index + 1], indices[index + 2] };

@@ -1,7 +1,7 @@
 // texture.cpp: texture slot management
 
 #include "engine.h"
-#include "../renderer/adaptivemesh.h"
+#include "../renderer/hmm.h"
 #include "SDL_image.h"
 
 #ifndef SDL_IMAGE_VERSION_ATLEAST
@@ -3473,9 +3473,9 @@ void reloadtex(char *name)
     }
     else
     {
-        if(t->xs != oldtex.xs || t->ys != oldtex.ys || !renderer::adaptivemesh::reloadheightmap(t))
+        if(t->xs != oldtex.xs || t->ys != oldtex.ys || !renderer::hmm::reloadheightmap(t))
         {
-            renderer::adaptivemesh::invalidate();
+            renderer::hmm::invalidate();
             allchanged();
         }
     }
@@ -3492,7 +3492,7 @@ void reloadtextures()
         reloadtexture(tex);
     });
     loadprogress = 0;
-    renderer::adaptivemesh::invalidate();
+    renderer::hmm::invalidate();
 }
 
 enum

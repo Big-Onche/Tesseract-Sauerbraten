@@ -302,7 +302,7 @@ extern void findshadowmms();
 
 extern int calcshadowinfo(const extentity &e, vec &origin, float &radius, vec &spotloc, int &spotangle, float &bias);
 extern int dynamicshadowvas();
-extern int adaptiveshadowvas();
+extern int hmmshadowvas();
 extern int dynamicshadowvabounds(int mask, vec &bbmin, vec &bbmax);
 extern void rendershadowmapworld();
 extern void batchshadowmapmodels(bool skipmesh = false);
@@ -638,7 +638,7 @@ enum
     CHANGE_GFX     = 1<<0,
     CHANGE_SOUND   = 1<<1,
     CHANGE_SHADERS = 1<<2,
-    CHANGE_ADM     = 1<<3
+    CHANGE_HMM     = 1<<3
 };
 extern bool initwarning(const char *desc, int level = INIT_RESET, int type = CHANGE_GFX);
 

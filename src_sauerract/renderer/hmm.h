@@ -1,17 +1,17 @@
-#ifndef SAUERRACT_RENDERER_ADAPTIVEMESH_H
-#define SAUERRACT_RENDERER_ADAPTIVEMESH_H
+#ifndef SAUERRACT_RENDERER_HMM_H
+#define SAUERRACT_RENDERER_HMM_H
 
 #include "../engine/engine.h"
 
 #include <cstdint>
 #include <vector>
 
-extern int adaptivemesh;
-extern float adaptivemeshdistance, adaptivemeshfadedistance, adaptivemeshscale;
+extern int hmm;
+extern float hmmdistance, hmmfadedistance, hmmscale;
 
 namespace renderer
 {
-    namespace adaptivemesh
+    namespace hmm
     {
         enum stopreason
         {
