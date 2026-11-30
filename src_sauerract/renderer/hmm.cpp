@@ -45,7 +45,7 @@ extern int smbbcull, smdistcull;
 extern int filltjoints;
 
 static constexpr int maxmeshquality = 2;
-static constexpr int defaultmaxtris = 3096;
+static constexpr int defaultmaxtris = 4096;
 static constexpr float defaultthreshold = 0.04f;
 
 namespace renderer
@@ -60,15 +60,15 @@ namespace renderer
 }
 
 VARFP(hmm, 0, 0, 1, { if(filltjoints) renderer::hmm::refresh(); else allchanged(); });
-VARFP(hmmquality, 0, maxmeshquality, maxmeshquality, renderer::hmm::generationchanged(true));
-VARFP(hmmmaxtris, 2, defaultmaxtris, 1<<20, renderer::hmm::generationchanged(true));
+VARFP(hmmquality, 1, maxmeshquality, maxmeshquality, renderer::hmm::generationchanged(true));
+VARFP(hmmmaxtris, 256, defaultmaxtris, 1<<20, renderer::hmm::generationchanged(true));
 FVARFP(hmmthreshold, 0.0f, defaultthreshold, 1.0f, renderer::hmm::generationchanged(true));
 FVARFP(hmmscale, 0.0f, 1.0f, 8.0f, renderer::hmm::scalechanged());
 VARF(hmmqualitypending, 0, maxmeshquality, maxmeshquality, renderer::hmm::pendinggenerationchanged());
 VARF(hmmmaxtrispending, 2, defaultmaxtris, 1<<20, renderer::hmm::pendinggenerationchanged());
 FVARF(hmmthresholdpending, 0.0f, defaultthreshold, 1.0f, renderer::hmm::pendinggenerationchanged());
-FVARP(hmmdistance, 0.0f, 128.0f, 1.0e6f);
-FVARP(hmmfadedistance, 0.0f, 96.0f, 1.0e6f);
+FVARP(hmmdistance, 0.0f, 256.0f, 1.0e6f);
+FVARP(hmmfadedistance, 0.0f, 192.0f, 1.0e6f);
 FVARP(hmmhysteresis, 0.0f, 0.0f, 1.0e6f);
 FVARP(hmmprefetchdistance, 0.0f, 0.0f, 1.0e6f);
 FVARFP(hmmseamfade, 0.0f, 4.0f, 1024.0f, renderer::hmm::seamfadechanged());
@@ -93,6 +93,11 @@ namespace renderer
                 point(int x, int y) : x(x), y(y) {}
 
                 bool operator==(const point &other) const { return x == other.x && y == other.y; }
+
+                bool operator<(const point &other) const
+                {
+                    return x < other.x || (x == other.x && y < other.y);
+                }
             };
 
             struct heightfield
@@ -100,8 +105,27 @@ namespace renderer
                 int width, height;
                 std::vector<float> values;
 
-                float at(const point &p) const { return values[p.y*width + p.x]; }
-                float at(int x, int y) const { return values[y*width + x]; }
+                static int wrap(int coordinate, int period)
+                {
+                    int remainder = coordinate%period;
+                    return remainder < 0 ? remainder + period : remainder;
+                }
+
+                point wrap(const point &p) const
+                {
+                    return point(wrap(p.x, width), wrap(p.y, height));
+                }
+
+                size_t offset(const point &p) const
+                {
+                    point wrapped = wrap(p);
+                    return size_t(wrapped.y)*width + wrapped.x;
+                }
+
+                float at(const point &p) const
+                {
+                    return values[offset(p)];
+                }
             };
 
             struct candidate
@@ -178,6 +202,15 @@ namespace renderer
                 {
                     vec2 uv;
                     float height;
+                    vec2 phase, repeat;
+
+                    void setsample(const point &p, int width, int height)
+                    {
+                        int x = heightfield::wrap(p.x, width), y = heightfield::wrap(p.y, height);
+                        phase = vec2((x + 0.5f)/width, (y + 0.5f)/height);
+                        repeat = vec2(float((p.x - x)/width), float((p.y - y)/height));
+                        uv = vec2(repeat).add(phase);
+                    }
                 };
 
                 struct uvnode
@@ -346,7 +379,6 @@ namespace renderer
                 std::shared_ptr<sourceentry> source;
                 const Texture *heighttexture = NULL;
                 vec4 sgen[3], tgen[3];
-                vec2 texelcenter;
                 std::vector<ushort> edges;
                 int first = 0;
                 float scale = 0, bias = 0;
@@ -426,6 +458,15 @@ namespace renderer
                 return (b.x - c.x)*(a.y - c.y) - (b.y - c.y)*(a.x - c.x);
             }
 
+            static bool ownscircumcenter(const point &a, const point &b, const point &c, int width, int height)
+            {
+                // Assign whole faces by circumcenter. A face can extend into any adjoining repeat.
+                int64_t bx = b.x - a.x, by = b.y - a.y, cx = c.x - a.x, cy = c.y - a.y;
+                int64_t blen = bx*bx + by*by, clen = cx*cx + cy*cy, denominator = 2*(by*cx - bx*cy);
+                int64_t x = a.x*denominator + by*clen - cy*blen, y = a.y*denominator + cx*blen - bx*clen;
+                return x >= 0 && x < width*denominator && y >= 0 && y < height*denominator;
+            }
+
             static candidate findcandidate(const heightfield &field, const point &p0, const point &p1, const point &p2)
             {
                 point lo(min(p0.x, min(p1.x, p2.x)), min(p0.y, min(p1.y, p2.y)));
@@ -434,26 +475,27 @@ namespace renderer
                 const int a01 = p1.y - p0.y, b01 = p0.x - p1.x;
                 const int a12 = p2.y - p1.y, b12 = p1.x - p2.x;
                 const int a20 = p0.y - p2.y, b20 = p2.x - p0.x;
-                const float area = float(edge(p0, p1, p2));
+                const int area = edge(p0, p1, p2);
                 if(area == 0) return candidate();
                 const float z0 = field.at(p0), z1 = (field.at(p1) - z0)/area, z2 = (field.at(p2) - z0)/area;
                 float maxerror = 0;
                 point best;
-
                 for(int y = lo.y; y <= hi.y; ++y)
                 {
+                    const float *row = field.values.data() + size_t(heightfield::wrap(y, field.height))*field.width;
                     int dx = 0;
-                    if(w00 < 0 && a12) dx = max(dx, -w00/a12);
-                    if(w01 < 0 && a20) dx = max(dx, -w01/a20);
-                    if(w02 < 0 && a01) dx = max(dx, -w02/a01);
+                    if(w00 < 0 && a12 > 0) dx = max(dx, -w00/a12);
+                    if(w01 < 0 && a20 > 0) dx = max(dx, -w01/a20);
+                    if(w02 < 0 && a01 > 0) dx = max(dx, -w02/a01);
                     int w0 = w00 + a12*dx, w1 = w01 + a20*dx, w2 = w02 + a01*dx;
+                    int col = heightfield::wrap(lo.x + dx, field.width);
                     bool inside = false;
                     for(int x = lo.x + dx; x <= hi.x; ++x)
                     {
                         if(w0 >= 0 && w1 >= 0 && w2 >= 0)
                         {
                             inside = true;
-                            float error = fabsf(z0 + z1*w1 + z2*w2 - field.at(x, y));
+                            float error = fabsf(z0 + z1*w1 + z2*w2 - row[col]);
                             if(error > maxerror && w0 != area && w1 != area && w2 != area)
                             {
                                 maxerror = error;
@@ -464,6 +506,7 @@ namespace renderer
                         w0 += a12;
                         w1 += a20;
                         w2 += a01;
+                        if(++col == field.width) col = 0;
                     }
                     w00 += b12;
                     w01 += b20;
@@ -481,6 +524,7 @@ namespace renderer
                 std::vector<int> triangles, halfedges, queueindexes, queue, pending;
                 std::vector<float> errors;
                 std::vector<bool> occupied;
+                int hints[9] = {};
 
                 bool queueless(int i, int j) const { return -errors[queue[i]] < -errors[queue[j]]; }
 
@@ -558,7 +602,6 @@ namespace renderer
 
                 int addpoint(const point &p)
                 {
-                    occupied[size_t(p.y)*field.width + p.x] = true;
                     points.push_back(p);
                     return int(points.size()) - 1;
                 }
@@ -607,7 +650,9 @@ namespace renderer
                     int64_t ex = pb.x - pp.x, ey = pb.y - pp.y;
                     int64_t fx = pc.x - pp.x, fy = pc.y - pp.y;
                     int64_t ap = dx*dx + dy*dy, bp = ex*ex + ey*ey, cp = fx*fx + fy*fy;
-                    if(dx*(ey*cp - bp*fy) - dy*(ex*cp - bp*fx) + ap*(ex*fy - ey*fx) >= 0) return;
+                    int64_t incircle = dx*(ey*cp - bp*fy) - dy*(ex*cp - bp*fx) + ap*(ex*fy - ey*fx);
+                    // Cocircular copies must choose the same diagonal regardless of insertion order.
+                    if(incircle > 0 || (incircle == 0 && !(min(pa, pp) < min(pb, pc)))) return;
                     int hal = halfedges[al], har = halfedges[ar], hbl = halfedges[bl], hbr = halfedges[br];
                     queueremove(a/3);
                     queueremove(b/3);
@@ -622,7 +667,9 @@ namespace renderer
                     for(size_t i = 0; i < pending.size(); ++i)
                     {
                         int triangle = pending[i], base = triangle*3;
-                        candidate found = findcandidate(field, points[triangles[base]], points[triangles[base + 1]], points[triangles[base + 2]]);
+                        int a = triangles[base], b = triangles[base + 1], c = triangles[base + 2];
+                        if(min(a, min(b, c)) < 4 || !ownscircumcenter(points[a], points[b], points[c], field.width, field.height)) continue;
+                        candidate found = findcandidate(field, points[a], points[b], points[c]);
                         candidates[triangle] = found.location;
                         errors[triangle] = found.error;
                         queuepush(triangle);
@@ -643,9 +690,22 @@ namespace renderer
                            edge(points[triangles[base]], points[triangles[base + 1]], p) >= 0;
                 }
 
-                int findtriangle(const point &p) const
+                int findtriangle(const point &p, int hint) const
                 {
-                    for(size_t i = 0; i < queue.size(); ++i) if(containspoint(queue[i], p)) return queue[i];
+                    size_t count = triangles.size()/3;
+                    for(size_t i = 0; i < count; ++i)
+                    {
+                        int base = hint*3, next = -1;
+                        loopk(3) if(edge(points[triangles[base + k]], points[triangles[base + (k + 1)%3]], p) < 0)
+                        {
+                            next = halfedges[base + k];
+                            break;
+                        }
+                        if(next < 0) break;
+                        hint = next/3;
+                    }
+                    if(containspoint(hint, p)) return hint;
+                    for(size_t i = 0; i < count; ++i) if(containspoint(int(i), p)) return int(i);
                     return -1;
                 }
 
@@ -695,12 +755,24 @@ namespace renderer
                         legalize(t1);
                         legalize(t2);
                     }
-                    flush();
                 }
 
-                bool haspoint(const point &p) const
+                bool insertperiodic(const point &p)
                 {
-                    return occupied[size_t(p.y)*field.width + p.x];
+                    size_t index = field.offset(p);
+                    if(occupied[index]) return false;
+                    occupied[index] = true;
+                    int copy = 0;
+                    for(int y = -1; y <= 1; ++y) for(int x = -1; x <= 1; ++x, ++copy)
+                    {
+                        point site(p.x + x*field.width, p.y + y*field.height);
+                        int triangle = findtriangle(site, hints[copy]);
+                        if(triangle < 0) return false;
+                        split(triangle, site);
+                        hints[copy] = triangle;
+                    }
+                    flush();
+                    return !queue.empty();
                 }
 
             public:
@@ -709,32 +781,21 @@ namespace renderer
                 stopreason run(float maxerror, int maxtriangles, const std::atomic<bool> *canceled)
                 {
                     if(maxtriangles < 2) return STOP_INVALID_INPUT;
-                    int p0 = addpoint(point(0, 0)), p1 = addpoint(point(field.width - 1, 0));
-                    int p2 = addpoint(point(0, field.height - 1)), p3 = addpoint(point(field.width - 1, field.height - 1));
+                    // Triangulate neighboring copies together so repeat lines impose no edges on the mesh.
+                    int p0 = addpoint(point(-field.width - 1, -field.height - 1)), p1 = addpoint(point(2*field.width, -field.height - 1));
+                    int p2 = addpoint(point(-field.width - 1, 2*field.height)), p3 = addpoint(point(2*field.width, 2*field.height));
                     int t0 = addtriangle(p3, p0, p2, -1, -1, -1);
                     addtriangle(p0, p3, p1, t0, -1, -1);
-                    flush();
+                    if(!insertperiodic(point(field.width/2, field.height/2))) return STOP_INVALID_INPUT;
 
                     for(;;)
                     {
                         if(canceled && *canceled) return STOP_INVALID_INPUT;
                         float error = errors[queue[0]];
                         if(error <= maxerror) return error == 0 ? STOP_EXACT : STOP_ERROR;
-                        int triangle = queue[0];
-                        point p = candidates[triangle], opposite = p;
-                        if(p.x == 0 || p.x == field.width - 1) opposite.x = field.width - 1 - p.x;
-                        else if(p.y == 0 || p.y == field.height - 1) opposite.y = field.height - 1 - p.y;
-                        // The rectangular seed has two triangles. Interior splits add two, and mirrored boundary splits add one per side.
+                        // Each new site adds two faces per period.
                         if(queue.size() + 2 > size_t(maxtriangles)) return STOP_TRIANGLE_BUDGET;
-                        if(haspoint(p)) return STOP_INVALID_INPUT;
-                        if(!(opposite == p) && haspoint(opposite)) return STOP_INVALID_INPUT;
-                        split(triangle, p);
-                        if(!(opposite == p))
-                        {
-                            int paired = findtriangle(opposite);
-                            if(paired < 0) return STOP_INVALID_INPUT;
-                            split(paired, opposite);
-                        }
+                        if(!insertperiodic(field.wrap(candidates[queue[0]]))) return STOP_INVALID_INPUT;
                     }
                 }
 
@@ -765,9 +826,9 @@ namespace renderer
                 {
                     const vertex &v0 = output.vertices[output.indices[i*3]], &v1 = output.vertices[output.indices[i*3 + 1]],
                                  &v2 = output.vertices[output.indices[i*3 + 2]];
-                    point p0(int(v0.texcoord.x*(field.width - 1) + 0.5f), int(v0.texcoord.y*(field.height - 1) + 0.5f));
-                    point p1(int(v1.texcoord.x*(field.width - 1) + 0.5f), int(v1.texcoord.y*(field.height - 1) + 0.5f));
-                    point p2(int(v2.texcoord.x*(field.width - 1) + 0.5f), int(v2.texcoord.y*(field.height - 1) + 0.5f));
+                    point p0(int(floorf(v0.texcoord.x*field.width)), int(floorf(v0.texcoord.y*field.height)));
+                    point p1(int(floorf(v1.texcoord.x*field.width)), int(floorf(v1.texcoord.y*field.height)));
+                    point p2(int(floorf(v2.texcoord.x*field.width)), int(floorf(v2.texcoord.y*field.height)));
                     int area = edge(p0, p1, p2);
                     point lo(min(p0.x, min(p1.x, p2.x)), min(p0.y, min(p1.y, p2.y)));
                     point hi(max(p0.x, max(p1.x, p2.x)), max(p0.y, max(p1.y, p2.y)));
@@ -777,9 +838,10 @@ namespace renderer
                         int w0 = edge(p1, p2, p), w1 = edge(p2, p0, p), w2 = edge(p0, p1, p);
                         if(w0 < 0 || w1 < 0 || w2 < 0) continue;
                         float interpolated = (field.at(p0)*w0 + field.at(p1)*w1 + field.at(p2)*w2)/float(area);
-                        float error = fabsf(interpolated - field.at(p));
+                        size_t sample = field.offset(p);
+                        float error = fabsf(interpolated - field.values[sample]);
                         output.triangleerrors[i] = max(output.triangleerrors[i], error);
-                        sampleerrors[y*field.width + x] = error;
+                        sampleerrors[sample] = max(sampleerrors[sample], error);
                     }
                 }
 
@@ -799,24 +861,37 @@ namespace renderer
                 }
             }
 
-            static void generatenormals(mesh &output)
+            static void wrapnormals(const sourcemesh &source, std::vector<vec> &normals)
             {
-                for(size_t i = 0; i < output.vertices.size(); ++i) output.vertices[i].normal = vec(0, 0, 0);
+                std::map<std::pair<float, float>, vec> sums;
+                for(size_t i = 0; i < normals.size(); ++i)
+                {
+                    const vec2 &phase = source.vertices[i].phase;
+                    sums.emplace(std::make_pair(phase.x, phase.y), vec(0, 0, 0)).first->second.add(normals[i]);
+                }
+                for(size_t i = 0; i < normals.size(); ++i)
+                {
+                    const vec2 &phase = source.vertices[i].phase;
+                    normals[i] = sums.at(std::make_pair(phase.x, phase.y));
+                }
+            }
+
+            static void generatenormals(const sourcemesh &source, mesh &output)
+            {
+                std::vector<vec> normals(output.vertices.size(), vec(0, 0, 0));
                 loopi(int(output.indices.size()/3))
                 {
-                    vertex &a = output.vertices[output.indices[i*3]], &b = output.vertices[output.indices[i*3 + 1]],
-                           &c = output.vertices[output.indices[i*3 + 2]];
+                    uint ia = output.indices[i*3], ib = output.indices[i*3 + 1], ic = output.indices[i*3 + 2];
+                    const vertex &a = output.vertices[ia], &b = output.vertices[ib], &c = output.vertices[ic];
                     vec ab = vec(b.position).sub(a.position), ac = vec(c.position).sub(a.position), normal;
                     normal.cross(ab, ac);
-                    a.normal.add(normal);
-                    b.normal.add(normal);
-                    c.normal.add(normal);
+                    normals[ia].add(normal);
+                    normals[ib].add(normal);
+                    normals[ic].add(normal);
                 }
+                wrapnormals(source, normals);
                 for(size_t i = 0; i < output.vertices.size(); ++i)
-                {
-                    if(output.vertices[i].normal.squaredlen() > 1e-20f) output.vertices[i].normal.normalize();
-                    else output.vertices[i].normal = vec(0, 0, 1);
-                }
+                    output.vertices[i].normal = normals[i].squaredlen() > 1e-20f ? normals[i].normalize() : vec(0, 0, 1);
             }
 
             static const char *stopname(stopreason reason)
@@ -895,7 +970,7 @@ namespace renderer
                 return depthtexture(slot) >= 0 && diffuse && diffuse != notexture && findmaterialparam(slot, vslot, "parallaxscale");
             }
 
-            static constexpr uint hmmcacheversion = 2, samplingversion = 1;
+            static constexpr uint hmmcacheversion = 3, samplingversion = 3;
             static constexpr size_t hmmcacheheaderwords = 13;
             static constexpr size_t sourcecachelimit = 64 << 20, inputqueuelimit = 64 << 20;
             static constexpr uint maxheightmapdimension = 1 << 13, maxsourcetriangles = 1 << 20;
@@ -990,44 +1065,40 @@ namespace renderer
                 return width > 0 && height > 0 && uint(width) <= maxheightmapdimension && uint(height) <= maxheightmapdimension;
             }
 
-            static heightfield periodicfield(int width, int height)
-            {
-                return { width + 1, height + 1, std::vector<float>(size_t(width + 1)*(height + 1)) };
-            }
-
-            static void prepareperiodicfield(heightfield &field)
-            {
-                // The texel lattice spans [0, 1) on each axis. The final row and column close the tile at 1.
-                loop(y, field.height - 1) field.values[size_t(y)*field.width + field.width - 1] = field.at(0, y);
-                std::copy_n(field.values.begin(), field.width, field.values.begin() + size_t(field.height - 1)*field.width);
-            }
-
             static heightfield imagefield(const uchar *pixels, int width, int height, int pitch, int bpp)
             {
-                heightfield field = periodicfield(width, height);
-                loop(y, height) loop(x, width) field.values[size_t(y)*field.width + x] = pixels[size_t(y)*pitch + x*bpp]/255.0f;
+                heightfield field{ width, height, std::vector<float>(size_t(width)*height) };
+                loop(y, height) loop(x, width) field.values[size_t(y)*width + x] = pixels[size_t(y)*pitch + x*bpp]/255.0f;
                 return field;
             }
 
-            static stopreason generatesource(heightfield &field, const options &settings, sourcemesh &output,
+            static stopreason generatesource(const heightfield &field, const options &settings, sourcemesh &output,
                                              const std::atomic<bool> *canceled = NULL)
             {
-                prepareperiodicfield(field);
                 triangulator builder(field);
                 stopreason result = builder.run(settings.maxerror, settings.maxtriangles, canceled);
                 if(result == STOP_INVALID_INPUT) return result;
                 output.remainingerror = min(builder.remainingerror(), 1.0f);
                 const std::vector<point> &points = builder.getpoints();
-                output.vertices.reserve(points.size());
-                output.minheight = output.maxheight = field.values[0];
-                for(const point &p : points)
-                {
-                    float height = field.at(p);
-                    output.vertices.push_back({ vec2(float(p.x)/(field.width - 1), float(p.y)/(field.height - 1)), height });
-                    output.minheight = min(output.minheight, height);
-                    output.maxheight = max(output.maxheight, height);
-                }
+                std::vector<uint> mapped(points.size(), UINT_MAX);
                 builder.gettriangles(output.indices);
+                output.minheight = 1.0f;
+                output.maxheight = 0.0f;
+                for(uint &index : output.indices)
+                {
+                    uint &vertexindex = mapped[index];
+                    if(vertexindex == UINT_MAX)
+                    {
+                        const point &p = points[index];
+                        vertexindex = uint(output.vertices.size());
+                        auto &v = output.vertices.emplace_back();
+                        v.setsample(p, field.width, field.height);
+                        v.height = field.at(p);
+                        output.minheight = min(output.minheight, v.height);
+                        output.maxheight = max(output.maxheight, v.height);
+                    }
+                    index = vertexindex;
+                }
                 return result;
             }
 
@@ -1084,7 +1155,7 @@ namespace renderer
                     }
                     if(!hmmcachedata(file, words, 3, writing, &checksum)) return false;
                     if(writing) continue;
-                    for(uint word : words) if(word > 0x3F800000U) return false;
+                    if(words[2] > 0x3F800000U) return false;
                     memcpy(&vertex.uv.x, words, sizeof(float));
                     memcpy(&vertex.uv.y, words + 1, sizeof(float));
                     memcpy(&vertex.height, words + 2, sizeof(float));
@@ -1102,32 +1173,53 @@ namespace renderer
             {
                 std::vector<point> points;
                 points.reserve(geometry.vertices.size());
-                std::map<int, float> sides[4];
+                std::map<point, float> heights;
                 geometry.minheight = geometry.maxheight = geometry.vertices[0].height;
-                for(const sourcemesh::vertex &vertex : geometry.vertices)
+                for(sourcemesh::vertex &vertex : geometry.vertices)
                 {
-                    point p(int(vertex.uv.x*width + 0.5f), int(vertex.uv.y*height + 0.5f));
-                    if(fabsf(vertex.uv.x - float(p.x)/width) > 1e-7f || fabsf(vertex.uv.y - float(p.y)/height) > 1e-7f) return false;
-                    if((p.x == 0 || p.x == width) && !sides[p.x ? 1 : 0].emplace(p.y, vertex.height).second) return false;
-                    if((p.y == 0 || p.y == height) && !sides[p.y ? 3 : 2].emplace(p.x, vertex.height).second) return false;
+                    vec2 uv = vertex.uv;
+                    if(!finitefloat(uv.x) || !finitefloat(uv.y) || uv.x <= -1 || uv.x >= 2 || uv.y <= -1 || uv.y >= 2) return false;
+                    point p(int(floorf(uv.x*width)), int(floorf(uv.y*height)));
+                    vertex.setsample(p, width, height);
+                    if(uv.squaredist(vertex.uv) > 1e-12f) return false;
+                    point wrapped(heightfield::wrap(p.x, width), heightfield::wrap(p.y, height));
+                    if(heights.emplace(wrapped, vertex.height).first->second != vertex.height) return false;
                     geometry.minheight = min(geometry.minheight, vertex.height);
                     geometry.maxheight = max(geometry.maxheight, vertex.height);
                     points.push_back(p);
                 }
-                if(sides[0].size() < 2 || sides[2].size() < 2 || sides[0] != sides[1] || sides[2] != sides[3] ||
-                   sides[0].begin()->first != 0 || sides[0].rbegin()->first != height ||
-                   sides[2].begin()->first != 0 || sides[2].rbegin()->first != width)
-                    return false;
+                if(heights.size()*6 != geometry.indices.size()) return false;
+                // Canonicalize the endpoints together so every edge has a partner, including edges between repeats.
+                std::vector<std::tuple<int, int, int, int, bool>> edges;
+                edges.reserve(geometry.indices.size());
                 int64_t totalarea = 0;
                 for(size_t i = 0; i < geometry.indices.size(); i += 3)
                 {
                     uint a = geometry.indices[i], b = geometry.indices[i + 1], c = geometry.indices[i + 2];
                     if(a >= points.size() || b >= points.size() || c >= points.size()) return false;
-                    int area = edge(points[a], points[b], points[c]);
-                    if(area <= 0) return false;
+                    const point &p = points[a], &q = points[b], &r = points[c];
+                    int area = edge(p, q, r);
+                    if(area <= 0 || !ownscircumcenter(p, q, r, width, height)) return false;
                     totalarea += area;
+                    const point *corners[] = { &p, &q, &r };
+                    loopk(3)
+                    {
+                        const point &from = *corners[k], &to = *corners[(k + 1)%3];
+                        bool forward = from < to;
+                        const point &lo = forward ? from : to, &hi = forward ? to : from;
+                        edges.emplace_back(heightfield::wrap(lo.x, width), heightfield::wrap(lo.y, height), hi.x - lo.x, hi.y - lo.y, forward);
+                    }
                 }
-                return totalarea == 2*int64_t(width)*height;
+                if(totalarea != 2*int64_t(width)*height) return false;
+                std::sort(edges.begin(), edges.end());
+                for(size_t i = 0; i < edges.size(); i += 2)
+                {
+                    auto opposite = edges[i];
+                    if(std::get<4>(opposite)) return false;
+                    std::get<4>(opposite) = true;
+                    if(opposite != edges[i + 1]) return false;
+                }
+                return true;
             }
 
             static uint64_t wordpair(uint low, uint high)
@@ -1147,9 +1239,9 @@ namespace renderer
                              header[1] == hmmcacheversion &&
                              wordpair(header[2], header[3]) == input.content && wordpair(header[4], header[5]) == input.settingshash &&
                              header[6] == uint(input.width) && header[7] == uint(input.height) &&
-                             header[8] >= 4 && header[8] <= uint((input.width + 1)*(input.height + 1)) &&
+                             header[8] >= 4 && header[8] <= uint(input.width*input.height)*9 &&
                              header[9] >= 6 && header[9] <= uint(input.settings.maxtriangles)*3 && header[9]%3 == 0 &&
-                             header[8] <= header[9]/3 + 2 && header[10] <= STOP_EXACT && header[11] <= floatbits(1.0f);
+                             header[8] <= header[9] && header[10] <= STOP_EXACT && header[11] <= floatbits(1.0f);
                 sourcemesh geometry;
                 size_t bytes = 0;
                 if(valid)
@@ -1333,9 +1425,14 @@ namespace renderer
                 geometryprofile::timer profile(geometryprofile::HMM_WORKERS, sourceinputs.size());
                 uint started = SDL_GetTicks();
                 int count = min(max(hmmthreads ? hmmthreads : numcpus, 1), int(sourceinputs.size()));
-                size_t maxsamples = 0;
-                for(const sourceinput &input : sourceinputs) maxsamples = max(maxsamples, input.samples.size());
-                count = min(count, int(max(size_t(1), (size_t(256) << 20)/(16*maxsamples))));
+                size_t maxscratch = 1;
+                for(const sourceinput &input : sourceinputs)
+                {
+                    size_t samples = input.samples.size(), sites = min(samples, size_t(input.settings.maxtriangles/2));
+                    // Account for the nine planar copies and spare capacity in the triangulator's vectors.
+                    maxscratch = max(maxscratch, 16*samples + 2048*sites);
+                }
+                count = min(count, int(max(size_t(1), (size_t(256) << 20)/maxscratch)));
                 hmmworker work;
                 if(count <= 1) hmmworker::run(&work);
                 else
@@ -1788,11 +1885,7 @@ namespace renderer
             static void triangleuv(const surfacebatch &batch, const ::vertex *const *source, vec2 *uv)
             {
                 int dim = clamp(int(source[0]->tc.z), 0, 2);
-                loopk(3)
-                {
-                    uv[k] = batch.authoredprojection ? vec2(source[k]->tc.x, source[k]->tc.y) : batch.uv(source[k]->pos, dim);
-                    uv[k].sub(batch.texelcenter);
-                }
+                loopk(3) uv[k] = batch.authoredprojection ? vec2(source[k]->tc.x, source[k]->tc.y) : batch.uv(source[k]->pos, dim);
             }
 
             static bool invertibleuv(const vec2 *uv)
@@ -1817,30 +1910,32 @@ namespace renderer
 
             enum tilecoverage { TILE_OUTSIDE, TILE_PARTIAL, TILE_INTERIOR };
 
-            static tilecoverage classifytile(const vec2 *uv, float winding)
+            static tilecoverage classifytile(const vec2 *uv, float winding, const sourcemesh::uvnode &bounds)
             {
                 loopk(2)
                 {
-                    if(max(uv[0][k], max(uv[1][k], uv[2][k])) <= 0 || min(uv[0][k], min(uv[1][k], uv[2][k])) >= 1) return TILE_OUTSIDE;
+                    if(max(uv[0][k], max(uv[1][k], uv[2][k])) <= bounds.lo[k] ||
+                       min(uv[0][k], min(uv[1][k], uv[2][k])) >= bounds.hi[k]) return TILE_OUTSIDE;
                 }
                 bool interior = true;
                 loopk(3)
                 {
-                    // A signed edge reaches its extrema at opposite corners of the unit tile.
+                    // A signed edge reaches its extrema at opposite corners of the mesh bounds.
                     const vec2 &a = uv[k], &b = uv[(k + 1)%3];
-                    double dx = -(double(b.y) - a.y)*winding, dy = (double(b.x) - a.x)*winding, area = uvarea(a, b, vec2(0, 0))*winding;
-                    if(area + max(dx, 0.0) + max(dy, 0.0) <= 0) return TILE_OUTSIDE;
-                    interior &= area + min(dx, 0.0) + min(dy, 0.0) > 0;
+                    bool positivex = -(b.y - a.y)*winding >= 0, positivey = (b.x - a.x)*winding >= 0;
+                    vec2 closest(positivex ? bounds.lo.x : bounds.hi.x, positivey ? bounds.lo.y : bounds.hi.y);
+                    vec2 furthest(positivex ? bounds.hi.x : bounds.lo.x, positivey ? bounds.hi.y : bounds.lo.y);
+                    if(uvarea(a, b, furthest)*winding <= 0) return TILE_OUTSIDE;
+                    interior &= uvarea(a, b, closest)*winding > 0;
                 }
                 return interior ? TILE_INTERIOR : TILE_PARTIAL;
             }
 
             static void addinstance(instancebuckets &buckets, const tilesurface &surface, const vec2 &tile, const sourcemesh &mesh,
-                                    float scale, float bias, const vec2 &texelcenter)
+                                    const vec2 &meshcenter, const vec &radius, float scale, float bias)
             {
                 vec2 relative = vec2(tile).sub(surface.tilebase);
-                vec center = tileposition(surface, vec2(relative).add(vec2(0.5f, 0.5f)));
-                vec radius = vec(surface.tangent).abs().add(vec(surface.bitangent).abs()).mul(0.5f);
+                vec center = tileposition(surface, vec2(relative).add(meshcenter));
                 vec lo = vec(center).sub(radius), hi = vec(center).add(radius);
                 vec d0 = vec(surface.normal).mul(mesh.minheight*scale + bias), d1 = vec(surface.normal).mul(mesh.maxheight*scale + bias);
                 vec offsetmin = vec(d0).min(d1).min(vec(0, 0, 0)), offsetmax = vec(d0).max(d1).max(vec(0, 0, 0));
@@ -1857,7 +1952,7 @@ namespace renderer
                     bucket.bounds.offsetmin.min(offsetmin);
                     bucket.bounds.offsetmax.max(offsetmax);
                 }
-                const vec4 bitangent(surface.bitangent, tile.x + texelcenter.x), normal(surface.normal, tile.y + texelcenter.y);
+                const vec4 bitangent(surface.bitangent, tile.x), normal(surface.normal, tile.y);
                 bucket.instances.push_back({ vec4(surface.origin, scale), vec4(surface.tangent, bias), bitangent, normal, relative });
             }
 
@@ -1939,9 +2034,9 @@ namespace renderer
                                     uint start, mesh &output, statistics *stats)
             {
                 output.clear();
-                int width = field.width - 1, height = field.height - 1;
-                output.width = field.width;
-                output.height = field.height;
+                int width = field.width, height = field.height;
+                output.width = width;
+                output.height = height;
                 output.seamlessx = output.seamlessy = true;
                 output.minheight = source.minheight;
                 output.maxheight = source.maxheight;
@@ -1960,7 +2055,7 @@ namespace renderer
                 }
                 output.indices = source.indices;
                 evaluatemesh(field, output);
-                generatenormals(output);
+                generatenormals(source, output);
 
                 statistics result;
                 result.width = width;
@@ -2002,7 +2097,6 @@ namespace renderer
                 options settings = currentoptions(hmmquality);
                 int pitch = image.pitch > 0 ? image.pitch : image.w*image.bpp;
                 heightfield field = imagefield(image.data, image.w, image.h, pitch, image.bpp);
-                prepareperiodicfield(field);
                 if(!previewmesh(field, settings, entry->geometry, entry->stoppedby, start, inspectedmesh, &inspectedstats)) return false;
                 printstatistics(inspectedstats);
                 prunehmmcache();
@@ -2100,7 +2194,7 @@ namespace renderer
 
         bool mesh::valid() const
         {
-            if(width < 2 || height < 2 || indices.size()%3 || triangleerrors.size() != indices.size()/3) return false;
+            if(width < 1 || height < 1 || indices.size()%3 || triangleerrors.size() != indices.size()/3) return false;
             if(!finitefloat(minheight) || !finitefloat(maxheight) || !finitefloat(mindisplacement) ||
                !finitefloat(maxdisplacement) || !finitefloat(maxerror) || !finitefloat(averageerror)) return false;
             for(size_t i = 0; i < vertices.size(); ++i)
@@ -2109,7 +2203,7 @@ namespace renderer
                 if(!finitefloat(v.position.x) || !finitefloat(v.position.y) || !finitefloat(v.position.z) ||
                    !finitefloat(v.normal.x) || !finitefloat(v.normal.y) || !finitefloat(v.normal.z) ||
                    !finitefloat(v.texcoord.x) || !finitefloat(v.texcoord.y) || !finitefloat(v.height) || !finitefloat(v.error) ||
-                   v.texcoord.x < 0 || v.texcoord.x > 1 || v.texcoord.y < 0 || v.texcoord.y > 1 || v.error < 0) return false;
+                   v.texcoord.x <= -1 || v.texcoord.x >= 2 || v.texcoord.y <= -1 || v.texcoord.y >= 2 || v.error < 0) return false;
             }
             for(size_t i = 0; i < triangleerrors.size(); ++i) if(!finitefloat(triangleerrors[i]) || triangleerrors[i] < 0) return false;
             loopi(int(indices.size()/3))
@@ -2137,12 +2231,12 @@ namespace renderer
                !finitefloat(settings.maxerror) || !finitefloat(settings.displacementscale) || settings.maxerror < 0)
                 return false;
 
-            heightfield field = periodicfield(width, height);
+            heightfield field{ width, height, std::vector<float>(size_t(width)*height) };
             loop(y, height) loop(x, width)
             {
                 float sample = heights[size_t(y)*width + x];
                 if(!finitefloat(sample)) return false;
-                field.values[size_t(y)*field.width + x] = clamp(sample, 0.0f, 1.0f);
+                field.values[size_t(y)*width + x] = clamp(sample, 0.0f, 1.0f);
             }
 
             sourcemesh source;
@@ -2385,10 +2479,14 @@ namespace renderer
                 if(relativearea*winding <= 0) return false;
                 seamtransition transition(source, normal, flags, seamfade);
 
+                const sourcemesh::uvnode &bounds = geometry.uvnodes.front();
+                vec2 meshcenter = vec2(bounds.lo).add(bounds.hi).mul(0.5f), halfsize = vec2(bounds.hi).sub(meshcenter);
+                vec meshradius = vec(surface.tangent).abs().mul(halfsize.x).add(vec(surface.bitangent).abs().mul(halfsize.y));
+                float seamreach = seamfade + halfsize.x*surface.tangent.magnitude() + halfsize.y*surface.bitangent.magnitude();
                 vec2 uvmin = uv[0], uvmax = uv[0];
                 loopk(2) { uvmin.min(uv[k + 1]); uvmax.max(uv[k + 1]); }
-                int minx = int(floorf(uvmin.x)), maxx = max(int(ceilf(uvmax.x)) - 1, minx),
-                    miny = int(floorf(uvmin.y)), maxy = max(int(ceilf(uvmax.y)) - 1, miny);
+                int minx = int(ceil(double(uvmin.x) - bounds.hi.x)), maxx = int(floor(double(uvmax.x) - bounds.lo.x)),
+                    miny = int(ceil(double(uvmin.y) - bounds.hi.y)), maxy = int(floor(double(uvmax.y) - bounds.lo.y));
                 uint64_t tiles = uint64_t(maxx - minx + 1)*(maxy - miny + 1);
                 if(tiles > remainingtiles) return false;
                 remainingtiles -= tiles;
@@ -2398,24 +2496,23 @@ namespace renderer
                     if(canceled.load(std::memory_order_relaxed)) return false;
                     vec2 tile{ float(tilex), float(tiley) }, localuv[3];
                     loopk(3) localuv[k] = vec2(uv[k]).sub(tile);
-                    tilecoverage coverage = classifytile(localuv, winding);
+                    tilecoverage coverage = classifytile(localuv, winding, bounds);
                     if(coverage == TILE_OUTSIDE) continue;
 
                     vec2 relativetile = vec2(tile).sub(surface.tilebase);
                     bool affected = false;
                     if(flags)
                     {
-                        vec center = tileposition(surface, vec2(relativetile).add(vec2(0.5f, 0.5f)));
-                        float reach = seamfade + 0.5f*(surface.tangent.magnitude() + surface.bitangent.magnitude());
+                        vec center = tileposition(surface, vec2(relativetile).add(meshcenter));
                         loopk(3)
                         {
                             const vec &a = source[k]->pos, &b = source[(k + 1)%3]->pos;
                             if(flags & (1 << k))
                             {
                                 vec edge = vec(b).sub(a).normalize(), relative = vec(center).sub(a);
-                                affected |= relative.project(edge).squaredlen() <= reach*reach;
+                                affected |= relative.project(edge).squaredlen() <= seamreach*seamreach;
                             }
-                            if(flags & (1 << (k + 3))) affected |= center.squaredist(a) <= reach*reach;
+                            if(flags & (1 << (k + 3))) affected |= center.squaredist(a) <= seamreach*seamreach;
                         }
                     }
                     // A full instance cannot straddle an authored edge. A clipped neighbor could insert
@@ -2423,7 +2520,7 @@ namespace renderer
                     if(batch.instanceable && constantnormal && !affected && coverage == TILE_INTERIOR)
                     {
                         if(existinginstances + instancecount >= regioninstancelimit) return false;
-                        addinstance(buckets, surface, tile, geometry, amplitudescale, amplitudebias, batch.texelcenter);
+                        addinstance(buckets, surface, tile, geometry, meshcenter, meshradius, amplitudescale, amplitudebias);
                         ++instancecount;
                         continue;
                     }
@@ -2435,18 +2532,15 @@ namespace renderer
                     remainingvisits -= candidates.size();
                     output.visitedtriangles += candidates.size();
                     ++tileid;
-                    double localarea = uvarea(localuv[0], localuv[1], localuv[2]);
-                    if(localarea*winding <= 0) return false;
-
                     auto projectvertex = [&](const clipvertex &clipped, bool refinement = false) -> uint
                     {
                         cachedprojection *cached = clipped.source != UINT_MAX ? &tilevertices[clipped.source] : NULL;
                         if(cached && cached->tile == tileid) return cached->index;
-                        vec2 sample = vec2(relativetile).add(clipped.uv);
+                        const vec2 &sample = clipped.uv;
                         vec weights = barycentric(sample, relativeuv, relativearea);
                         ::vertex vertex;
                         vertex.basepos = tileposition(surface, sample);
-                        if(clipped.edges) canonicaledge(clipped, localuv, source, weights, vertex.basepos);
+                        if(clipped.edges) canonicaledge(clipped, relativeuv, source, weights, vertex.basepos);
                         vec displacementnormal = direction;
                         if(!constantnormal)
                         {
@@ -2464,8 +2558,8 @@ namespace renderer
                         vertex.tc.z = -1.0f;
                         if(batch.authoredprojection)
                         {
-                            vertex.tc.x = (tile.x + batch.texelcenter.x) + clipped.uv.x;
-                            vertex.tc.y = (tile.y + batch.texelcenter.y) + clipped.uv.y;
+                            vertex.tc.x = surface.tilebase.x + sample.x;
+                            vertex.tc.y = surface.tilebase.y + sample.y;
                         }
                         projectedkey key(vertex.basepos, displacementnormal, vec2(vertex.tc.x, vertex.tc.y));
                         auto found = vertexmap.find(key);
@@ -2511,12 +2605,13 @@ namespace renderer
                             {
                                 uint index = geometry.indices[meshindex + k];
                                 const sourcemesh::vertex &input = geometry.vertices[index];
-                                polygon.emplace_back(input.uv, input.height, index, 0, (1 << k) | (1 << ((k + 2)%3)));
+                                vec2 uv = vec2(relativetile).add(input.repeat).add(input.phase);
+                                polygon.emplace_back(uv, input.height, index, 0, (1 << k) | (1 << ((k + 2)%3)));
                             }
                             const clipvertex sourcetriangle[] = { polygon[0], polygon[1], polygon[2] };
                             if(!(candidate&1)) loopk(3)
                             {
-                                clipedge(polygon, scratch, localuv[k], localuv[(k + 1)%3], winding, 1 << k, sourcetriangle);
+                                clipedge(polygon, scratch, relativeuv[k], relativeuv[(k + 1)%3], winding, 1 << k, sourcetriangle);
                                 if(polygon.size() < 3) break;
                             }
                         }
@@ -2545,7 +2640,7 @@ namespace renderer
                         if(affected && seamfade > 0)
                         {
                             for(size_t i = 0; i < polygon.size(); ++i)
-                                if(transition.weight(barycentric(polygon[i].uv, localuv, localarea)) < 0.01f)
+                                if(transition.weight(barycentric(polygon[i].uv, relativeuv, relativearea)) < 0.01f)
                                 {
                                     anchor = i;
                                     break;
@@ -2568,7 +2663,7 @@ namespace renderer
                                 vec2 offset = vec2(center).sub(start.uv);
                                 float distance = vec(surface.tangent).mul(offset.x).add(vec(surface.bitangent).mul(offset.y)).magnitude();
                                 interiorfan = distance > seamfade &&
-                                              transition.weight(barycentric(center, localuv, localarea)) > 0.01f;
+                                              transition.weight(barycentric(center, relativeuv, relativearea)) > 0.01f;
                             }
                             if(interiorfan)
                             {
@@ -2758,8 +2853,6 @@ namespace renderer
                 const Shader *shader = surface.vslot->slot->shader;
                 if(!shader || !shader->vsstr || !strstr(shader->vsstr, "hmmposition(")) continue;
                 batch.source = regionsources.at(primary);
-                // Source mesh coordinates start at sample zero. The renderer samples texels at their centers.
-                batch.texelcenter = vec2(0.5f/batch.source->width, 0.5f/batch.source->height);
                 const Slot &slot = *primary->slot;
                 const Slot::Tex &height = slot.sts[depthtexture(slot)];
                 batch.heighttexture = height.combined >= 0 ? slot.sts[height.combined].t : height.t;
@@ -3201,10 +3294,8 @@ namespace renderer
         struct gpuvertex
         {
             vec position;
-            vec2 slope;
+            vec2 slope, repeat;
         };
-
-        static GLuint flatbuffer = 0;
 
         static void uploadsource(sourceentry &entry)
         {
@@ -3212,38 +3303,24 @@ namespace renderer
             const sourcemesh &mesh = entry.geometry;
             std::vector<gpuvertex> vertices;
             vertices.reserve(mesh.vertices.size());
-            for(const auto &v : mesh.vertices) vertices.push_back({ vec(v.uv.x, v.uv.y, v.height), vec2(0, 0) });
+            for(const auto &v : mesh.vertices) vertices.push_back({ vec(v.phase.x, v.phase.y, v.height), vec2(0, 0), v.repeat });
 
             std::vector<vec> normals(vertices.size(), vec(0, 0, 0));
             for(size_t i = 0; i < mesh.indices.size(); i += 3)
             {
                 uint a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
-                vec normal;
-                normal.cross(vec(vertices[b].position).sub(vertices[a].position), vec(vertices[c].position).sub(vertices[a].position));
+                const auto &p = mesh.vertices[a], &q = mesh.vertices[b], &r = mesh.vertices[c];
+                vec ab(q.uv.x - p.uv.x, q.uv.y - p.uv.y, q.height - p.height), ac(r.uv.x - p.uv.x, r.uv.y - p.uv.y, r.height - p.height), normal;
+                normal.cross(ab, ac);
                 normals[a].add(normal);
                 normals[b].add(normal);
                 normals[c].add(normal);
             }
-            // Opposite source mesh edges have matching samples. Average their frames across the wrap.
-            std::map<std::pair<uint, uint>, vec> seamnormals;
+            wrapnormals(mesh, normals);
             for(size_t i = 0; i < vertices.size(); ++i)
             {
-                const vec &p = vertices[i].position;
-                if(p.x != 0 && p.x != 1 && p.y != 0 && p.y != 1) continue;
-                auto key = std::make_pair(floatbits(p.x == 1 ? 0.0f : p.x), floatbits(p.y == 1 ? 0.0f : p.y));
-                auto slot = seamnormals.emplace(key, vec(0, 0, 0));
-                slot.first->second.add(normals[i]);
-            }
-            for(size_t i = 0; i < vertices.size(); ++i)
-            {
-                const vec &p = vertices[i].position;
-                const vec *n = &normals[i];
-                if(p.x == 0 || p.x == 1 || p.y == 0 || p.y == 1)
-                {
-                    auto key = std::make_pair(floatbits(p.x == 1 ? 0.0f : p.x), floatbits(p.y == 1 ? 0.0f : p.y));
-                    n = &seamnormals.at(key);
-                }
-                if(n->z != 0) vertices[i].slope = vec2(-n->x/n->z, -n->y/n->z);
+                const vec &n = normals[i];
+                if(n.z != 0) vertices[i].slope = vec2(-n.x/n.z, -n.y/n.z);
             }
 
             entry.indexoffset = vertices.size()*sizeof(gpuvertex);
@@ -3261,19 +3338,6 @@ namespace renderer
                 glBufferSubData_(GL_ARRAY_BUFFER, entry.indexoffset, indexbytes, indices.data());
             }
             else glBufferSubData_(GL_ARRAY_BUFFER, entry.indexoffset, indexbytes, mesh.indices.data());
-        }
-
-        static void uploadflat()
-        {
-            if(flatbuffer) return;
-            const gpuvertex vertices[] = { { vec(0, 0, 0), vec2(0, 0) }, { vec(1, 0, 0), vec2(0, 0) },
-                                           { vec(0, 1, 0), vec2(0, 0) }, { vec(1, 1, 0), vec2(0, 0) } };
-            const ushort indices[] = { 3, 0, 2, 0, 3, 1 };
-            glGenBuffers_(1, &flatbuffer);
-            gle::bindvbo(flatbuffer);
-            glBufferData_(GL_ARRAY_BUFFER, sizeof(vertices) + sizeof(indices), NULL, GL_STATIC_DRAW);
-            glBufferSubData_(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
-            glBufferSubData_(GL_ARRAY_BUFFER, sizeof(vertices), sizeof(indices), indices);
         }
 
         struct profilequery
@@ -3504,7 +3568,7 @@ namespace renderer
                 const cachedelement &element = cache.elements[i];
                 if(!element.source) continue;
                 sourceentry &source = *element.source;
-                GLuint currentbuffer = 0;
+                int currentmode = 0;
                 bool reversed = false;
                 for(size_t groupindex = 0; groupindex < element.groups.size();)
                 {
@@ -3535,26 +3599,24 @@ namespace renderer
                         }
                         loopk(attributes) glEnableVertexAttribArray_(8 + k);
                         glEnableVertexAttribArray_(13);
+                        glEnableVertexAttribArray_(14);
                         loopk(4) glVertexAttribDivisor_(8 + k, 1);
                         glVertexAttribDivisor_(13, 1);
                         bound = true;
                     }
-                    if(displaced) uploadsource(source);
-                    else uploadflat();
-                    GLuint buffer = displaced ? source.buffer : flatbuffer;
-                    GLsizei indices = displaced ? GLsizei(source.geometry.indices.size()) : 6;
-                    size_t offset = displaced ? source.indexoffset : 4*sizeof(gpuvertex);
-                    GLenum type = displaced ? source.indextype : GL_UNSIGNED_SHORT;
-                    if(buffer != currentbuffer)
+                    if(!currentmode)
                     {
-                        gle::bindvbo(buffer);
-                        gle::bindebo(buffer);
+                        uploadsource(source);
+                        gle::bindvbo(source.buffer);
+                        gle::bindebo(source.buffer);
                         gle::vertexpointer(sizeof(gpuvertex), (const vec *)0);
                         if(material) glVertexAttribPointer_(12, 2, GL_FLOAT, GL_FALSE, sizeof(gpuvertex), (const void *)offsetof(gpuvertex, slope));
-                        LOCALPARAMF(hmmsource, displaced ? 1.0f : 2.0f);
+                        glVertexAttribPointer_(14, 2, GL_FLOAT, GL_FALSE, sizeof(gpuvertex), (const void *)offsetof(gpuvertex, repeat));
                         gle::bindvbo(cache.buffers[2]);
-                        currentbuffer = buffer;
                     }
+                    // Flat instances keep the same footprint as displaced instances when fading across groups.
+                    if(mode != currentmode) LOCALPARAMF(hmmsource, float(mode));
+                    currentmode = mode;
                     if(group.reversed != reversed)
                     {
                         reversed = group.reversed;
@@ -3563,9 +3625,10 @@ namespace renderer
                     size_t instancestart = size_t(group.first)*sizeof(instance);
                     loopk(4) glVertexAttribPointer_(8 + k, 4, GL_FLOAT, GL_FALSE, sizeof(instance), (const void *)(instancestart + k*sizeof(vec4)));
                     glVertexAttribPointer_(13, 2, GL_FLOAT, GL_FALSE, sizeof(instance), (const void *)(instancestart + offsetof(instance, tile)));
+                    GLsizei indices = GLsizei(source.geometry.indices.size());
                     {
                         profiletimer timer(PROFILE_INSTANCES, measure);
-                        glDrawElementsInstanced_(GL_TRIANGLES, indices, type, (const void *)offset, instances);
+                        glDrawElementsInstanced_(GL_TRIANGLES, indices, source.indextype, (const void *)source.indexoffset, instances);
                     }
                     triangles += uint64_t(indices/3)*instances;
                     glde++;
@@ -3585,6 +3648,7 @@ namespace renderer
                 glVertexAttribDivisor_(13, 0);
                 loopk(attributes) glDisableVertexAttribArray_(8 + k);
                 glDisableVertexAttribArray_(13);
+                glDisableVertexAttribArray_(14);
                 gle::bindvbo(va->vbuf);
                 gle::bindebo(va->ebuf);
                 const ::vertex *world = NULL;
@@ -3648,8 +3712,6 @@ namespace renderer
             preparing.clear();
             resident.clear();
             for(auto &source : sourcecache) source.second->releasegpu();
-            if(flatbuffer) glDeleteBuffers_(1, &flatbuffer);
-            flatbuffer = 0;
             for(profileframe &frame : profileframes)
             {
                 for(const profilequery &query : frame.queries) glDeleteQueries_(2, query.ids);
