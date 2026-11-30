@@ -60,7 +60,7 @@ namespace renderer
 }
 
 VARFP(hmm, 0, 0, 1, { if(filltjoints) renderer::hmm::refresh(); else allchanged(); });
-VARFP(hmmquality, 1, maxmeshquality, maxmeshquality, renderer::hmm::generationchanged(true));
+VARFP(hmmquality, 0, maxmeshquality, maxmeshquality, renderer::hmm::generationchanged(true));
 VARFP(hmmmaxtris, 256, defaultmaxtris, 1<<20, renderer::hmm::generationchanged(true));
 FVARFP(hmmthreshold, 0.0f, defaultthreshold, 1.0f, renderer::hmm::generationchanged(true));
 FVARFP(hmmscale, 0.0f, 1.0f, 8.0f, renderer::hmm::scalechanged());
