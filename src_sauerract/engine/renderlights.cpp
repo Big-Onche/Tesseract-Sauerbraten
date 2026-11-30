@@ -3005,7 +3005,9 @@ static inline void setlightparams(int i, const lightinfo &l)
 static inline void setlightshader(Shader *s, int n, bool baselight, bool shadowmap, bool spotlight, bool transparent = false, bool colorshadow = false, bool avatar = false)
 {
     int variant = (shadowmap ? 1 : 0) + (baselight ? 0 : 2) + (spotlight ? 4 : 0) + (transparent ? 8 : (avatar ? 24 : (colorshadow ? 16 : 0)));
-    s->setvariant(n - (variant&7 ? 1 : 0), variant);
+    // Base rows reserve column 0 for the pass without local lights.
+    s->setvariant(variant & 7 ? 0 : 1, variant);
+    LOCALPARAMI(lightcount, n);
     lightpos.setv(lightposv, n);
     lightcolor.setv(lightcolorv, n);
     lightsecondaryparam.setv(lightsecondaryv, n);
