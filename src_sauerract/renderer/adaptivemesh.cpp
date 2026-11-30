@@ -2457,6 +2457,8 @@ namespace renderer
                         vertex.pos = vec(vertex.basepos).add(vec(displacementnormal).mul(displacement));
                         const vec &tc = source[0]->tc;
                         vertex.tc = vec(tc).add(vec(source[1]->tc).sub(tc).mul(weights.y)).add(vec(source[2]->tc).sub(tc).mul(weights.z));
+                        // Authored vertices use Z for the projection axis. Mark projected vertices for the parallax fade.
+                        vertex.tc.z = -1.0f;
                         if(batch.authoredprojection)
                         {
                             vertex.tc.x = (tile.x + batch.texelcenter.x) + clipped.uv.x;
