@@ -669,9 +669,13 @@ struct bulletimpactsurface
     vec normal;
     int material;
     const char *texture;
+    int texslot, face;
+    bihsurface model;
 };
 
 extern float tracebulletimpact(const vec &o, const vec &ray, float limit, bulletimpactsurface &surface, bool shot);
+extern const float GRAVITY;
+extern bool collidebulletfragment(physent &body, const vec &motion, vec &normal);
 
 extern void modifyorient(float yaw, float pitch);
 extern void mousemove(int dx, int dy);

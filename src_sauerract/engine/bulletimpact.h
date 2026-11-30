@@ -62,6 +62,8 @@ static float bulletimpactrange(float low, float high)
     return low + (high-low)*bulletimpactrandom();
 }
 
+#include "bulletdebris.h"
+
 template<int T>
 struct bulletimpactrenderer : varenderer<T>
 {
@@ -138,9 +140,6 @@ struct bulletimpactrenderer : varenderer<T>
 };
 
 static bulletimpactrenderer<PT_TAPE> impactsparks("packages/particles/flare.jpg", PT_TAPE|PT_BRIGHT, IMPACT_SPARK, IMPACT_SPARK);
-// Spark art stores its shape in RGB. Cut the faint border and use intensity as chip opacity.
-static bulletimpactrenderer<PT_PART> impactchips("<mad:1.25,-0.09><mix:3,3,3,0>packages/particles/spark.png",
-                                                 PT_PART|PT_LERP, IMPACT_CHIP, IMPACT_CHIP);
 static bulletimpactrenderer<PT_PART> impactplumes("<grey>packages/particles/smoke.png", PT_PART|PT_LERP|PT_SOFT, IMPACT_SMOKE, IMPACT_DUST, 0.8f);
 
 bool particle_bulletimpact(const vec &from, const vec &end, float strength)
@@ -171,7 +170,8 @@ bool particle_bulletimpact(const vec &from, const vec &end, float strength)
     float backoff = clamp(0.002f/max(incidence, 0.001f), BULLET_IMPACT_CLEARANCE, 0.2f);
     vec spawn = vec(from).madd(incoming, max(distance-backoff, 0.0f));
     bulletimpactsurface clearance;
-    float room = tracebulletimpact(spawn, normal, 0.65f + BULLET_IMPACT_CLEARANCE, clearance, false);
+    float spawnrange = max(0.65f, MAX_FRAGMENT_RADIUS*ibifragmentsize + 0.06f);
+    float room = tracebulletimpact(spawn, normal, spawnrange + BULLET_IMPACT_CLEARANCE, clearance, false);
     if(room <= 0 || !insideworld(spawn)) return true;
     float freeoffset = max(room-BULLET_IMPACT_CLEARANCE, 0.0f);
 
@@ -179,12 +179,13 @@ bool particle_bulletimpact(const vec &from, const vec &end, float strength)
     const int capacity = impactsparks.maxparts;
     loopi(IMPACT_PARTICLES)
     {
-        bool spark = i == IMPACT_SPARK, aerosol = i >= IMPACT_SMOKE, smoke = i == IMPACT_SMOKE;
+        bool spark = i == IMPACT_SPARK, chip = i == IMPACT_CHIP, aerosol = i >= IMPACT_SMOKE, smoke = i == IMPACT_SMOKE;
         vec origin = vec(spawn).madd(normal, min(freeoffset, aerosol ? 0.65f : 0.18f));
         if(!insideworld(origin)) origin = spawn;
         float coupling = spark ? 1.0f-0.42f*incidence : 0.32f+0.68f*incidence;
         int count = int(material.amount[i]*strength*coupling + bulletimpactrandom());
-        count = min(count, capacity-bulletimpactparticles.length());
+        count = chip ? min(count, ibifragmentmaxamount, impactchips.capacity-bulletfragments.length()) :
+                       min(count, capacity-bulletimpactparticles.length());
         loopj(count)
         {
             float azimuth = bulletimpactrange(0, 2*M_PI);
@@ -193,7 +194,23 @@ bool particle_bulletimpact(const vec &from, const vec &end, float strength)
                                          .madd(normal, bulletimpactrange(0.05f, aerosol ? 0.4f : 0.27f))
                                          .madd(tangent, spread*cosf(azimuth))
                                          .madd(bitangent, spread*sinf(azimuth)).normalize();
-            float speed = spark ? bulletimpactrange(90, 310) : aerosol ? bulletimpactrange(23, 60) : bulletimpactrange(30, 105);
+            if(chip)
+            {
+                float radius = bulletimpactrange(0.22f, MAX_FRAGMENT_RADIUS)*ibifragmentsize;
+                physent body;
+                body.type = ENT_BOUNCE;
+                body.radius = body.xradius = body.yradius = body.eyeheight = body.aboveeye = radius;
+                body.o = vec(spawn).madd(normal, min(freeoffset, radius+0.06f));
+                vec unused;
+                if(insideworld(body.o) && !collidebulletfragment(body, vec(0, 0, 0), unused))
+                {
+                    vec velocity = direction.mul(bulletimpactrange(20, 65)*sqrtf(strength));
+                    bulletfragments.add(bulletfragment(bulletfragmenttexture(surface, contact, material.chipcolor),
+                                                       material, body.o, velocity, radius));
+                }
+                continue;
+            }
+            float speed = spark ? bulletimpactrange(90, 310) : bulletimpactrange(23, 60);
             bulletimpactparticle &p = bulletimpactparticles.add();
             p.pos = p.tail = origin;
             p.velocity = direction.mul(speed*sqrtf(strength));
@@ -206,17 +223,15 @@ bool particle_bulletimpact(const vec &from, const vec &end, float strength)
             p.phase = bulletimpactrange(0, 2*M_PI);
             p.heat = spark ? bulletimpactrange(0.84f, 1.0f) : 0;
             p.sparkpath = 0;
-            p.size = spark ? bulletimpactrange(0.09f, 0.20f) :
-                     aerosol ? bulletimpactrange(1.55f, 3.3f) : bulletimpactrange(0.18f, 0.52f);
+            p.size = spark ? bulletimpactrange(0.09f, 0.20f) : bulletimpactrange(1.55f, 3.3f);
             p.expansion = aerosol ? bulletimpactrange(14, 29) : 0;
             p.density = aerosol ? bulletimpactrange(0.76f, 1.0f) : 1;
-            p.drag = spark ? bulletimpactrange(1.5f, 3.1f) : aerosol ? bulletimpactrange(8, 15) : bulletimpactrange(0.8f, 2.0f);
-            p.lifetime = int(spark ? bulletimpactrange(170, 510) :
-                             aerosol ? bulletimpactrange(420, smoke ? 1100 : 850) : bulletimpactrange(220, 630));
-            p.color = smoke ? 0x8E867F : aerosol ? material.dustcolor : material.chipcolor;
+            p.drag = spark ? bulletimpactrange(1.5f, 3.1f) : bulletimpactrange(8, 15);
+            p.lifetime = int(spark ? bulletimpactrange(170, 510) : bulletimpactrange(420, smoke ? 1100 : 850));
+            p.color = smoke ? 0x8E867F : material.dustcolor;
         }
     }
-    impactsparks.lastupdate = impactchips.lastupdate = impactplumes.lastupdate = -1;
+    impactsparks.lastupdate = impactplumes.lastupdate = -1;
     return true;
 }
 
@@ -230,7 +245,7 @@ static bool movebulletimpactparticle(bulletimpactparticle &p, float dt, float ag
         p.velocity.madd(turbulence, 19*dt);
         p.velocity.z += (p.kind == IMPACT_SMOKE ? 33.0f*expf(-1.5f*age) : -21.0f)*dt;
     }
-    else p.velocity.z -= (spark ? 125.0f : 200.0f)*dt;
+    else p.velocity.z -= 125.0f*dt;
     p.velocity.mul(expf(-p.drag*dt));
 
     // Consume the remaining movement after a hit, including glancing contact in corners.
@@ -277,8 +292,10 @@ static void updatebulletimpactparticles()
     if(!improvedbulletimpacts)
     {
         bulletimpactparticles.setsize(0);
+        impactchips.reset();
         return;
     }
+    updatebulletfragments();
     for(int i = bulletimpactparticles.length()-1; i >= 0; --i)
     {
         bulletimpactparticle &p = bulletimpactparticles[i];

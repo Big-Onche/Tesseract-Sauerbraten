@@ -130,7 +130,7 @@ static float disttoent(octaentities *oc, const vec &o, const vec &ray, float rad
     vec eo, es;
     int orient = -1;
     float dist = radius, f = 0.0f;
-    const char *texture = NULL;
+    bihsurface model = { NULL, vec2(0, 0) };
     const vector<extentity *> &ents = entities::getents();
 
     #define entintersect(mask, type, func) {\
@@ -147,7 +147,9 @@ static float disttoent(octaentities *oc, const vec &o, const vec &ray, float rad
                     surface->normal = hitsurface; \
                     if(surface->normal.dot(ray) > 0) surface->normal.neg(); \
                     surface->material = MAT_AIR; \
-                    surface->texture = texture; \
+                    surface->texture = model.texture ? model.texture->name : NULL; \
+                    surface->texslot = surface->face = -1; \
+                    surface->model = model; \
                 } \
                 else \
                 { \
@@ -160,7 +162,7 @@ static float disttoent(octaentities *oc, const vec &o, const vec &ray, float rad
     }
 
     entintersect(RAY_POLY, mapmodels,
-        if(!mmintersect(e, o, ray, surface ? dist : radius, mode, f, surface ? &texture : NULL)) continue;
+        if(!mmintersect(e, o, ray, surface ? dist : radius, mode, f, surface ? &model : NULL)) continue;
     );
 
     entintersect(RAY_ENTS, other,
@@ -382,6 +384,9 @@ float tracebulletimpact(const vec &o, const vec &ray, float limit, bulletimpacts
                 surface.normal = normal;
                 surface.material = c.material;
                 surface.texture = diffuse >= 0 ? slot->sts[diffuse].name : NULL;
+                surface.texslot = tex;
+                surface.face = face;
+                surface.model = { NULL, vec2(0, 0) };
                 dent = contact;
             }
             break;
@@ -1592,6 +1597,19 @@ bool bounce(physent *d, float secs, float elasticity, float waterfric, float gra
         d->physstate = PHYS_BOUNCE;
     }
     return collideplayer!=NULL;
+}
+
+bool collidebulletfragment(physent &body, const vec &motion, vec &normal)
+{
+    const vec savedwall = collidewall;
+    physent *savedplayer = collideplayer;
+    int savedinside = collideinside;
+    bool blocked = collide(&body, motion, 0, false) || collideinside;
+    normal = collidewall;
+    collidewall = savedwall;
+    collideplayer = savedplayer;
+    collideinside = savedinside;
+    return blocked;
 }
 
 void avoidcollision(physent *d, const vec &dir, physent *obstacle, float space)
