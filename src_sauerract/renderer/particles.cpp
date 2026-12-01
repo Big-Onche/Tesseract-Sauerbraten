@@ -9,6 +9,9 @@
 #include <string>
 #include <vector>
 
+extern GlobalShaderParamState *getglobalparam(const char *name);
+extern int usetimers;
+
 extern float particlebright;
 extern int softparticles, maxparticles, fewparticles;
 
@@ -26,12 +29,13 @@ namespace renderer
 
 
         enum Buffer { POOL, ALIVE_A, ALIVE_B, DEAD, COUNTERS, REQUESTS, DISPATCH, KEYS, SORTED, DRAW, MATERIALS, EMITTERS, STATS, ENVIRONMENT,
-                      NUM_BUFFERS };
+                      SHADOW_DRAW, SHADOW_CANDIDATES, NUM_BUFFERS };
         enum { POOL_BINDING, SOURCE_BINDING, DEST_BINDING, DEAD_BINDING, COUNTER_BINDING, EXTRA_BINDING, MATERIAL_BINDING, EMITTER_BINDING,
                NUM_BINDINGS, WORLD_BINDINGS = worldbvh::TRIANGLE_BINDING + 1, ENVIRONMENT_BINDING = 0 };
         enum { MIN_CAPACITY = 1024, MAX_WORKGROUP_SIZE = 256, MAX_REQUESTS = 8192, MAX_MATERIALS = 64, MAX_EMITTERS = 64,
                MAX_INSTANCES = 256, LEGACY_BATCHES = 32, DEPTH_BINS = 16, CURVE_SAMPLES = 32, MAX_COLLISION_EVENTS = 2048 };
         enum { BLEND_ALPHA, BLEND_ADDITIVE, BLEND_MULTIPLY };
+        enum { LIGHT_UNLIT, LIGHT_EMISSIVE, LIGHT_DIFFUSE, LIGHT_SCATTERING };
         enum { BILLBOARD_CAMERA, BILLBOARD_VELOCITY, BILLBOARD_DIRECTIONAL, BILLBOARD_STRETCHED, BILLBOARD_SEGMENT, BILLBOARD_TRAIL };
         enum { SHAPE_POINT, SHAPE_SPHERE, SHAPE_BOX, SHAPE_CONE };
         enum { COLLISION_OFF, COLLISION_SCREEN, COLLISION_WORLD, COLLISION_HYBRID, COLLISION_UNSET };
@@ -86,12 +90,18 @@ namespace renderer
             float emissive, softdistance, stretch, alphacutoff;
             uint32_t blend, billboard, columns, rows;
             float animationrate, legacybrightness, padding[2];
+            uint32_t lighting, lightquality, opticalflags, maps;
+            float density, absorption, scattering, anisotropy;
+            float scatteringcolor[3], thickness;
+            float emission[3], ambientinfluence;
+            float directinfluence, shadowdensity, opticalpadding[2];
         };
 
         struct alignas(16) CurveSample
         {
             float color[3], size;
             float alpha, emissive, speed, distance;
+            float density, padding[3];
         };
 
         struct alignas(16) GPUEmitter
@@ -132,9 +142,11 @@ namespace renderer
         static_assert(sizeof(QueuedEmission) == 96 && offsetof(QueuedEmission, direction) == 16 &&
                       offsetof(QueuedEmission, color) == 32 && offsetof(QueuedEmission, angles) == 48 &&
                       offsetof(QueuedEmission, material) == 64 && offsetof(QueuedEmission, end) == 80, "Invalid std430 emission layout");
-        static_assert(sizeof(GPUMaterial) == 64 && offsetof(GPUMaterial, emissive) == 16 && offsetof(GPUMaterial, blend) == 32 &&
-                      offsetof(GPUMaterial, animationrate) == 48, "Invalid std430 material layout");
-        static_assert(sizeof(CurveSample) == 32 && offsetof(CurveSample, alpha) == 16 && offsetof(CurveSample, distance) == 28 &&
+        static_assert(sizeof(GPUMaterial) == 144 && offsetof(GPUMaterial, emissive) == 16 && offsetof(GPUMaterial, blend) == 32 &&
+                      offsetof(GPUMaterial, animationrate) == 48 && offsetof(GPUMaterial, lighting) == 64 &&
+                      offsetof(GPUMaterial, density) == 80 && offsetof(GPUMaterial, scatteringcolor) == 96 &&
+                      offsetof(GPUMaterial, emission) == 112 && offsetof(GPUMaterial, directinfluence) == 128, "Invalid std430 material layout");
+        static_assert(sizeof(CurveSample) == 48 && offsetof(CurveSample, alpha) == 16 && offsetof(CurveSample, density) == 32 &&
                       sizeof(GPUEmitter) == 224 + CURVE_SAMPLES * sizeof(CurveSample) && offsetof(GPUEmitter, shape) == 12 &&
                       offsetof(GPUEmitter, direction) == 16 && offsetof(GPUEmitter, extents) == 32 && offsetof(GPUEmitter, velocity) == 48 &&
                       offsetof(GPUEmitter, lifetime) == 64 && offsetof(GPUEmitter, rotation) == 80 && offsetof(GPUEmitter, color) == 96 &&
@@ -146,9 +158,10 @@ namespace renderer
 
         struct MaterialDefinition
         {
-            char name[64] = {}, texture[MAXSTRLEN] = {};
-            Texture *tex = NULL;
-            GPUMaterial gpu = { { 1, 1, 1 }, 1, 0, 0, 0, 0, BLEND_ALPHA, BILLBOARD_CAMERA, 1, 1, 0, 0, {} };
+            char name[64] = {}, texture[MAXSTRLEN] = {}, thicknessmap[MAXSTRLEN] = {}, normalmap[MAXSTRLEN] = {};
+            Texture *tex = NULL, *thicknesstex = NULL, *normaltex = NULL;
+            GPUMaterial gpu = { { 1, 1, 1 }, 1, 0, 0, 0, 0, BLEND_ALPHA, BILLBOARD_CAMERA, 1, 1, 0, 0, {},
+                                LIGHT_UNLIT, 3, 0, 0, 1, 0.2f, 0.8f, 0, { 1, 1, 1 }, 1, {}, 1, 1, 1, {} };
         };
 
         struct EmitterDefinition
@@ -243,19 +256,24 @@ namespace renderer
             GLint bindings, computeblocks, vertexblocks, groups, workgroupsize, capacity;
         };
 
-        enum { INITIALIZE, SPAWN, PREPARE, SIMULATE, DRAW_COMMANDS, SCATTER, NUM_KERNELS };
-        static const char * const sourcenames[] = { "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "vertex",
-                                                   "fragment", "collisiondebugvertex", "collisiondebugfragment" };
+        enum { INITIALIZE, SPAWN, PREPARE, SIMULATE, DRAW_COMMANDS, SCATTER, SHADOW_CULL, SHADOW_FILTER, NUM_KERNELS };
+        static const char * const sourcenames[] = { "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "shadowcull",
+                                                   "shadowfilter", "vertex", "fragment", "collisiondebugvertex", "collisiondebugfragment", "lighting",
+                                                   "shadowvertex", "shadowfragment", "shadowdebugvertex", "shadowdebugfragment" };
         enum { SHARED_SOURCE = 0, FIRST_KERNEL_SOURCE, VERTEX_SOURCE = FIRST_KERNEL_SOURCE + NUM_KERNELS, FRAGMENT_SOURCE,
-               DEBUG_VERTEX_SOURCE, DEBUG_FRAGMENT_SOURCE, NUM_SOURCES };
+               DEBUG_VERTEX_SOURCE, DEBUG_FRAGMENT_SOURCE, LIGHTING_SOURCE, SHADOW_VERTEX_SOURCE, SHADOW_FRAGMENT_SOURCE,
+               SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, NUM_SOURCES };
         static_assert(sizeof(sourcenames) / sizeof(sourcenames[0]) == NUM_SOURCES, "Invalid particle shader stage list");
         static char *sources[NUM_SOURCES] = {};
         static GLuint buffers[NUM_BUFFERS] = {}, kernels[NUM_KERNELS] = {}, drawprogram = 0, debugprogram = 0, vao = 0, collisionqueries[2] = {};
+        static GLuint shadowprogram = 0, shadowdebugprogram = 0, shadowtexture = 0, shadowfbo = 0, lighttexture = 0;
+        static void cleanupshadowmap();
         static struct
         {
             GLint poolcapacity, spawnside, requestcount, requestedparticles, prepareside, maxdispatchgroups, simulateside, deltatime, scatterSide;
-            GLint sortcamera, sortdirection, legacylimit, fewlimit, viewprojection, right, up, ldrscale, batch, camera, fogcolor, fogdensity;
-            GLint depthprojection;
+            GLint sortcamera, sortdirection, camerafrustum, legacylimit, fewlimit, viewprojection, right, up, ldrscale, batch, camera, fogcolor;
+            GLint fogdensity;
+            GLint depthprojection, lightingmode, lightingquality, viewport;
             GLint radialfog, depthscale, depthformat, multisample, soft, brightness;
             GLint collisionview, collisionworld, collisionviewport, collisiondepthscale, collisiondepthmode, debugview, debugscale;
         } uniforms;
@@ -276,6 +294,87 @@ namespace renderer
         static PoolStats stats = {};
         static bool collisionstatsrequested = false, collisionstatspending = false, collisiontimed = false;
         static int lastupdate = 0;
+        static constexpr int LIGHT_TILE = 64, LIGHT_TEXTURE_WIDTH = 256, MAX_FRAME_LIGHTS = 4096, SHADOW_TARGETS = 8, MAX_LOCAL_PROJECTIONS = 16;
+        static constexpr size_t SHADOW_MEMORY_LIMIT = 128u * 1024u * 1024u;
+        static_assert(sizeof(Light) == 10 * sizeof(vec4), "Invalid particle light texture layout");
+
+        struct ShadowProjection
+        {
+            vec4 rows[3], projection;
+        };
+
+        struct SunShadow
+        {
+            matrix3 basis;
+            vec center, bounds;
+            bool valid;
+        };
+
+        struct LocalShadow
+        {
+            vec origin, direction;
+            float radius;
+            int spot;
+            vec2 atlas;
+        };
+
+        static SunShadow sunshadows[MAX_SUN_SHADOWS];
+        static LocalShadow localshadows[MAX_LOCAL_SHADOWS];
+        static int locals, localprojections, shadowres, shadowlayers, shadowfilteroffset, activeprojections;
+        static int shadowsettingres, shadowsettingslices, shadowsettingprojections;
+        static bool shadowactive, lightsactive, wantsforward, wantscasters, shadowcandidatesallocated;
+        static int lighttilesx, lighttilesy, tilesstride, lighttexrows;
+        static std::vector<Light> framelights;
+        static std::vector<vec4> lightdata;
+
+        struct ParticleTiming
+        {
+            GLuint queries[2] = {};
+            bool pending = false;
+            double milliseconds = -1;
+
+            void poll()
+            {
+                if(!pending) return;
+                GLint available = 0;
+                glGetQueryObjectiv_(queries[1], GL_QUERY_RESULT_AVAILABLE, &available);
+                if(!available) return;
+                GLuint64EXT first = 0, last = 0;
+                glGetQueryObjectui64v_(queries[0], GL_QUERY_RESULT, &first);
+                glGetQueryObjectui64v_(queries[1], GL_QUERY_RESULT, &last);
+                milliseconds = double(last >= first ? last - first : 0)*1e-6;
+                pending = false;
+            }
+
+            bool begin()
+            {
+                poll();
+                if(!hasTQ || pending || !glQueryCounter_ || !glGenQueries_ || !glDeleteQueries_ ||
+                   !glGetQueryObjectiv_ || !glGetQueryObjectui64v_) return false;
+                if(!queries[0]) glGenQueries_(2, queries);
+                if(!queries[0] || !queries[1]) return false;
+                glQueryCounter_(queries[0], GL_TIMESTAMP);
+                return true;
+            }
+
+            void end(bool enabled)
+            {
+                if(!enabled) return;
+                glQueryCounter_(queries[1], GL_TIMESTAMP);
+                pending = true;
+            }
+
+            void cleanup()
+            {
+                if(queries[0]) glDeleteQueries_(2, queries);
+                queries[0] = queries[1] = 0;
+                pending = false;
+                milliseconds = -1;
+            }
+        };
+
+        static ParticleTiming shadowtiming, lightingtiming, filtertiming;
+        static bool requestshadowtiming, requestlightingtiming, requestfiltertiming;
 
         static void releasepool();
         static void releasetextures(Definitions &registry);
@@ -289,6 +388,20 @@ namespace renderer
         VARP(gpuphysicsmaxsubsteps, 1, 4, 16);
         VARP(gpuparticlecollisions, 0, 1, 1);
         VARP(gpuparticlecollisiondebug, 0, 0, 1);
+        VARP(gpuparticleslighting, 0, 1, 1);
+        VARP(gpuparticleslightingquality, 0, 2, 3);
+        VARP(gpuparticlesmaxlights, 1, 8, 32);
+        VARFP(gpuparticleshadows, 0, 1, 1, { if(!gpuparticleshadows) cleanupshadowmap(); });
+        VARP(gpuparticleshadowres, 128, 512, 2048);
+        VARP(gpuparticleshadowslices, 2, 4, 16);
+        VARP(gpuparticleshadowquality, 0, 2, 3);
+        VARP(gpuparticleshadowmaxlights, 0, 4, MAX_LOCAL_SHADOWS);
+        VARP(gpuparticleselfshadows, 0, 1, 1);
+        VARP(gpuparticleshadowfilter, 0, 1, 1);
+        VAR(gpuparticleslightingdebug, 0, 0, 6);
+        VAR(gpuparticleshadowdebug, 0, 0, 16);
+        VAR(gpuparticleshadowdebugprojection, 0, 0, MAX_SUN_SHADOWS + MAX_LOCAL_PROJECTIONS - 1);
+        ICOMMAND(gpuparticleopticalavailable, "", (), intret(glcomputeversion && hasSSBO && hasAFBO && hasTF && glFramebufferTexture3D_));
         FVARP(gpuparticlegravityx, -10000, 0, 10000);
         FVARP(gpuparticlegravityy, -10000, 0, 10000);
         FVARP(gpuparticlegravityz, -10000, -9.81f, 10000);
@@ -385,6 +498,19 @@ namespace renderer
             }
             if(drawprogram) glDeleteProgram_(drawprogram);
             if(debugprogram) glDeleteProgram_(debugprogram);
+            if(shadowprogram) glDeleteProgram_(shadowprogram);
+            if(shadowdebugprogram) glDeleteProgram_(shadowdebugprogram);
+            shadowprogram = shadowdebugprogram = 0;
+            cleanupshadowmap();
+            if(lighttexture) glDeleteTextures(1, &lighttexture);
+            lighttexture = 0;
+            lighttexrows = 0;
+            lightsactive = wantsforward = wantscasters = false;
+            shadowcandidatesallocated = false;
+            shadowtiming.cleanup();
+            lightingtiming.cleanup();
+            filtertiming.cleanup();
+            requestshadowtiming = requestlightingtiming = requestfiltertiming = false;
             if(collisionqueries[0]) glDeleteQueries_(2, collisionqueries);
             collisionqueries[0] = collisionqueries[1] = 0;
             if(vao) glDeleteVertexArrays_(1, &vao);
@@ -443,6 +569,7 @@ namespace renderer
             sizes[REQUESTS] = sizeof(requests);
             sizes[DISPATCH] = sizeof(DispatchCommand);
             sizes[DRAW] = END_BATCHES * sizeof(DrawCommand);
+            sizes[SHADOW_DRAW] = sizeof(DrawCommand);
             sizes[STATS] = sizeof(stats);
             GLint binding = 0;
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &binding);
@@ -591,6 +718,7 @@ namespace renderer
                          (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY), MAX_COLLISION_EVENTS);
             loopi(NUM_KERNELS)
             {
+                if(i == SHADOW_FILTER && !glBindImageTexture_) continue;
                 int source = FIRST_KERNEL_SOURCE + i;
                 const char *worlddefines = i == SIMULATE && worldcollisioncapable ? "#define WORLD_COLLISION 1\n" : "";
                 const char *parts[] = { computeversion, defines, worlddefines, sources[SHARED_SOURCE], sources[source] };
@@ -600,16 +728,30 @@ namespace renderer
 
             const char *vertexversion = glcomputeversion >= 430 ? "#version 430\n" :
                 "#version 420\n#extension GL_ARB_shader_storage_buffer_object : require\n";
-            const char *vertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[VERTEX_SOURCE] };
-            const char *fragment[] = { glcomputeversion >= 430 ? "#version 430\n" : "#version 420\n", sources[FRAGMENT_SOURCE] };
+            const char *vertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE], sources[VERTEX_SOURCE] };
+            const char *fragment[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE], sources[FRAGMENT_SOURCE] };
             drawprogram = compilerawgraphicsprogram("gpuparticle_billboards", vertex, sizeof(vertex) / sizeof(vertex[0]),
                                                     fragment, sizeof(fragment) / sizeof(fragment[0]));
             if(!drawprogram) return false;
+            GLint previousprogram = 0;
+            glGetIntegerv(GL_CURRENT_PROGRAM, &previousprogram);
+            glUseProgram_(drawprogram);
+            glUniform1i_(glGetUniformLocation_(drawprogram, "tex12"), 12);
+            glUniform1i_(glGetUniformLocation_(drawprogram, "tex15"), 15);
+            glUseProgram_(previousprogram);
             const char *debugvertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[DEBUG_VERTEX_SOURCE] };
             const char *debugfragment[] = { fragment[0], sources[DEBUG_FRAGMENT_SOURCE] };
             debugprogram = compilerawgraphicsprogram("gpuparticle_collision_debug", debugvertex, sizeof(debugvertex) / sizeof(debugvertex[0]),
                                                      debugfragment, sizeof(debugfragment) / sizeof(debugfragment[0]));
             if(!debugprogram) return false;
+            const char *shadowvertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[SHADOW_VERTEX_SOURCE] };
+            const char *shadowfragment[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[SHADOW_FRAGMENT_SOURCE] };
+            shadowprogram = compilerawgraphicsprogram("gpuparticle_optical_depth", shadowvertex, sizeof(shadowvertex) / sizeof(shadowvertex[0]),
+                                                      shadowfragment, sizeof(shadowfragment) / sizeof(shadowfragment[0]));
+            const char *shadowdebugvertex[] = { vertexversion, sources[SHADOW_DEBUG_VERTEX_SOURCE] };
+            const char *shadowdebugfragment[] = { vertexversion, sources[SHADOW_DEBUG_FRAGMENT_SOURCE] };
+            shadowdebugprogram = compilerawgraphicsprogram("gpuparticle_optical_debug", shadowdebugvertex, 2, shadowdebugfragment, 2);
+            if(!shadowprogram || !shadowdebugprogram) return false;
 
             const struct
             {
@@ -628,6 +770,7 @@ namespace renderer
                 { kernels[SIMULATE], "deltaTime", uniforms.deltatime },
                 { kernels[SIMULATE], "sortCamera", uniforms.sortcamera },
                 { kernels[SIMULATE], "sortDirection", uniforms.sortdirection },
+                { kernels[SIMULATE], "cameraFrustum", uniforms.camerafrustum },
                 { kernels[SIMULATE], "collisionViewProjection", uniforms.collisionview },
                 { kernels[SIMULATE], "collisionWorld", uniforms.collisionworld },
                 { kernels[SIMULATE], "collisionViewport", uniforms.collisionviewport },
@@ -643,6 +786,9 @@ namespace renderer
                 { drawprogram, "particleUp", uniforms.up },
                 { drawprogram, "particleLdrScale", uniforms.ldrscale },
                 { drawprogram, "particleBrightness", uniforms.brightness },
+                { drawprogram, "particleLightingMode", uniforms.lightingmode },
+                { drawprogram, "particleLightingQuality", uniforms.lightingquality },
+                { drawprogram, "particleViewport", uniforms.viewport },
                 { drawprogram, "particleBatch", uniforms.batch },
                 { drawprogram, "particleCamera", uniforms.camera },
                 { drawprogram, "particleFog", uniforms.fogcolor },
@@ -791,10 +937,32 @@ namespace renderer
         static bool materialproperty(MaterialDefinition &entry, const std::string &key, const Arguments &args)
         {
             GPUMaterial &m = entry.gpu;
-            if(key == "texture")
+            if(key == "texture" || key == "thicknessmap" || key == "normalmap")
             {
                 if(args.size() != 1 || args[0].empty() || args[0].find_first_of("\r\n\t\f") != std::string::npos) return false;
-                copystring(entry.texture, args[0].c_str());
+                if(key == "texture") copystring(entry.texture, args[0].c_str());
+                if(key == "thicknessmap") { copystring(entry.thicknessmap, args[0].c_str()); m.maps |= 1; }
+                if(key == "normalmap") { copystring(entry.normalmap, args[0].c_str()); m.maps |= 2; }
+                return true;
+            }
+            if(key == "lighting") return namedvalue(args, m.lighting, { "unlit", "emissive", "diffuse", "scattering" });
+            if(key == "lightingquality") return args.size() == 1 && integer(args[0], m.lightquality, 0, 3);
+            if(key == "density") return numbers(args, &m.density, 1, 0, 100);
+            if(key == "absorption") return numbers(args, &m.absorption, 1, 0, 100);
+            if(key == "scattering") return numbers(args, &m.scattering, 1, 0, 100);
+            if(key == "anisotropy") return numbers(args, &m.anisotropy, 1, -0.95f, 0.95f);
+            if(key == "opticalthickness") return numbers(args, &m.thickness, 1, 0, 100);
+            if(key == "scatteringcolor") return numbers(args, m.scatteringcolor, 3, 0, 1);
+            if(key == "emission") return numbers(args, m.emission, 3, 0, 100);
+            if(key == "ambientinfluence") return numbers(args, &m.ambientinfluence, 1, 0, 10);
+            if(key == "directlightinfluence") return numbers(args, &m.directinfluence, 1, 0, 10);
+            if(key == "shadowdensity") return numbers(args, &m.shadowdensity, 1, 0, 10);
+            const char *opticalflags[] = { "selfattenuation", "selfshadow", "castshadow", "receiveshadow" };
+            loopi(4) if(key == opticalflags[i])
+            {
+                uint32_t enabled;
+                if(args.size() != 1 || !integer(args[0], enabled, 0, 1)) return false;
+                m.opticalflags = (m.opticalflags & ~(1u << i)) | (enabled << i);
                 return true;
             }
             if(key == "blend") return namedvalue(args, m.blend, { "alpha", "additive", "multiply" });
@@ -845,7 +1013,7 @@ namespace renderer
                 const float *left = keys[segment], *right = keys[segment+1];
                 float weight = clamp((t-left[0]) / (right[0]-left[0]), 0.0f, 1.0f);
                 CurveSample &sample = emitter.curve[i];
-                float *channels[] = { sample.color, &sample.size, &sample.alpha, &sample.emissive, &sample.speed };
+                float *channels[] = { sample.color, &sample.size, &sample.alpha, &sample.emissive, &sample.speed, &sample.density };
                 loopj(width) channels[component][j] = left[j+1] + weight*(right[j+1]-left[j+1]);
             }
             return true;
@@ -940,6 +1108,7 @@ namespace renderer
             if(key == "alphaoverlife") return bakecurve(args, e, 2, 1, 1);
             if(key == "emissiveoverlife") return bakecurve(args, e, 3, 1, 100);
             if(key == "velocityoverlife") return bakecurve(args, e, 4, 1, 100);
+            if(key == "densityoverlife") return bakecurve(args, e, 5, 1, 100);
             return physicsproperty(e, collision, key, args);
         }
 
@@ -992,7 +1161,7 @@ namespace renderer
             e.maxbounces = 65535;
             e.maxcollisionsperstep = 3;
             e.continuouscollision = 1;
-            for(CurveSample &sample : e.curve) sample = { { 1, 1, 1 }, 1, 1, 1, 1, 0 };
+            for(CurveSample &sample : e.curve) sample = { { 1, 1, 1 }, 1, 1, 1, 1, 0, 1, {} };
 
             DefinitionReader reader{ definition.body.c_str() };
             std::string key, value;
@@ -1108,13 +1277,15 @@ namespace renderer
             for(MaterialDefinition &entry : registry.materials)
             {
                 releaseparticletexture(entry.tex);
-                entry.tex = NULL;
+                releaseparticletexture(entry.thicknesstex);
+                releaseparticletexture(entry.normaltex);
+                entry.tex = entry.thicknesstex = entry.normaltex = NULL;
             }
         }
 
         static bool retaintextures(Definitions &candidate)
         {
-            for(MaterialDefinition &entry : candidate.materials) entry.tex = NULL;
+            for(MaterialDefinition &entry : candidate.materials) entry.tex = entry.thicknesstex = entry.normaltex = NULL;
             GLint binding = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
             bool success = true;
@@ -1122,9 +1293,12 @@ namespace renderer
             {
                 if(!entry.name[0]) continue;
                 entry.tex = retainparticletexture(entry.texture);
-                if(!entry.tex)
+                if(entry.thicknessmap[0]) entry.thicknesstex = retainparticletexture(entry.thicknessmap);
+                if(entry.normalmap[0]) entry.normaltex = retainparticletexture(entry.normalmap);
+                if(!entry.tex || (entry.thicknessmap[0] && !entry.thicknesstex) || (entry.normalmap[0] && !entry.normaltex))
                 {
-                    conoutf(CON_ERROR, "[GPU Particles] Material '%s' could not load texture '%s'", entry.name, entry.texture);
+                    conoutf(CON_ERROR, "[GPU Particles] Material '%s' could not load texture '%s'", entry.name,
+                            !entry.tex ? entry.texture : (!entry.thicknesstex && entry.thicknessmap[0] ? entry.thicknessmap : entry.normalmap));
                     success = false;
                     break;
                 }
@@ -1140,13 +1314,15 @@ namespace renderer
             {
                 const MaterialDefinition &old = definitions.materials[i], &next = candidate.materials[i];
                 if(old.name[0] && (strcmp(old.name, next.name) || strcmp(old.texture, next.texture) ||
-                                   memcmp(&old.gpu, &next.gpu, sizeof(old.gpu)))) return false;
+                                   memcmp(&old.gpu, &next.gpu, offsetof(GPUMaterial, lighting)))) return false;
             }
             loopi(MAX_EMITTERS)
             {
                 const EmitterDefinition &old = definitions.emitters[i], &next = candidate.emitters[i];
-                if(old.name[0] && (strcmp(old.name, next.name) || old.material != next.material ||
-                                   memcmp(&old.gpu, &next.gpu, sizeof(old.gpu)))) return false;
+                if(!old.name[0]) continue;
+                if(strcmp(old.name, next.name) || old.material != next.material ||
+                   memcmp(&old.gpu, &next.gpu, offsetof(GPUEmitter, curve))) return false;
+                loopj(CURVE_SAMPLES) if(memcmp(&old.gpu.curve[j], &next.gpu.curve[j], offsetof(CurveSample, density))) return false;
             }
             return !memcmp(definitions.legacy, candidate.legacy, sizeof(candidate.legacy));
         }
@@ -1859,6 +2035,16 @@ namespace renderer
             glUniform1f_(uniforms.deltatime, deltatime);
             glUniform3f_(uniforms.sortcamera, camera1->o.x, camera1->o.y, camera1->o.z);
             glUniform3f_(uniforms.sortdirection, camdir.x, camdir.y, camdir.z);
+            vec4 frustum[6];
+            const vec4 axis[] = { camprojmatrix.rowx(), camprojmatrix.rowy(), camprojmatrix.rowz() };
+            const vec4 w = camprojmatrix.roww();
+            loopi(3)
+            {
+                frustum[2*i] = vec4(w).add(axis[i]);
+                frustum[2*i + 1] = vec4(w).sub(axis[i]);
+            }
+            loopi(6) frustum[i].div(max(vec(frustum[i]).magnitude(), 1e-8f));
+            glUniform4fv_(uniforms.camerafrustum, 6, frustum[0].v);
             dispatchsimulation(environment, framestart);
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             aliveside = 1 - aliveside;
@@ -1893,6 +2079,512 @@ namespace renderer
             return batchinstant[batch] || batchuntil[batch] > simulationtime;
         }
 
+        static int batchmaterial(int batch)
+        {
+            if(batch >= LEGACY_BATCHES) return batch - LEGACY_BATCHES;
+            if(batch > PART_LENS_FLARE || definitions.legacy[batch] < 0) return -1;
+            return definitions.emitters[definitions.legacy[batch]].material;
+        }
+
+        static int lightingmode(const GPUMaterial &material)
+        {
+            if(!gpuparticleslighting || !gpuparticleslightingquality || !material.lightquality || material.blend == BLEND_MULTIPLY)
+                return LIGHT_UNLIT;
+            return material.lighting;
+        }
+
+        void addlight(const Light &light, const vec4 &bounds)
+        {
+            if(!wantsforward || framelights.size() >= MAX_FRAME_LIGHTS) return;
+            int x1 = clamp(int(floorf((bounds.x*0.5f + 0.5f)*vieww / LIGHT_TILE)), 0, lighttilesx - 1);
+            int y1 = clamp(int(floorf((bounds.y*0.5f + 0.5f)*viewh / LIGHT_TILE)), 0, lighttilesy - 1);
+            int x2 = clamp(int(floorf((bounds.z*0.5f + 0.5f)*vieww / LIGHT_TILE)), 0, lighttilesx - 1);
+            int y2 = clamp(int(floorf((bounds.w*0.5f + 0.5f)*viewh / LIGHT_TILE)), 0, lighttilesy - 1);
+            bool added = false;
+            for(int y = y1; y <= y2; ++y) for(int x = x1; x <= x2; ++x)
+            {
+                vec4 *tile = &lightdata[(y*lighttilesx + x)*tilesstride];
+                int count = int(tile[0].x);
+                if(count >= gpuparticlesmaxlights) continue;
+                tile[1 + count/4][count%4] = float(framelights.size());
+                tile[0].x = float(count + 1);
+                added = true;
+            }
+            if(added) framelights.push_back(light);
+        }
+
+        void addsunshadow(int split, const matrix3 &basis, const vec &center, const vec &bounds)
+        {
+            if(wantscasters) sunshadows[split] = { basis, center, bounds, true };
+        }
+
+        void addlocalshadow(const vec &origin, float radius, const vec &direction, int spot, const vec2 &atlas)
+        {
+            if(!wantscasters || gpuparticleshadowquality != 3 || locals >= gpuparticleshadowmaxlights) return;
+            int faces = spot ? 1 : 6;
+            if(localprojections + faces > MAX_LOCAL_PROJECTIONS) return;
+            localprojections += faces;
+            localshadows[locals++] = { origin, direction, radius, spot, atlas };
+        }
+
+        static void cleanupshadowmap()
+        {
+            if(shadowtexture) glDeleteTextures(1, &shadowtexture);
+            if(shadowfbo) glDeleteFramebuffers_(1, &shadowfbo);
+            shadowtexture = shadowfbo = 0;
+            shadowres = shadowlayers = shadowfilteroffset = activeprojections = 0;
+            shadowsettingres = shadowsettingslices = shadowsettingprojections = 0;
+            shadowactive = false;
+        }
+
+        void initshadowglobals()
+        {
+            vec4 zero[MAX_SUN_SHADOWS];
+            for(vec4 &entry : zero) entry = vec4(0, 0, 0, 0);
+            matrix3 basis;
+            basis.identity();
+            GLOBALPARAM(particleShadowBasis, basis);
+            GLOBALPARAMF(particleShadowDepth, 0, 0);
+            GLOBALPARAMF(particleShadowSampling, 0, 0);
+            GLOBALPARAMF(particleShadowSettings, 0, 0, 0, 0);
+            GLOBALPARAMV(particleShadowSun, zero, MAX_SUN_SHADOWS);
+            GLOBALPARAMV(particleShadowLocalA, zero, 8);
+            GLOBALPARAMV(particleShadowLocalB, zero, 8);
+        }
+
+        bool hasshadowmap()
+        {
+            return shadowactive && !drawtex;
+        }
+
+        void bindshadowmap()
+        {
+            bool active = hasshadowmap();
+            GLOBALPARAMF(particleShadowSettings, active ? shadowsettingslices : 0, 1.0f / max(shadowlayers, 1), shadowfilteroffset,
+                         active ? locals : 0);
+            GLOBALPARAMF(particleShadowSampling, shadowres, gpuparticleshadowfilter);
+            glActiveTexture_(GL_TEXTURE15);
+            glBindTexture(GL_TEXTURE_3D, active ? shadowtexture : 0);
+        }
+
+        static bool allocateshadowmap(int suns, int slices, int extra)
+        {
+            GLint limit = 0;
+            glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE, &limit);
+            int resolution = min(limit, gpuparticleshadowquality <= 1 ? min(gpuparticleshadowres, 128 << gpuparticleshadowquality) :
+                                 gpuparticleshadowres);
+            bool prefilter = gpuparticleshadowquality == 3 && gpuparticleshadowfilter && kernels[SHADOW_FILTER];
+            int layersperprojection = slices*(prefilter ? 2 : 1);
+            int minimum = suns ? suns : min(extra, 6);
+            while(resolution > 128 && size_t(resolution)*resolution*minimum*layersperprojection*8 > SHADOW_MEMORY_LIMIT) resolution /= 2;
+            if(!resolution || !glFramebufferTexture3D_ || !glClearBufferfv_ || !hasTF || !hasAFBO) return false;
+            int budget = int(min(size_t(limit), SHADOW_MEMORY_LIMIT / (size_t(resolution)*resolution*8))) / layersperprojection;
+            if(budget <= 0 || suns > budget) return false;
+            int projections = min(budget, max(suns, ((suns + extra + 7)/8)*8));
+            if(!extra) projections = suns;
+            if(shadowtexture && shadowsettingres == resolution && shadowsettingslices == slices && shadowsettingprojections >= projections &&
+               prefilter == (shadowfilteroffset > 0))
+                return true;
+
+            cleanupshadowmap();
+            shadowsettingres = resolution;
+            shadowsettingslices = slices;
+            shadowsettingprojections = projections;
+            shadowlayers = projections*layersperprojection;
+            shadowfilteroffset = prefilter ? projections*slices : 0;
+            shadowres = resolution;
+            glGenTextures(1, &shadowtexture);
+            glBindTexture(GL_TEXTURE_3D, shadowtexture);
+            glTexImage3D_(GL_TEXTURE_3D, 0, GL_RGBA16F, resolution, resolution, shadowlayers, 0, GL_RGBA, GL_FLOAT, NULL);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+            glGenFramebuffers_(1, &shadowfbo);
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, shadowfbo);
+            glFramebufferTexture3D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_3D, shadowtexture, 0, 0);
+            if(glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return true;
+            cleanupshadowmap();
+            return false;
+        }
+
+        static void setshadowprojection(GLuint program, const ShadowProjection &projection)
+        {
+            glUniform4fv_(glGetUniformLocation_(program, "shadowRows"), 3, projection.rows[0].v);
+            glUniform4fv_(glGetUniformLocation_(program, "shadowProjection"), 1, projection.projection.v);
+        }
+
+        static void rendershadowprojection(const ShadowProjection &projection, int index, int slices)
+        {
+            GLuint cull = kernels[SHADOW_CULL];
+            glUseProgram_(cull);
+            setshadowprojection(cull, projection);
+            GLint side = glGetUniformLocation_(cull, "shadowAliveSide");
+            glUniform1i_(side, -1);
+            glDispatchCompute_(1, 1, 1);
+            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+            glUniform1i_(side, aliveside);
+            glDispatchComputeIndirect_(0);
+            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+
+            glUseProgram_(shadowprogram);
+            setshadowprojection(shadowprogram, projection);
+            glUniform1i_(glGetUniformLocation_(shadowprogram, "shadowSliceCount"), slices);
+            GLenum targets[SHADOW_TARGETS];
+            const GLfloat clear[4] = { 0, 0, 0, 1 };
+            for(int first = 0; first < slices; first += SHADOW_TARGETS)
+            {
+                int count = min(slices - first, SHADOW_TARGETS);
+                loopi(SHADOW_TARGETS)
+                {
+                    targets[i] = GL_COLOR_ATTACHMENT0 + i;
+                    glFramebufferTexture3D_(GL_DRAW_FRAMEBUFFER, targets[i], GL_TEXTURE_3D, i < count ? shadowtexture : 0, 0,
+                                            i < count ? index*slices + first + i : 0);
+                }
+                glDrawBuffers_(count, targets);
+                loopi(count) glClearBufferfv_(GL_COLOR, i, clear);
+                glUniform1i_(glGetUniformLocation_(shadowprogram, "shadowFirstSlice"), first);
+                glDrawArraysIndirect_(GL_TRIANGLES, 0);
+            }
+        }
+
+        static bool preparecasters()
+        {
+            if(!shadowcandidatesallocated)
+            {
+                clearerrors();
+                glBindBuffer_(GL_SHADER_STORAGE_BUFFER, buffers[SHADOW_CANDIDATES]);
+                glBufferData_(GL_SHADER_STORAGE_BUFFER, sizeof(DispatchCommand) + GLsizeiptr(capacity)*sizeof(uint32_t), NULL, GL_DYNAMIC_DRAW);
+                shadowcandidatesallocated = checkerror("Allocating the particle caster list");
+                if(!shadowcandidatesallocated) return false;
+            }
+            bindbuffer(EXTRA_BINDING, SHADOW_CANDIDATES);
+            glUseProgram_(kernels[SHADOW_CULL]);
+            GLint side = glGetUniformLocation_(kernels[SHADOW_CULL], "shadowAliveSide");
+            GLint phase = glGetUniformLocation_(kernels[SHADOW_CULL], "shadowCullPhase");
+            glUniform1i_(phase, 1);
+            glDispatchCompute_(1, 1, 1);
+            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+            glUniform1i_(side, aliveside);
+            glUniform1i_(phase, 2);
+            glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, buffers[DISPATCH]);
+            glDispatchComputeIndirect_(0);
+            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+            glUniform1i_(phase, 3);
+            glDispatchCompute_(1, 1, 1);
+            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+            glUniform1i_(phase, 0);
+            glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, buffers[SHADOW_CANDIDATES]);
+            return true;
+        }
+
+        static void filtershadowmap(int layers)
+        {
+            const GLenum params[] = { GL_IMAGE_BINDING_NAME, GL_IMAGE_BINDING_LEVEL, GL_IMAGE_BINDING_LAYERED, GL_IMAGE_BINDING_LAYER,
+                                      GL_IMAGE_BINDING_ACCESS, GL_IMAGE_BINDING_FORMAT };
+            GLint previous[sizeof(params)/sizeof(params[0])];
+            loopi(sizeof(params)/sizeof(params[0])) glGetIntegeri_v_(params[i], 0, &previous[i]);
+            bool timed = (usetimers || requestfiltertiming) && filtertiming.begin();
+            if(timed) requestfiltertiming = false;
+            glMemoryBarrier_(GL_FRAMEBUFFER_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            glBindImageTexture_(0, shadowtexture, 0, GL_TRUE, 0, GL_READ_WRITE, GL_RGBA16F);
+            GLuint program = kernels[SHADOW_FILTER];
+            glUseProgram_(program);
+            glUniform1i_(glGetUniformLocation_(program, "shadowFilterOffset"), shadowfilteroffset);
+            glUniform1i_(glGetUniformLocation_(program, "shadowFilterResolution"), shadowres);
+            glDispatchCompute_((shadowres + 7)/8, (shadowres + 7)/8, layers);
+            glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
+            filtertiming.end(timed);
+            if(previous[0]) glBindImageTexture_(0, previous[0], previous[1], previous[2], previous[3], previous[4], previous[5]);
+            else glBindImageTexture_(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
+        }
+
+        static void rendershadowmap()
+        {
+            int suns = 0;
+            loopi(MAX_SUN_SHADOWS) if(sunshadows[i].valid) ++suns;
+            if(!suns && !localprojections) return;
+            int slices = gpuparticleshadowquality <= 1 ? 2 : gpuparticleshadowslices;
+
+            GLint oldfbo = 0, active = 0, oldtexture = 0;
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldfbo);
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            glActiveTexture_(GL_TEXTURE15);
+            glGetIntegerv(GL_TEXTURE_BINDING_3D, &oldtexture);
+            GLuint previoustexture = shadowtexture;
+            bool allocated = allocateshadowmap(suns, slices, localprojections);
+            if(oldtexture == GLint(previoustexture) && previoustexture != shadowtexture) oldtexture = 0;
+            if(!allocated)
+            {
+                glBindTexture(GL_TEXTURE_3D, oldtexture);
+                glActiveTexture_(active);
+                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, oldfbo);
+                return;
+            }
+            glBindTexture(GL_TEXTURE_3D, shadowtexture);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, gpuparticleshadowfilter ? GL_LINEAR : GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, gpuparticleshadowfilter ? GL_LINEAR : GL_NEAREST);
+            glBindTexture(GL_TEXTURE_3D, 0);
+            glActiveTexture_(active);
+
+            ProgramBindings previous(NUM_BINDINGS);
+            GLint oldvao = 0, olddraw = 0, olddispatch = 0, viewport[4];
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldvao);
+            glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &olddraw);
+            glGetIntegerv(GL_DISPATCH_INDIRECT_BUFFER_BINDING, &olddispatch);
+            glGetIntegerv(GL_VIEWPORT, viewport);
+            const GLenum disabled[] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_CULL_FACE };
+            bool enabled[sizeof(disabled)/sizeof(disabled[0])];
+            loopi(sizeof(disabled)/sizeof(disabled[0]))
+            {
+                enabled[i] = glIsEnabled(disabled[i]);
+                if(enabled[i]) glDisable(disabled[i]);
+            }
+            const GLenum blendparams[] = { GL_BLEND, GL_BLEND_SRC_RGB, GL_BLEND_DST_RGB, GL_BLEND_SRC_ALPHA, GL_BLEND_DST_ALPHA,
+                                           GL_BLEND_EQUATION_RGB, GL_BLEND_EQUATION_ALPHA };
+            GLint blendstate[SHADOW_TARGETS][7];
+            loopi(min(slices, SHADOW_TARGETS))
+            {
+                loopj(7) glGetIntegeri_v_(blendparams[j], i, &blendstate[i][j]);
+                glEnablei_(GL_BLEND, i);
+                glBlendFuncSeparatei_(i, GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+                glBlendEquationSeparatei_(i, GL_FUNC_ADD, GL_MIN);
+            }
+
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, shadowfbo);
+            glViewport(0, 0, shadowres, shadowres);
+            glBindVertexArray_(vao);
+            glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, buffers[SHADOW_DRAW]);
+            bindbuffer(POOL_BINDING, POOL);
+            bindbuffer(SOURCE_BINDING, Buffer(ALIVE_A + aliveside));
+            bindbuffer(DEST_BINDING, KEYS);
+            bindbuffer(DEAD_BINDING, SHADOW_DRAW);
+            bindbuffer(COUNTER_BINDING, COUNTERS);
+            bindbuffer(MATERIAL_BINDING, MATERIALS);
+            bindbuffer(EMITTER_BINDING, EMITTERS);
+
+            bool timed = (usetimers || requestshadowtiming) && shadowtiming.begin();
+            if(timed) requestshadowtiming = false;
+            vec4 sun[MAX_SUN_SHADOWS], local[MAX_LOCAL_SHADOWS];
+            for(vec4 &entry : sun) entry = vec4(0, 0, 0, 0);
+            for(vec4 &entry : local) entry = vec4(0, 0, 0, 0);
+            activeprojections = 0;
+            bool castersready = preparecasters();
+            loopi(castersready ? MAX_SUN_SHADOWS : 0)
+            {
+                const SunShadow &s = sunshadows[i];
+                if(!s.valid) continue;
+                float step = 2*s.bounds.x/max(shadowres - 4, 1);
+                vec center(floorf(s.center.x/step + 0.5f)*step, floorf(s.center.y/step + 0.5f)*step, s.center.z);
+                float scale = 2/(step*shadowres), invdepth = 0.5f/s.bounds.z;
+                ShadowProjection proj = { { vec4(s.basis.rowx(), -center.x), vec4(s.basis.rowy(), -center.y),
+                                            vec4(vec(s.basis.rowz()).neg(), center.z + s.bounds.z) }, vec4(scale, scale, invdepth, 0) };
+                int index = activeprojections++;
+                sun[i] = vec4(0.5f - 0.5f*scale*center.x, 0.5f - 0.5f*scale*center.y, 0.5f*scale, index*slices + 1);
+                GLOBALPARAM(particleShadowBasis, s.basis);
+                GLOBALPARAMF(particleShadowDepth, (center.z + s.bounds.z)*invdepth, -invdepth);
+                rendershadowprojection(proj, index, slices);
+            }
+            loopi(castersready ? locals : 0)
+            {
+                const LocalShadow &l = localshadows[i];
+                int faces = l.spot ? 1 : 6;
+                if(activeprojections + faces > shadowsettingprojections) continue;
+                local[i] = vec4(l.atlas.x, l.atlas.y, activeprojections*slices + 1, l.spot ? 1 : 0);
+                loopj(faces)
+                {
+                    vec x(0, 0, 0), y(0, 0, 0), z(0, 0, 0);
+                    float scale = 1;
+                    if(l.spot)
+                    {
+                        vec bend(l.direction);
+                        bend.z += l.direction.z < 0 ? -1 : 1;
+                        bend.div(1 + fabsf(l.direction.z));
+                        x = vec(1, 0, 0).madd(bend, -l.direction.x);
+                        y = vec(0, 1, 0).madd(bend, -l.direction.y);
+                        z = l.direction;
+                        scale = cotan360(l.spot);
+                    }
+                    else
+                    {
+                        const int axes[3][2] = { {2, 1}, {0, 2}, {0, 1} };
+                        int axis = j/2;
+                        x[axes[axis][0]] = y[axes[axis][1]] = 1;
+                        z[axis] = j%2 ? -1 : 1;
+                    }
+                    ShadowProjection proj = { { vec4(x, -x.dot(l.origin)), vec4(y, -y.dot(l.origin)), vec4(z, -z.dot(l.origin)) },
+                                              vec4(scale, scale, 1/l.radius, 1) };
+                    rendershadowprojection(proj, activeprojections++, slices);
+                }
+            }
+            shadowtiming.end(timed);
+            shadowactive = activeprojections > 0;
+            GLOBALPARAMV(particleShadowSun, sun, MAX_SUN_SHADOWS);
+            GLOBALPARAMV(particleShadowLocalA, local, 8);
+            GLOBALPARAMV(particleShadowLocalB, local + 8, 8);
+
+            loopi(min(slices, SHADOW_TARGETS))
+            {
+                const GLint *state = blendstate[i];
+                glBlendFuncSeparatei_(i, state[1], state[2], state[3], state[4]);
+                glBlendEquationSeparatei_(i, state[5], state[6]);
+                if(!state[0]) glDisablei_(GL_BLEND, i);
+            }
+            loopi(sizeof(disabled)/sizeof(disabled[0])) if(enabled[i]) glEnable(disabled[i]);
+            glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, oldfbo);
+            if(shadowactive && shadowfilteroffset) filtershadowmap(activeprojections*slices);
+            glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, olddraw);
+            glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, olddispatch);
+            glBindVertexArray_(oldvao);
+            glActiveTexture_(GL_TEXTURE15);
+            glBindTexture(GL_TEXTURE_3D, oldtexture);
+            glActiveTexture_(active);
+        }
+
+        void preparelighting()
+        {
+            shadowactive = lightsactive = wantsforward = wantscasters = false;
+            activeprojections = locals = localprojections = 0;
+            if(!initialized() || !submitted) return;
+            loopi(END_BATCHES) if(drawable(i))
+            {
+                int material = batchmaterial(i);
+                if(material < 0) continue;
+                const GPUMaterial &m = definitions.materials[material].gpu;
+                wantsforward |= lightingmode(m) >= LIGHT_DIFFUSE;
+                wantscasters |= gpuparticleshadows && (m.opticalflags & 4) && m.density > 0 && m.shadowdensity > 0 && m.thickness > 0 &&
+                    m.absorption + m.scattering > 0;
+            }
+            if(!wantsforward && !wantscasters) return;
+            for(SunShadow &s : sunshadows) s.valid = false;
+            framelights.clear();
+            lighttilesx = max((vieww + LIGHT_TILE - 1)/LIGHT_TILE, 1);
+            lighttilesy = max((viewh + LIGHT_TILE - 1)/LIGHT_TILE, 1);
+            tilesstride = 1 + (gpuparticlesmaxlights + 3)/4;
+            int tiletexels = lighttilesx*lighttilesy*tilesstride;
+            if(wantsforward) lightdata.assign(tiletexels, vec4(0, 0, 0, 0));
+            collectlighting(wantsforward, wantscasters && gpuparticleshadowquality == 3 && gpuparticleshadowmaxlights > 0);
+            if(wantsforward && !framelights.empty())
+            {
+                constexpr int fields = sizeof(Light)/sizeof(vec4);
+                int rows = (tiletexels + int(framelights.size())*fields + LIGHT_TEXTURE_WIDTH - 1)/LIGHT_TEXTURE_WIDTH;
+                lightdata.resize(rows*LIGHT_TEXTURE_WIDTH, vec4(0, 0, 0, 0));
+                memcpy(lightdata.data() + tiletexels, framelights.data(), framelights.size()*sizeof(Light));
+                GLint binding = 0;
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+                if(!lighttexture) glGenTextures(1, &lighttexture);
+                glBindTexture(GL_TEXTURE_2D, lighttexture);
+                if(rows != lighttexrows)
+                {
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, LIGHT_TEXTURE_WIDTH, rows, 0, GL_RGBA, GL_FLOAT, lightdata.data());
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                    lighttexrows = rows;
+                }
+                else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, LIGHT_TEXTURE_WIDTH, rows, GL_RGBA, GL_FLOAT, lightdata.data());
+                glBindTexture(GL_TEXTURE_2D, binding);
+                lightsactive = true;
+            }
+            if(wantscasters) rendershadowmap();
+        }
+
+        ICOMMAND(gpuparticleshadowstats, "", (),
+        {
+            double memory = shadowres*double(shadowres)*shadowlayers*8/(1024*1024);
+            conoutf(CON_INIT, "[GPU Particles] Optical shadow projections %d/%d, resolution %d, slices %d, texture %.2f MiB",
+                    activeprojections, shadowsettingprojections, shadowres, shadowsettingslices, memory);
+            shadowtiming.poll();
+            lightingtiming.poll();
+            filtertiming.poll();
+            if(shadowtiming.milliseconds >= 0) conoutf(CON_INIT, "[GPU Particles] Optical shadow GPU time %.3f ms", shadowtiming.milliseconds);
+            if(lightingtiming.milliseconds >= 0) conoutf(CON_INIT, "[GPU Particles] Forward lighting GPU time %.3f ms", lightingtiming.milliseconds);
+            if(filtertiming.milliseconds >= 0) conoutf(CON_INIT, "[GPU Particles] Optical filtering GPU time %.3f ms", filtertiming.milliseconds);
+            requestshadowtiming = requestlightingtiming = requestfiltertiming = true;
+        });
+
+        struct ParticleTextureBinding
+        {
+            GLenum unit, target, binding;
+            GLint previous;
+
+            void save()
+            {
+                glActiveTexture_(unit);
+                glGetIntegerv(binding, &previous);
+            }
+
+            void restore() const
+            {
+                glActiveTexture_(unit);
+                glBindTexture(target, previous);
+            }
+        };
+
+        void drawshadowdebug()
+        {
+            if(!hasshadowmap() || !gpuparticleshadowdebug) return;
+            ProgramBindings previous(0);
+            GLint oldvao = 0, active = 0;
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldvao);
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            ParticleTextureBinding optical = { GL_TEXTURE15, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 };
+            optical.save();
+            glBindTexture(GL_TEXTURE_3D, shadowtexture);
+            const GLenum disabled[] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_BLEND, GL_CULL_FACE };
+            bool enabled[sizeof(disabled)/sizeof(disabled[0])];
+            loopi(sizeof(disabled)/sizeof(disabled[0]))
+            {
+                enabled[i] = glIsEnabled(disabled[i]);
+                if(enabled[i]) glDisable(disabled[i]);
+            }
+            glUseProgram_(shadowdebugprogram);
+            int projection = min(gpuparticleshadowdebugprojection, activeprojections - 1);
+            float layer = (projection*shadowsettingslices + min(gpuparticleshadowdebug, shadowsettingslices) - 0.5f)/shadowlayers;
+            glUniform1f_(glGetUniformLocation_(shadowdebugprogram, "shadowLayer"), layer);
+            glUniform1f_(glGetUniformLocation_(shadowdebugprogram, "shadowDebugScale"), ldrscale);
+            glBindVertexArray_(vao);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindVertexArray_(oldvao);
+            loopi(sizeof(disabled)/sizeof(disabled[0])) if(enabled[i]) glEnable(disabled[i]);
+            optical.restore();
+            glActiveTexture_(active);
+        }
+
+        static void uploadlightingglobals(int cascades, int hints)
+        {
+            const struct
+            {
+                const char *name;
+                int width, count;
+            } params[] =
+            {
+                { "lightscale", 4, 1 }, { "sunlightdir", 3, 1 }, { "sunlightcolor", 3, 1 },
+                { "skylf", 3, 1 }, { "skyrt", 3, 1 }, { "skybk", 3, 1 }, { "skyft", 3, 1 }, { "skydn", 3, 1 }, { "skyup", 3, 1 },
+                { "skyfront", 2, 1 }, { "skyambientparams", 2, 1 }, { "skyocclscale", 3, 1 }, { "skyoccloffset", 3, 1 },
+                { "csmmatrix", 9, cascades > 0 }, { "csmtc", 4, cascades }, { "csmoffset", 3, cascades }, { "csmz", 2, cascades > 0 },
+                { "shadowatlasscale", 2, 1 }, { "rhtc", 4, hints }, { "rhbounds", 1, hints > 0 }, { "giscale", 1, hints > 0 },
+                { "skylightcolor", 3, hints > 0 }, { "particleShadowBasis", 9, 1 }, { "particleShadowDepth", 2, 1 },
+                { "particleShadowSettings", 4, 1 }, { "particleShadowSampling", 2, 1 }, { "particleShadowSun", 4, MAX_SUN_SHADOWS },
+                { "particleShadowLocalA", 4, 8 }, { "particleShadowLocalB", 4, 8 }
+            };
+            for(const auto &p : params)
+            {
+                if(!p.count) continue;
+                const float *data = getglobalparam(p.name)->fval;
+                GLint location = glGetUniformLocation_(drawprogram, p.name);
+                switch(p.width)
+                {
+                    case 1: glUniform1f_(location, data[0]); break;
+                    case 2: glUniform2fv_(location, p.count, data); break;
+                    case 3: glUniform3fv_(location, p.count, data); break;
+                    case 4: glUniform4fv_(location, p.count, data); break;
+                    case 9: glUniformMatrix3fv_(location, p.count, GL_FALSE, data); break;
+                }
+            }
+        }
+
         void drawcollisiondebug()
         {
             if(!collisiondebugframe || !gpuparticlecollisiondebug || drawtex) return;
@@ -1918,6 +2610,15 @@ namespace renderer
             while(first < end && !drawable(first)) ++first;
             if(first == end) return;
 
+            bool forward = false, illuminated = false;
+            if(!drawtex) for(int batch = first; batch < end; ++batch) if(drawable(batch))
+            {
+                int material = batchmaterial(batch);
+                if(material < 0) continue;
+                int mode = lightingmode(definitions.materials[material].gpu);
+                forward |= mode >= LIGHT_DIFFUSE;
+                illuminated |= mode != LIGHT_UNLIT;
+            }
             ProgramBindings previous(NUM_BINDINGS);
             GLint previousvao = 0, drawbinding = 0, textureunit = 0, texturebinding = 0, depthbinding = 0;
             glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousvao);
@@ -1930,6 +2631,27 @@ namespace renderer
             glBindTexture(depthtarget, msaalight ? msdepthtex : gdepthtex);
             glActiveTexture_(GL_TEXTURE0);
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &texturebinding);
+            ParticleTextureBinding lightingtextures[] =
+            {
+                { GL_TEXTURE1, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
+                { GL_TEXTURE4, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
+                { GL_TEXTURE5, GL_TEXTURE_RECTANGLE, GL_TEXTURE_BINDING_RECTANGLE, 0 },
+                { GL_TEXTURE6, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE7, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE8, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE9, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE10, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
+                { GL_TEXTURE11, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
+                { GL_TEXTURE12, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE15, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 }
+            };
+            if(forward)
+            {
+                for(ParticleTextureBinding &binding : lightingtextures) binding.save();
+                glActiveTexture_(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, lightsactive ? lighttexture : 0);
+                glActiveTexture_(GL_TEXTURE0);
+            }
 
             GLboolean depthwrite = GL_TRUE;
             glGetBooleanv(GL_DEPTH_WRITEMASK, &depthwrite);
@@ -1963,6 +2685,22 @@ namespace renderer
             glUniform1i_(uniforms.depthformat, gdepthformat);
             glUniform1i_(uniforms.multisample, msaalight);
             glUniform1i_(uniforms.soft, softparticles && (msaalight ? msdepthtex : gdepthtex));
+            int atlasstate[3] = {};
+            if(forward)
+            {
+                int cascades = 0, hints = 0, filter = 0;
+                bool rectangle = false;
+                bindlightingresources(cascades, hints, filter, rectangle, atlasstate);
+                bindshadowmap();
+                glActiveTexture_(GL_TEXTURE0);
+                uploadlightingglobals(cascades, hints);
+                glUniform2f_(uniforms.viewport, vieww, viewh);
+                glUniform4f_(glGetUniformLocation_(drawprogram, "particleGrid"), lighttilesx, lighttilesy, lightsactive ? tilesstride : 0,
+                             lighttilesx*lighttilesy*tilesstride);
+                glUniform4f_(glGetUniformLocation_(drawprogram, "particleLightingSettings"), cascades, hints, filter, rectangle);
+                glUniform1i_(glGetUniformLocation_(drawprogram, "particleLightingDebug"), gpuparticleslightingdebug);
+                glUniform1i_(glGetUniformLocation_(drawprogram, "particleSelfShadows"), gpuparticleselfshadows && gpuparticleshadowquality >= 2);
+            }
             glBindVertexArray_(vao);
             glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, buffers[DRAW]);
             bindbuffer(POOL_BINDING, POOL);
@@ -1972,16 +2710,15 @@ namespace renderer
             bindbuffer(EMITTER_BINDING, EMITTERS);
 
             int lastblend = -1;
+            bool lastpremultiplied = false;
             GLuint lasttexture = GLuint(texturebinding);
+            bool timed = illuminated && (usetimers || requestlightingtiming) && lightingtiming.begin();
+            if(timed) requestlightingtiming = false;
             for(int batch = first; batch < end; ++batch)
             {
                 if(!drawable(batch)) continue;
-                int material = batch - LEGACY_BATCHES;
-                if(batch < LEGACY_BATCHES)
-                {
-                    if(batch > PART_LENS_FLARE || definitions.legacy[batch] < 0) continue;
-                    material = definitions.emitters[definitions.legacy[batch]].material;
-                }
+                int material = batchmaterial(batch);
+                if(material < 0) continue;
                 const MaterialDefinition &entry = definitions.materials[material];
                 if(!entry.tex || !entry.tex->id) continue;
                 if(entry.tex->id != lasttexture)
@@ -1989,19 +2726,40 @@ namespace renderer
                     lasttexture = entry.tex->id;
                     glBindTexture(GL_TEXTURE_2D, lasttexture);
                 }
-                if(int(entry.gpu.blend) != lastblend)
+                int mode = drawtex ? LIGHT_UNLIT : lightingmode(entry.gpu);
+                bool premultiplied = mode != LIGHT_UNLIT;
+                if(int(entry.gpu.blend) != lastblend || premultiplied != lastpremultiplied)
                 {
                     lastblend = entry.gpu.blend;
+                    lastpremultiplied = premultiplied;
                     if(lastblend == BLEND_MULTIPLY) glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
                     else
                     {
                         GLenum destination = lastblend == BLEND_ALPHA ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
-                        glBlendFuncSeparatei_(0, GL_SRC_ALPHA, destination, GL_SRC_ALPHA, destination);
+                        GLenum source = premultiplied ? GL_ONE : GL_SRC_ALPHA;
+                        glBlendFuncSeparatei_(0, source, destination, source, destination);
                     }
                 }
+                if(mode >= LIGHT_DIFFUSE)
+                {
+                    glUniform1i_(uniforms.lightingquality, min(gpuparticleslightingquality, int(entry.gpu.lightquality)));
+                    if(entry.thicknesstex)
+                    {
+                        glActiveTexture_(GL_TEXTURE10);
+                        glBindTexture(GL_TEXTURE_2D, entry.thicknesstex->id);
+                    }
+                    if(entry.normaltex)
+                    {
+                        glActiveTexture_(GL_TEXTURE11);
+                        glBindTexture(GL_TEXTURE_2D, entry.normaltex->id);
+                    }
+                    glActiveTexture_(GL_TEXTURE0);
+                }
+                glUniform1i_(uniforms.lightingmode, mode);
                 glUniform1i_(uniforms.batch, batch);
                 glDrawArraysIndirect_(GL_TRIANGLES, reinterpret_cast<const void *>(size_t(batch) * sizeof(DrawCommand)));
             }
+            lightingtiming.end(timed);
 
             glBlendFuncSeparatei_(0, srcrgb, dstrgb, srcalpha, dstalpha);
             glBlendEquationSeparatei_(0, eqrgb, eqalpha);
@@ -2011,6 +2769,11 @@ namespace renderer
             glBindVertexArray_(GLuint(previousvao));
             glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, GLuint(drawbinding));
             glBindTexture(GL_TEXTURE_2D, GLuint(texturebinding));
+            if(forward)
+            {
+                restorelightingresources(atlasstate);
+                for(const ParticleTextureBinding &binding : lightingtextures) binding.restore();
+            }
             glActiveTexture_(depthunit);
             glBindTexture(depthtarget, GLuint(depthbinding));
             glActiveTexture_(GLenum(textureunit));

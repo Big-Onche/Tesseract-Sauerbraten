@@ -4,12 +4,32 @@
 #include <stdint.h>
 
 struct vec;
+struct vec2;
+struct vec4;
+struct matrix3;
 
 namespace renderer
 {
     namespace particles
     {
         enum { END_BATCHES = 96 };
+        enum { MAX_SUN_SHADOWS = 8, MAX_LOCAL_SHADOWS = 16 };
+
+        struct Light
+        {
+            vec4 position, color, secondary, attenuation, spot, shadow, atlas, shape, axisX, axisY;
+        };
+        void preparelighting();
+        void collectlighting(bool forward, bool local);
+        void addlight(const Light &light, const vec4 &bounds);
+        void addsunshadow(int split, const matrix3 &basis, const vec &center, const vec &bounds);
+        void addlocalshadow(const vec &origin, float radius, const vec &direction, int spot, const vec2 &atlas);
+        void initshadowglobals();
+        void bindshadowmap();
+        bool hasshadowmap();
+        void drawshadowdebug();
+        void bindlightingresources(int &cascades, int &hints, int &filter, bool &rectangle, int *atlasstate);
+        void restorelightingresources(const int *atlasstate);
 
         struct alignas(16) GPUParticle
         {

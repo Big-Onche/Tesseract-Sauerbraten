@@ -26,6 +26,7 @@ VAR(dbgshader, 0, 1, 2);
 void loadshaders()
 {
     standardshaders = true;
+    renderer::particles::initshadowglobals();
     execfile("sauerract/config/glsl.cfg");
     standardshaders = false;
 

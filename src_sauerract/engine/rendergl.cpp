@@ -2618,6 +2618,7 @@ void gl_drawview()
     renderavatar();
     GLERROR;
 
+    renderer::particles::update(curtime * 0.001f);
     glFlush();
 
     renderradiancehints();
@@ -2644,7 +2645,6 @@ void gl_drawview()
         GLERROR;
     }
 
-    renderer::particles::update(curtime * 0.001f);
     rendertransparent();
     renderer::hmm::endprofile();
     GLERROR;
@@ -2656,6 +2656,7 @@ void gl_drawview()
     }
 
     renderer::particles::drawcollisiondebug();
+    renderer::particles::drawshadowdebug();
     rendersounddebug();
     GLERROR;
 

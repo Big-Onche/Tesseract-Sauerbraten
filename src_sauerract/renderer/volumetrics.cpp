@@ -10,6 +10,7 @@
 
 #include "engine.h"
 #include "volumetrics.h"
+#include "particles.h"
 #include "skylight.h"
 
 namespace renderer
@@ -177,6 +178,7 @@ namespace renderer
             bool renderraymarch(int csmcount, int rhcount, const locallight *localLights, int localLightCount)
             {
                 if(!bindrawtargets()) return false;
+                particles::bindshadowmap();
                 Shader *shader = useshaderbyname(msaalight ? (shadowatlastarget == GL_TEXTURE_2D ? "cvolraymarchms2d" : "cvolraymarchmsrect") :
                                                              (shadowatlastarget == GL_TEXTURE_2D ? "cvolraymarch2d" : "cvolraymarchrect"));
                 if(!shader || shader->isnull()) return false;
@@ -359,6 +361,8 @@ namespace renderer
             locallight localLights[maximumLocalLights];
             int localLightCount = vollocalstrength > 0.0f ? collectlocallights(localLights, maximumLocalLights) : 0;
             bindvolumetriclighting(2, 3, 7, csmcount, rhcount);
+            bool particleshadowing = particles::hasshadowmap();
+            if(particleshadowing) historyvalid = false;
             if(historydiscontinuity(sun, suncolor, ambientcolor, csmcount, rhcount)) historyvalid = false;
             if(localLightCount != previousLocalLightCount ||
                (localLightCount && memcmp(localLights, previousLocalLights, localLightCount*sizeof(locallight))))
@@ -400,7 +404,7 @@ namespace renderer
             previousrhcount = rhcount;
             previousLocalLightCount = localLightCount;
             if(localLightCount) memcpy(previousLocalLights, localLights, localLightCount*sizeof(locallight));
-            historyvalid = true;
+            historyvalid = !particleshadowing;
             restorehdrtarget();
             glDepthMask(GL_TRUE);
             glEnable(GL_DEPTH_TEST);

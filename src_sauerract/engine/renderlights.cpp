@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/particles.h"
 #include "../renderer/bvh.h"
 #include "../renderer/cortao.h"
 #include "../renderer/reflections.h"
@@ -2789,6 +2790,7 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
         glBindTexture(GL_TEXTURE_RECTANGLE, smfilter ? shadowfiltertex : shadowcolortex);
     }
     renderer::skylight::binddeferred(csm.rendered != 0);
+    renderer::particles::bindshadowmap();
     if((uselocalpcss() || (usecsmpcss() && csm.rendered)) && drawtex != DRAWTEX_MINIMAP)
     {
         if(!csmpcsssampler)
@@ -2810,6 +2812,34 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
     glActiveTexture_(GL_TEXTURE0);
 }
 
+static void setambientlightglobals()
+{
+    float lightscale = 2.0f*ldrscaleb;
+    if(!drawtex && editmode && fullbright)
+        GLOBALPARAMF(lightscale, fullbrightlevel*lightscale, fullbrightlevel*lightscale, fullbrightlevel*lightscale, 255*lightscale);
+    else
+        GLOBALPARAMF(lightscale, ambient.x*lightscale*ambientscale, ambient.y*lightscale*ambientscale, ambient.z*lightscale*ambientscale,
+                     255*lightscale);
+}
+
+static void setdirectionallightglobals()
+{
+    if(!drawtex && editmode && fullbright)
+    {
+        GLOBALPARAMF(sunlightdir, 0, 0, 0);
+        GLOBALPARAMF(sunlightcolor, 0, 0, 0);
+        GLOBALPARAMF(giscale, 0);
+    }
+    else
+    {
+        GLOBALPARAM(sunlightdir, getdirectionallightdir());
+        const bvec &color = getdirectionallightcolor();
+        float scale = 2.0f*ldrscaleb*getdirectionallightscale()*getdirectionallightvisibility();
+        GLOBALPARAMF(sunlightcolor, color.x*scale, color.y*scale, color.z*scale);
+        GLOBALPARAMF(giscale, 2*giscale);
+    }
+}
+
 static inline void setlightglobals(bool transparent = false)
 {
     GLOBALPARAMF(pbrparams, renderer::pbrroughnessscale, renderer::pbrspecularscale);
@@ -2829,30 +2859,13 @@ static inline void setlightglobals(bool transparent = false)
             GLOBALPARAMF(aoparams, aomin, 1.0f-aomin, aosunmin, 1.0f-aosunmin);
         }
     }
-    float lightscale = 2.0f*ldrscaleb;
-    if(!drawtex && editmode && fullbright)
-        GLOBALPARAMF(lightscale, fullbrightlevel*lightscale, fullbrightlevel*lightscale, fullbrightlevel*lightscale, 255*lightscale);
-    else
-        GLOBALPARAMF(lightscale, ambient.x*lightscale*ambientscale, ambient.y*lightscale*ambientscale, ambient.z*lightscale*ambientscale, 255*lightscale);
+    setambientlightglobals();
 
     if(csm.rendered)
     {
         csm.bindparams();
         rh.bindparams();
-        if(!drawtex && editmode && fullbright)
-        {
-            GLOBALPARAMF(sunlightdir, 0, 0, 0);
-            GLOBALPARAMF(sunlightcolor, 0, 0, 0);
-            GLOBALPARAMF(giscale, 0);
-        }
-        else
-        {
-            GLOBALPARAM(sunlightdir, getdirectionallightdir());
-            const bvec &color = getdirectionallightcolor();
-            float scale = lightscale*getdirectionallightscale()*getdirectionallightvisibility();
-            GLOBALPARAMF(sunlightcolor, color.x*scale, color.y*scale, color.z*scale);
-            GLOBALPARAMF(giscale, 2*giscale);
-        }
+        setdirectionallightglobals();
     }
 
     matrix4 lightmatrix;
@@ -2956,6 +2969,57 @@ static const lightshaderparams &getlightparams(const lightinfo &l)
     }
     else lightparamreuses++;
     return p;
+}
+
+void renderer::particles::collectlighting(bool forward, bool local)
+{
+    loopi(csmsplits) if(csm.rendered && csm.splits[i].idx >= 0)
+    {
+        const cascadedshadowmap::splitinfo &split = csm.splits[i];
+        addsunshadow(i, matrix3(csm.model), split.center, split.bounds);
+    }
+
+    if(!forward && !local) return;
+    // lightorder contains projected bounds and relevance ordering, before opaque depth/query rejection.
+    loopv(lightorder)
+    {
+        const lightinfo &l = lights[lightorder[i]];
+        if(l.radius <= 0 || (l.color.iszero() && l.secondarycolor.iszero()) || (!forward && l.shadowmap < 0)) continue;
+        const lightshaderparams &p = getlightparams(l);
+        if(forward)
+        {
+            const vec4 zero(0, 0, 0, 0);
+            Light light = { p.position, p.color, p.secondary, p.attenuation, l.spot ? p.spot : zero, l.shadowmap >= 0 ? p.shadow : zero,
+                            l.shadowmap >= 0 ? vec4(p.shadowoffset.x, p.shadowoffset.y, 1, 0) : zero, p.emitter, p.emitterx, p.emittery };
+            addlight(light, vec4(l.sx1, l.sy1, l.sx2, l.sy2));
+        }
+        if(local && l.shadowmap >= 0) addlocalshadow(l.o, l.radius, l.dir, l.spot, p.shadowoffset);
+    }
+}
+
+void renderer::particles::bindlightingresources(int &cascades, int &hints, int &filter, bool &rectangle, int *atlasstate)
+{
+    rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
+    filter = smfilter;
+    glActiveTexture_(rectangle ? GL_TEXTURE5 : GL_TEXTURE4);
+    glBindTexture(shadowatlastarget, shadowatlastex);
+    glGetTexParameteriv(shadowatlastarget, GL_TEXTURE_COMPARE_MODE, atlasstate);
+    glGetTexParameteriv(shadowatlastarget, GL_TEXTURE_MIN_FILTER, atlasstate + 1);
+    glGetTexParameteriv(shadowatlastarget, GL_TEXTURE_MAG_FILTER, atlasstate + 2);
+    bindvolumetriclighting(rectangle ? 5 : 4, 6, 12, cascades, hints);
+    // Forward particles can still see the directional light when the opaque CSM is disabled.
+    setdirectionallightglobals();
+    setambientlightglobals();
+    renderer::skylight::binddeferred(cascades > 0 || hints > 0);
+}
+
+void renderer::particles::restorelightingresources(const int *atlasstate)
+{
+    // The atlas is still bound on its forward unit here.
+    glActiveTexture_(shadowatlastarget == GL_TEXTURE_RECTANGLE ? GL_TEXTURE5 : GL_TEXTURE4);
+    glTexParameteri(shadowatlastarget, GL_TEXTURE_COMPARE_MODE, atlasstate[0]);
+    glTexParameteri(shadowatlastarget, GL_TEXTURE_MIN_FILTER, atlasstate[1]);
+    glTexParameteri(shadowatlastarget, GL_TEXTURE_MAG_FILTER, atlasstate[2]);
 }
 
 int renderer::volumetrics::collectlocallights(renderer::volumetrics::locallight *destination, int maximum)
@@ -4762,6 +4826,7 @@ void rendershadowatlas()
 
     endtimer(smtimer);
     endtimer(smcputimer);
+    if(!drawtex) renderer::particles::preparelighting();
 }
 
 void workinoq()
