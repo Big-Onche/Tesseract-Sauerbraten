@@ -29,11 +29,14 @@ namespace renderer
 
 
         enum Buffer { POOL, ALIVE_A, ALIVE_B, DEAD, COUNTERS, REQUESTS, DISPATCH, KEYS, SORTED, DRAW, MATERIALS, EMITTERS, STATS, ENVIRONMENT,
-                      SHADOW_DRAW, SHADOW_CANDIDATES, NUM_BUFFERS };
+                      SHADOW_DRAW, SHADOW_CANDIDATES, SORT_JOBS, NUM_BUFFERS };
         enum { POOL_BINDING, SOURCE_BINDING, DEST_BINDING, DEAD_BINDING, COUNTER_BINDING, EXTRA_BINDING, MATERIAL_BINDING, EMITTER_BINDING,
                NUM_BINDINGS, WORLD_BINDINGS = worldbvh::TRIANGLE_BINDING + 1, ENVIRONMENT_BINDING = 0 };
         enum { MIN_CAPACITY = 1024, MAX_WORKGROUP_SIZE = 256, MAX_REQUESTS = 8192, MAX_MATERIALS = 64, MAX_EMITTERS = 64,
-               MAX_INSTANCES = 256, LEGACY_BATCHES = 32, DEPTH_BINS = 16, CURVE_SAMPLES = 32, MAX_COLLISION_EVENTS = 2048 };
+               MAX_INSTANCES = 256, LEGACY_BATCHES = 32, DEPTH_BINS = 16, CURVE_SAMPLES = 32, MAX_COLLISION_EVENTS = 2048,
+               SORT_TILE = 256, MAX_PARTICLE_CAPACITY = 4194304, SORT_MERGE_PASSES = 14, SORT_FINAL_STAGE = SORT_MERGE_PASSES + 1 };
+        static_assert((SORT_TILE << SORT_MERGE_PASSES) == MAX_PARTICLE_CAPACITY && END_BATCHES == 96,
+                      "Sort dispatch and batch mask must cover the particle pool");
         enum { BLEND_ALPHA, BLEND_ADDITIVE, BLEND_MULTIPLY };
         enum { LIGHT_UNLIT, LIGHT_EMISSIVE, LIGHT_DIFFUSE, LIGHT_SCATTERING };
         enum { BILLBOARD_CAMERA, BILLBOARD_VELOCITY, BILLBOARD_DIRECTIONAL, BILLBOARD_STRETCHED, BILLBOARD_SEGMENT, BILLBOARD_TRAIL };
@@ -256,10 +259,10 @@ namespace renderer
             GLint bindings, computeblocks, vertexblocks, groups, workgroupsize, capacity;
         };
 
-        enum { INITIALIZE, SPAWN, PREPARE, SIMULATE, DRAW_COMMANDS, SCATTER, SHADOW_CULL, SHADOW_FILTER, NUM_KERNELS };
-        static const char * const sourcenames[] = { "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "shadowcull",
-                                                   "shadowfilter", "vertex", "fragment", "collisiondebugvertex", "collisiondebugfragment", "lighting",
-                                                   "shadowvertex", "shadowfragment", "shadowdebugvertex", "shadowdebugfragment" };
+        enum { INITIALIZE, SPAWN, PREPARE, SIMULATE, DRAW_COMMANDS, SCATTER, SORT, SHADOW_CULL, SHADOW_FILTER, NUM_KERNELS };
+        static const char * const sourcenames[] = { "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "sort",
+                                                   "shadowcull", "shadowfilter", "vertex", "fragment", "collisiondebugvertex", "collisiondebugfragment",
+                                                   "lighting", "shadowvertex", "shadowfragment", "shadowdebugvertex", "shadowdebugfragment" };
         enum { SHARED_SOURCE = 0, FIRST_KERNEL_SOURCE, VERTEX_SOURCE = FIRST_KERNEL_SOURCE + NUM_KERNELS, FRAGMENT_SOURCE,
                DEBUG_VERTEX_SOURCE, DEBUG_FRAGMENT_SOURCE, LIGHTING_SOURCE, SHADOW_VERTEX_SOURCE, SHADOW_FRAGMENT_SOURCE,
                SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, NUM_SOURCES };
@@ -273,7 +276,8 @@ namespace renderer
             GLint poolcapacity, spawnside, requestcount, requestedparticles, prepareside, maxdispatchgroups, simulateside, deltatime, scatterSide;
             GLint sortcamera, sortdirection, camerafrustum, legacylimit, fewlimit, viewprojection, right, up, ldrscale, batch, camera, fogcolor;
             GLint fogdensity;
-            GLint depthprojection, lightingmode, lightingquality, viewport;
+            GLint sortbatches, sortstage;
+            GLint depthprojection, lightingmode, lightingquality, viewport, suncolor;
             GLint radialfog, depthscale, depthformat, multisample, soft, brightness;
             GLint collisionview, collisionworld, collisionviewport, collisiondepthscale, collisiondepthmode, debugview, debugscale;
         } uniforms;
@@ -296,6 +300,8 @@ namespace renderer
         static int lastupdate = 0;
         static constexpr int LIGHT_TILE = 64, LIGHT_TEXTURE_WIDTH = 256, MAX_FRAME_LIGHTS = 4096, SHADOW_TARGETS = 8, MAX_LOCAL_PROJECTIONS = 16;
         static constexpr size_t SHADOW_MEMORY_LIMIT = 128u * 1024u * 1024u;
+        static constexpr size_t SHADOW_TEXEL_BYTES = 4*sizeof(float);
+        static constexpr GLenum SHADOW_FORMAT = GL_RGBA32F;
         static_assert(sizeof(Light) == 10 * sizeof(vec4), "Invalid particle light texture layout");
 
         struct ShadowProjection
@@ -381,7 +387,7 @@ namespace renderer
         static bool uploaddefinitions(const Definitions &candidate);
         static void report();
         VARFP(gpuparticles, 0, 0, 1, reinitialize());
-        VARFP(gpuparticlesmax, MIN_CAPACITY, 262144, 4194304, { if(gpuparticles) reinitialize(); });
+        VARFP(gpuparticlesmax, MIN_CAPACITY, 262144, MAX_PARTICLE_CAPACITY, { if(gpuparticles) reinitialize(); });
         VARFP(gpuparticlesdebug, 0, 0, 1, { if(gpuparticlesdebug && shadersready) report(); });
         VARP(gpuphysics, 0, 1, 1);
         VARP(gpuphysicshz, 30, 60, 240);
@@ -390,6 +396,7 @@ namespace renderer
         VARP(gpuparticlecollisiondebug, 0, 0, 1);
         VARP(gpuparticleslighting, 0, 1, 1);
         VARP(gpuparticleslightingquality, 0, 2, 3);
+        FVARP(gpuparticlesunscale, 0, 1, 16);
         VARP(gpuparticlesmaxlights, 1, 8, 32);
         VARFP(gpuparticleshadows, 0, 1, 1, { if(!gpuparticleshadows) cleanupshadowmap(); });
         VARP(gpuparticleshadowres, 128, 512, 2048);
@@ -564,12 +571,15 @@ namespace renderer
             const GLsizeiptr indexbytes = GLsizeiptr(slots) * sizeof(uint32_t);
             GLsizeiptr sizes[NUM_BUFFERS] = {};
             sizes[POOL] = GLsizeiptr(slots) * sizeof(GPUParticle);
-            sizes[ALIVE_A] = sizes[ALIVE_B] = sizes[DEAD] = sizes[KEYS] = sizes[SORTED] = indexbytes;
+            sizes[ALIVE_A] = sizes[ALIVE_B] = sizes[DEAD] = indexbytes;
+            sizes[KEYS] = sizes[SORTED] = 2*indexbytes;
             sizes[COUNTERS] = sizeof(PoolCounters);
             sizes[REQUESTS] = sizeof(requests);
             sizes[DISPATCH] = sizeof(DispatchCommand);
             sizes[DRAW] = END_BATCHES * sizeof(DrawCommand);
             sizes[SHADOW_DRAW] = sizeof(DrawCommand);
+            int sortjobs = (slots + SORT_TILE - 1)/SORT_TILE + END_BATCHES*DEPTH_BINS;
+            sizes[SORT_JOBS] = (SORT_FINAL_STAGE + 1)*sizeof(DispatchCommand) + sortjobs*4*sizeof(uint32_t);
             sizes[STATS] = sizeof(stats);
             GLint binding = 0;
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &binding);
@@ -713,9 +723,11 @@ namespace renderer
             char defines[512];
             formatstring(defines, "#define GPU_PARTICLE_WORKGROUP_SIZE %d\n#define BATCH_COUNT %d\n#define DEPTH_BINS %d\n"
                                   "#define CURVE_SAMPLES %d\n#define LEGACY_STREAK %du\n#define LEGACY_ICON %du\n#define LEGACY_ICON_GREY %du\n"
-                                  "#define LEGACY_BATCHES %d\n#define LEGACY_FEW_MASK %uu\n#define COLLISION_EVENT_CAPACITY %d\n",
+                                  "#define LEGACY_BATCHES %d\n#define LEGACY_FEW_MASK %uu\n#define COLLISION_EVENT_CAPACITY %d\n"
+                                  "#define SORT_TILE %d\n#define SORT_FINAL_STAGE %d\n",
                          workgroupsize, END_BATCHES, DEPTH_BINS, CURVE_SAMPLES, PART_STREAK, PART_HUD_ICON, PART_HUD_ICON_GREY, LEGACY_BATCHES,
-                         (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY), MAX_COLLISION_EVENTS);
+                         (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY),
+                         MAX_COLLISION_EVENTS, SORT_TILE, SORT_FINAL_STAGE);
             loopi(NUM_KERNELS)
             {
                 if(i == SHADOW_FILTER && !glBindImageTexture_) continue;
@@ -780,7 +792,9 @@ namespace renderer
                 { debugprogram, "debugScale", uniforms.debugscale },
                 { kernels[DRAW_COMMANDS], "legacyLimit", uniforms.legacylimit },
                 { kernels[DRAW_COMMANDS], "fewLimit", uniforms.fewlimit },
+                { kernels[DRAW_COMMANDS], "sortBatches", uniforms.sortbatches },
                 { kernels[SCATTER], "aliveSide", uniforms.scatterSide },
+                { kernels[SORT], "sortStage", uniforms.sortstage },
                 { drawprogram, "particleViewProjection", uniforms.viewprojection },
                 { drawprogram, "particleRight", uniforms.right },
                 { drawprogram, "particleUp", uniforms.up },
@@ -789,6 +803,7 @@ namespace renderer
                 { drawprogram, "particleLightingMode", uniforms.lightingmode },
                 { drawprogram, "particleLightingQuality", uniforms.lightingquality },
                 { drawprogram, "particleViewport", uniforms.viewport },
+                { drawprogram, "sunlightcolor", uniforms.suncolor },
                 { drawprogram, "particleBatch", uniforms.batch },
                 { drawprogram, "particleCamera", uniforms.camera },
                 { drawprogram, "particleFog", uniforms.fogcolor },
@@ -1772,7 +1787,9 @@ namespace renderer
             conoutf(CON_INIT, "[GPU Particles] Capacity %d, materials %d, emitters %d, instances %d",
                     capacity, definitioncount(definitions.materials), definitioncount(definitions.emitters), numinstances);
             if(!initialized()) return;
-            size_t bytes = size_t(capacity) * (sizeof(GPUParticle) + 5*sizeof(uint32_t)) + sizeof(PoolCounters) + sizeof(requests) +
+            size_t sortbytes = ((capacity + SORT_TILE - 1)/SORT_TILE + END_BATCHES*DEPTH_BINS)*4*sizeof(uint32_t) +
+                (SORT_FINAL_STAGE + 1)*sizeof(DispatchCommand);
+            size_t bytes = size_t(capacity) * (sizeof(GPUParticle) + 7*sizeof(uint32_t)) + sortbytes + sizeof(PoolCounters) + sizeof(requests) +
                 sizeof(DispatchCommand) + END_BATCHES*sizeof(DrawCommand) + MAX_MATERIALS*sizeof(GPUMaterial) + MAX_EMITTERS*sizeof(GPUEmitter) +
                 sizeof(stats) + sizeof(GPUEnvironment);
             conoutf(CON_INIT, "[GPU Particles] Buffer memory %.2f MiB, requests queued %d, submitted %llu, CPU drops %llu, queue fallbacks %llu",
@@ -1956,6 +1973,10 @@ namespace renderer
             }
         }
 
+        static bool drawable(int batch);
+        static int batchmaterial(int batch);
+        static int lightingmode(const GPUMaterial &material);
+
         void update(float seconds)
         {
             if(!initialized()) return;
@@ -2049,10 +2070,21 @@ namespace renderer
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             aliveside = 1 - aliveside;
 
+            uint32_t sortbatches[3] = {};
+            if(gpuparticleslighting && gpuparticleslightingquality) loopi(END_BATCHES)
+            {
+                if(!drawable(i)) continue;
+                int material = batchmaterial(i);
+                if(material < 0) continue;
+                const GPUMaterial &m = definitions.materials[material].gpu;
+                if(m.blend == BLEND_ALPHA && lightingmode(m) >= LIGHT_DIFFUSE) sortbatches[i/32] |= 1u << (i%32);
+            }
             bindbuffer(EXTRA_BINDING, DRAW);
+            bindbuffer(DEAD_BINDING, SORT_JOBS);
             glUseProgram_(kernels[DRAW_COMMANDS]);
             glUniform1i_(uniforms.legacylimit, maxparticles);
             glUniform1i_(uniforms.fewlimit, min(maxparticles, fewparticles));
+            glUniform3ui_(uniforms.sortbatches, sortbatches[0], sortbatches[1], sortbatches[2]);
             glDispatchCompute_(1, 1, 1);
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 
@@ -2063,6 +2095,21 @@ namespace renderer
             glUniform1i_(uniforms.scatterSide, aliveside);
             glDispatchComputeIndirect_(0);
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+            if(sortbatches[0] || sortbatches[1] || sortbatches[2])
+            {
+                glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, buffers[SORT_JOBS]);
+                glUseProgram_(kernels[SORT]);
+                for(int run = SORT_TILE, stage = 0;; run *= 2, ++stage)
+                {
+                    glUniform1i_(uniforms.sortstage, stage);
+                    glDispatchComputeIndirect_(stage*sizeof(DispatchCommand));
+                    glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                    if(run >= capacity) break;
+                }
+                glUniform1i_(uniforms.sortstage, SORT_FINAL_STAGE);
+                glDispatchComputeIndirect_(SORT_FINAL_STAGE*sizeof(DispatchCommand));
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+            }
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, GLuint(dispatchbinding));
             if(collisionstatsrequested && !statsfence)
             {
@@ -2176,9 +2223,10 @@ namespace renderer
             bool prefilter = gpuparticleshadowquality == 3 && gpuparticleshadowfilter && kernels[SHADOW_FILTER];
             int layersperprojection = slices*(prefilter ? 2 : 1);
             int minimum = suns ? suns : min(extra, 6);
-            while(resolution > 128 && size_t(resolution)*resolution*minimum*layersperprojection*8 > SHADOW_MEMORY_LIMIT) resolution /= 2;
+            while(resolution > 128 && size_t(resolution)*resolution*minimum*layersperprojection*SHADOW_TEXEL_BYTES > SHADOW_MEMORY_LIMIT)
+                resolution /= 2;
             if(!resolution || !glFramebufferTexture3D_ || !glClearBufferfv_ || !hasTF || !hasAFBO) return false;
-            int budget = int(min(size_t(limit), SHADOW_MEMORY_LIMIT / (size_t(resolution)*resolution*8))) / layersperprojection;
+            int budget = int(min(size_t(limit), SHADOW_MEMORY_LIMIT / (size_t(resolution)*resolution*SHADOW_TEXEL_BYTES))) / layersperprojection;
             if(budget <= 0 || suns > budget) return false;
             int projections = min(budget, max(suns, ((suns + extra + 7)/8)*8));
             if(!extra) projections = suns;
@@ -2195,7 +2243,7 @@ namespace renderer
             shadowres = resolution;
             glGenTextures(1, &shadowtexture);
             glBindTexture(GL_TEXTURE_3D, shadowtexture);
-            glTexImage3D_(GL_TEXTURE_3D, 0, GL_RGBA16F, resolution, resolution, shadowlayers, 0, GL_RGBA, GL_FLOAT, NULL);
+            glTexImage3D_(GL_TEXTURE_3D, 0, SHADOW_FORMAT, resolution, resolution, shadowlayers, 0, GL_RGBA, GL_FLOAT, NULL);
             glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2288,7 +2336,7 @@ namespace renderer
             bool timed = (usetimers || requestfiltertiming) && filtertiming.begin();
             if(timed) requestfiltertiming = false;
             glMemoryBarrier_(GL_FRAMEBUFFER_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-            glBindImageTexture_(0, shadowtexture, 0, GL_TRUE, 0, GL_READ_WRITE, GL_RGBA16F);
+            glBindImageTexture_(0, shadowtexture, 0, GL_TRUE, 0, GL_READ_WRITE, SHADOW_FORMAT);
             GLuint program = kernels[SHADOW_FILTER];
             glUseProgram_(program);
             glUniform1i_(glGetUniformLocation_(program, "shadowFilterOffset"), shadowfilteroffset);
@@ -2297,7 +2345,7 @@ namespace renderer
             glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
             filtertiming.end(timed);
             if(previous[0]) glBindImageTexture_(0, previous[0], previous[1], previous[2], previous[3], previous[4], previous[5]);
-            else glBindImageTexture_(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
+            else glBindImageTexture_(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, SHADOW_FORMAT);
         }
 
         static void rendershadowmap()
@@ -2492,7 +2540,7 @@ namespace renderer
 
         ICOMMAND(gpuparticleshadowstats, "", (),
         {
-            double memory = shadowres*double(shadowres)*shadowlayers*8/(1024*1024);
+            double memory = shadowres*double(shadowres)*shadowlayers*SHADOW_TEXEL_BYTES/(1024*1024);
             conoutf(CON_INIT, "[GPU Particles] Optical shadow projections %d/%d, resolution %d, slices %d, texture %.2f MiB",
                     activeprojections, shadowsettingprojections, shadowres, shadowsettingslices, memory);
             shadowtiming.poll();
@@ -2554,13 +2602,17 @@ namespace renderer
 
         static void uploadlightingglobals(int cascades, int hints)
         {
+            const float *sun = getglobalparam("sunlightcolor")->fval;
+            float scale = moonlight.iszero() ? gpuparticlesunscale : 1.0f;
+            glUniform3f_(uniforms.suncolor, sun[0]*scale, sun[1]*scale, sun[2]*scale);
+
             const struct
             {
                 const char *name;
                 int width, count;
             } params[] =
             {
-                { "lightscale", 4, 1 }, { "sunlightdir", 3, 1 }, { "sunlightcolor", 3, 1 },
+                { "lightscale", 4, 1 }, { "sunlightdir", 3, 1 },
                 { "skylf", 3, 1 }, { "skyrt", 3, 1 }, { "skybk", 3, 1 }, { "skyft", 3, 1 }, { "skydn", 3, 1 }, { "skyup", 3, 1 },
                 { "skyfront", 2, 1 }, { "skyambientparams", 2, 1 }, { "skyocclscale", 3, 1 }, { "skyoccloffset", 3, 1 },
                 { "csmmatrix", 9, cascades > 0 }, { "csmtc", 4, cascades }, { "csmoffset", 3, cascades }, { "csmz", 2, cascades > 0 },
