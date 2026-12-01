@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "particlerenderer.h"
 #include "../renderer/impactfx.h"
+#include "../renderer/particles.h"
 
 Shader *particleshader = NULL, *particlenotextureshader = NULL, *particlesoftshader = NULL, *particletextshader = NULL, *particleHazeShader = NULL;
 
@@ -904,10 +905,15 @@ void initparticles()
     loadprogress = 0;
 }
 
-void clearparticles()
+void clearparticlebatches()
 {
     renderer::impactfx::clear();
     loopi(sizeof(parts)/sizeof(parts[0])) parts[i]->reset();
+}
+
+void clearparticles()
+{
+    clearparticlebatches();
     clearparticleemitters();
 }
 
@@ -946,10 +952,18 @@ void renderparticles(int layer)
          flagmask = PT_LERP|PT_MOD|PT_BRIGHT|PT_NOTEX|PT_SOFT|PT_SHADER,
          excludemask = layer == PL_ALL ? ~0 : (layer != PL_NOLAYER ? PT_NOLAYER : 0);
 
+    int gpufirst = 0;
+    const bool rendergpu = layer != PL_NOLAYER && renderer::particles::initialized();
     loopi(sizeof(parts)/sizeof(parts[0]))
     {
         partrenderer *p = parts[i];
         if((p->type&PT_NOLAYER) == excludemask || !p->haswork()) continue;
+        if(rendergpu)
+        {
+            int gpuend = i == PART_LENS_FLARE ? renderer::particles::END_BATCHES : i+1;
+            renderer::particles::render(gpufirst, gpuend);
+            gpufirst = gpuend;
+        }
 
         if(!rendered)
         {
@@ -1006,11 +1020,12 @@ void renderparticles(int layer)
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);
     }
+    if(rendergpu) renderer::particles::render(gpufirst, renderer::particles::END_BATCHES);
 }
 
 static int addedparticles = 0;
 
-static inline particle *newparticle(const vec &o, const vec &d, int fade, int type, int color, float size, int gravity = 0)
+static inline particle *newparticle(const vec &o, const vec &d, int fade, int type, int color, float size, int gravity = 0, int icon = 0)
 {
     static particle dummy;
     if(seedemitter)
@@ -1020,6 +1035,7 @@ static inline particle *newparticle(const vec &o, const vec &d, int fade, int ty
     }
     if(fade + emitoffset < 0) return &dummy;
     addedparticles++;
+    if(renderer::particles::emitlegacy(type, o, d, fade, color, size, gravity, -emitoffset, icon)) return &dummy;
     if(type == PART_HAZE_NOISE || type == PART_HAZE_MUZZLE_FLASH) color = heatHaze::strengthToColor(color);
     return parts[type]->addpart(o, d, fade, color, size, gravity);
 }
@@ -1128,7 +1144,7 @@ void particle_texticon(const vec &s, int ix, int iy, float offset, int type, int
 void particle_icon(const vec &s, int ix, int iy, int type, int fade, int color, float size, int gravity)
 {
     if(!canaddparticles()) return;
-    particle *p = newparticle(s, vec(0, 0, 1), fade, type, color, size, gravity);
+    particle *p = newparticle(s, vec(0, 0, 1), fade, type, color, size, gravity, (ix&3) | ((iy&3)<<2));
     p->flags |= ix | (iy<<2);
 }
 

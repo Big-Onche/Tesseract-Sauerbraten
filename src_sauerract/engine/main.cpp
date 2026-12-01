@@ -1346,7 +1346,7 @@ int main(int argc, char **argv)
 
         if(minimized) continue;
 
-        renderer::particles::update(curtime * 0.001f);
+        renderer::particles::pollstats();
         gl_setupframe(!mainmenu);
 
         inbetweenframes = false;

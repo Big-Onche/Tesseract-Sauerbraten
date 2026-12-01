@@ -1484,7 +1484,7 @@ void resetmap()
     clearpvs();
     clearslots();
     clearparticles();
-    renderer::particles::reset();
+    renderer::particles::resetmapdefinitions();
     clearstains();
     grass::clearImpulses();
     grass::clearBurnEvents();
@@ -1533,7 +1533,9 @@ bool emptymap(int scale, bool force, const char *mname, bool usecfg)    // main 
     if(usecfg)
     {
         identflags |= IDF_OVERRIDDEN;
+        renderer::particles::beginmapdefinitions();
         execfile("sauerract/config/default_map_settings.cfg", false);
+        renderer::particles::endmapdefinitions();
         identflags &= ~IDF_OVERRIDDEN;
     }
 

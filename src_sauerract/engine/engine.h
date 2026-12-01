@@ -70,6 +70,8 @@ static inline void setfont(font *f) { if(f) curfont = f; }
 extern int hwtexsize, hwcubetexsize, hwmaxaniso, maxtexsize, hwtexunits, hwvtexunits;
 
 extern Texture *textureload(const char *name, int clamp = 0, bool mipit = true, bool msg = true);
+extern Texture *retainparticletexture(const char *name);
+extern void releaseparticletexture(Texture *texture);
 extern int texalign(const void *data, int w, int bpp);
 extern bool floatformat(GLenum format);
 extern void cleanuptexture(Texture *t);
@@ -144,6 +146,9 @@ extern matrix4 cammatrix, projmatrix, camprojmatrix, invcammatrix, invcamprojmat
 extern int fog;
 extern bvec fogcolour;
 extern vec curfogcolor;
+extern vec2 curfogdensity;
+extern vec4 curradialfog;
+extern matrix4 eyematrix;
 extern int wireframe;
 
 extern int glerr;
@@ -746,6 +751,7 @@ extern void seedparticles();
 extern void updateparticles();
 extern void debugparticles();
 extern void renderparticles(int layer = PL_ALL);
+extern void clearparticlebatches();
 extern bool printparticles(extentity &e, char *buf, int len);
 extern void cleanupparticles();
 

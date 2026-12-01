@@ -2106,6 +2106,7 @@ static void blendfog(int fogmat, float below, float blend, float logblend, float
 }
 
 vec curfogcolor(0, 0, 0);
+vec2 curfogdensity(0, 1);
 
 void setfogcolor(const vec &v)
 {
@@ -2149,7 +2150,8 @@ static void setfog(int fogmat, float below = 0, float blend = 1, int abovemat = 
     GLOBALPARAM(fogcolor, curfogcolor);
 
     float fogdensity = calcfogdensity(end-start);
-    GLOBALPARAMF(fogdensity, fogdensity, 1/exp(M_LN2*start*fogdensity));
+    curfogdensity = vec2(fogdensity, 1/exp(M_LN2*start*fogdensity));
+    GLOBALPARAM(fogdensity, curfogdensity);
 }
 
 static void blendfogoverlay(int fogmat, float below, float blend, vec &overlay)
@@ -2642,14 +2644,14 @@ void gl_drawview()
         GLERROR;
     }
 
+    renderer::particles::update(curtime * 0.001f);
     rendertransparent();
     renderer::hmm::endprofile();
     GLERROR;
 
-    if(!drawtex)
+    if(!drawtex && editmode)
     {
         renderparticles();
-        renderer::particles::render();
         GLERROR;
     }
 

@@ -584,6 +584,8 @@ struct Texture
     enum { COLOR_GRID_SIZE = 4 };
     bvec colorsamples[COLOR_GRID_SIZE][COLOR_GRID_SIZE];
     bool hascolorsamples;
+    bool particleonly = false;
+    unsigned particlerefs = 0;
 
     Texture() : alphamask(NULL), hascolorsamples(false) {}
 };

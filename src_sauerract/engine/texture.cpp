@@ -1285,6 +1285,7 @@ static Texture *newtexture(Texture *t, const char *rname, ImageData &s, int clam
     if(!s.data)
     {
         t->type |= Texture::STUB;
+        t->id = 0;
         t->w = t->h = t->xs = t->ys = t->bpp = 0;
         return t;
     }
@@ -1792,16 +1793,57 @@ uchar *loadalphamask(Texture *t)
     return t->alphamask;
 }
 
+static Texture *lookupsharedtexture(const char *name)
+{
+    Texture *texture = textures.access(name);
+    if(texture) texture->particleonly = false;
+    return texture;
+}
+
 Texture *textureload(const char *name, int clamp, bool mipit, bool msg)
 {
     string tname;
     copystring(tname, name);
-    Texture *t = textures.access(path(tname));
+    Texture *t = lookupsharedtexture(path(tname));
     if(t) return t;
     int compress = 0;
     ImageData s;
     if(texturedata(s, tname, msg, &compress, &clamp)) return newtexture(NULL, tname, s, clamp, mipit, false, false, compress);
     return notexture;
+}
+
+Texture *retainparticletexture(const char *name)
+{
+    string key;
+    copystring(key, name);
+    Texture *texture = textures.access(path(key));
+    if(!texture)
+    {
+        texture = textureload(name, 3, true, false);
+        if(!texture || texture == notexture) return NULL;
+        texture->particleonly = true;
+    }
+    if(texture == notexture) return NULL;
+
+    ++texture->particlerefs;
+    if((texture->type & (Texture::TYPE | Texture::STUB)) != Texture::IMAGE ||
+       (!texture->id && !reloadtexture(*texture)) || !texture->id)
+    {
+        releaseparticletexture(texture);
+        return NULL;
+    }
+    // Resetting GL must retain the cache entry until the registry releases its reference.
+    texture->type &= ~Texture::TRANSIENT;
+    return texture;
+}
+
+void releaseparticletexture(Texture *texture)
+{
+    if(!texture || --texture->particlerefs || !texture->particleonly) return;
+    char *key = texture->name;
+    cleanuptexture(texture);
+    textures.remove(key);
+    delete[] key;
 }
 
 bool settexture(const char *name, int clamp)
@@ -2868,7 +2910,7 @@ void Slot::load(int index, Slot::Tex &t)
         }
     }
     key.add('\0');
-    t.t = textures.access(key.getbuf());
+    t.t = lookupsharedtexture(key.getbuf());
     if(t.t) return;
     int compress = 0, wrap = 0;
     ImageData ts;
@@ -3049,7 +3091,7 @@ Texture *Slot::loadthumbnail()
     VSlot *detail = vslot.detail ? &lookupvslot(vslot.detail, false) : NULL;
     if(detail) addname(name, *detail->slot, detail->slot->sts[0], true, "<detail>");
     name.add('\0');
-    Texture *t = textures.access(path(name.getbuf()));
+    Texture *t = lookupsharedtexture(path(name.getbuf()));
     if(t) thumbnail = t;
     else
     {
@@ -3112,7 +3154,7 @@ Texture *cubemaploadwildcard(Texture *t, const char *name, bool mipit, bool msg,
     else
     {
         copystring(tname, name);
-        t = textures.access(path(tname));
+        t = lookupsharedtexture(path(tname));
         if(t)
         {
             if(!transient && t->type&Texture::TRANSIENT) t->type &= ~Texture::TRANSIENT;

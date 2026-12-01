@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "acoustics.h"
 #include "../renderer/hmm.h"
+#include "../renderer/particles.h"
 #include "geometryprofile.h"
 
 static const char *const mapversioncompatvar = "__sauerract_mapversion";
@@ -258,9 +259,11 @@ void setmapfilenames(const char *fname, const char *cname = NULL)
 static void execmapconfigs()
 {
     Uint64 started = geometryprofiling ? SDL_GetPerformanceCounter() : 0;
+    renderer::particles::beginmapdefinitions();
     execfile("sauerract/config/default_map_settings.cfg", false);
     execfile(cfgname, false);
     execfile(sauerractcfgname, false);
+    renderer::particles::endmapdefinitions();
     reloadenhancedmaterials();
     if(started)
         logoutf("geometry profile map configuration %.3f ms", (SDL_GetPerformanceCounter() - started)*1000.0/SDL_GetPerformanceFrequency());

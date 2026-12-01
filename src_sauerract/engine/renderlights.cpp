@@ -106,6 +106,7 @@ vector<vec2> msaapositions;
 int aow = -1, aoh = -1;
 GLuint aofbo[4] = { 0, 0, 0, 0 }, aotex[4] = { 0, 0, 0, 0 }, aonoisetex = 0;
 matrix4 eyematrix, worldmatrix, linearworldmatrix, screenmatrix;
+vec4 curradialfog(0, 0, 0, 0);
 
 extern int amd_pf_bug;
 
@@ -5051,7 +5052,7 @@ void preparegbuffer(bool depthclear)
         linearworldmatrix.d.z = invcammatrix.d.z;
         if(gdepthformat) worldmatrix = linearworldmatrix;
 
-        GLOBALPARAMF(radialfogscale, 0, 0, 0, 0);
+        curradialfog = vec4(0, 0, 0, 0);
     }
     else
     {
@@ -5061,7 +5062,7 @@ void preparegbuffer(bool depthclear)
         if(gdepthformat) worldmatrix = linearworldmatrix;
         else worldmatrix.muld(invcamprojmatrix, invscreenmatrix);
 
-        GLOBALPARAMF(radialfogscale, xscale/zscale, yscale/zscale, xoffset/zscale, yoffset/zscale);
+        curradialfog = vec4(xscale/zscale, yscale/zscale, xoffset/zscale, yoffset/zscale);
     }
 
     screenmatrix.identity();
@@ -5070,6 +5071,7 @@ void preparegbuffer(bool depthclear)
     screenmatrix.muld(camprojmatrix);
 
     GLOBALPARAMF(viewsize, vieww, viewh, 1.0f/vieww, 1.0f/viewh);
+    GLOBALPARAM(radialfogscale, curradialfog);
     GLOBALPARAMF(gdepthscale, eyematrix.d.z, eyematrix.c.w, eyematrix.d.w);
     GLOBALPARAMF(gdepthinvscale, eyematrix.d.z / eyematrix.c.w, eyematrix.d.w / eyematrix.c.w);
     GLOBALPARAMF(gdepthpackparams, -1.0f/farplane, -255.0f/farplane, -(255.0f*255.0f)/farplane);
