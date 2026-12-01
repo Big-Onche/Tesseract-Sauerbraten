@@ -581,8 +581,11 @@ struct Texture
     bool mipmap, canreduce;
     GLuint id;
     uchar *alphamask;
+    enum { COLOR_GRID_SIZE = 4 };
+    bvec colorsamples[COLOR_GRID_SIZE][COLOR_GRID_SIZE];
+    bool hascolorsamples;
 
-    Texture() : alphamask(NULL) {}
+    Texture() : alphamask(NULL), hascolorsamples(false) {}
 };
 
 enum

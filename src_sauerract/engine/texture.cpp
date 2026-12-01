@@ -1215,7 +1215,59 @@ bool floatformat(GLenum format)
     }
 }
 
-static Texture *newtexture(Texture *t, const char *rname, ImageData &s, int clamp = 0, bool mipit = true, bool canreduce = false, bool transient = false, int compress = 0)
+static void decodedxt1(ImageData &s);
+static void decodedxt3(ImageData &s);
+static void decodedxt5(ImageData &s);
+
+static bool sampletexturecolors(Texture &tex, const ImageData &source)
+{
+    if(!source.data || source.w <= 0 || source.h <= 0) return false;
+    ImageData mip;
+    const ImageData *image = &source;
+    if(source.compressed)
+    {
+        int level = 0, w = source.w, h = source.h;
+        uchar *data = source.data;
+        while(max(w, h) > 32 && level+1 < source.levels)
+        {
+            data += source.calclevelsize(level++);
+            w = max(w/2, 1);
+            h = max(h/2, 1);
+        }
+        if(max(w, h) > 32) return false;
+        mip.setdata(data, w, h, source.bpp, 1, source.align, source.compressed);
+        switch(source.compressed)
+        {
+            case GL_COMPRESSED_RGB_S3TC_DXT1_EXT:
+            case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT: decodedxt1(mip); break;
+            case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT: decodedxt3(mip); break;
+            case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT: decodedxt5(mip); break;
+            default: return false;
+        }
+        image = &mip;
+    }
+
+    // Keep a small palette so effects can sample the hit area without reading back GPU textures.
+    const int grid = Texture::COLOR_GRID_SIZE, samples = 4;
+    loop(y, grid) loop(x, grid)
+    {
+        int r = 0, g = 0, b = 0;
+        loop(j, samples) loop(i, samples)
+        {
+            int sx = (2*(x*samples+i)+1)*image->w/(2*grid*samples);
+            int sy = (2*(y*samples+j)+1)*image->h/(2*grid*samples);
+            const uchar *pixel = image->data + sy*image->pitch + sx*image->bpp;
+            r += pixel[0];
+            g += pixel[image->bpp >= 3 ? 1 : 0];
+            b += pixel[image->bpp >= 3 ? 2 : 0];
+        }
+        tex.colorsamples[y][x] = bvec(r/(samples*samples), g/(samples*samples), b/(samples*samples));
+    }
+    return true;
+}
+
+static Texture *newtexture(Texture *t, const char *rname, ImageData &s, int clamp = 0, bool mipit = true, bool canreduce = false,
+                           bool transient = false, int compress = 0)
 {
     if(!t)
     {
@@ -1227,6 +1279,7 @@ static Texture *newtexture(Texture *t, const char *rname, ImageData &s, int clam
     t->clamp = clamp;
     t->mipmap = mipit;
     t->type = Texture::IMAGE;
+    t->hascolorsamples = sampletexturecolors(*t, s);
     if(transient) t->type |= Texture::TRANSIENT;
     if(clamp&0x300) t->type |= Texture::MIRROR;
     if(!s.data)

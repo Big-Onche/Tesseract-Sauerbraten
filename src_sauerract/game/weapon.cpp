@@ -687,7 +687,7 @@ namespace game
                 loopi(guns[gun].rays)
                 {
                     grass::addImpulse(rays[i], vec(rays[i]).sub(from), 18.0f, 0.8f, 450, grass::IMPULSE_BULLET, 0, 0.35f, 0.4f);
-                    if(!particle_bulletimpact(from, rays[i], ibishotgunstrength))
+                    if(!particle_bulletimpact(from, rays[i], ibishotgunstrength, 1))
                     {
                         particle_splash(PART_SPARK, 20, 250, rays[i], 0xB49B4B, 0.24f);
                         if(improvedparticles) particle_splash(PART_SMOKE, 2, 750, rays[i], 0x554433, 4.0f, 30, -100);
@@ -709,7 +709,7 @@ namespace game
             {
                 bool isCg = (gun==GUN_CG);
                 grass::addImpulse(to, vec(to).sub(from), isCg ? 24.0f : 18.0f, isCg ? 1.0f : 0.8f, isCg ? 600 : 450, grass::IMPULSE_BULLET, 0, 0.35f, 0.4f);
-                if(!particle_bulletimpact(from, to, isCg ? ibichaingunstrength : ibipistolstrength))
+                if(!particle_bulletimpact(from, to, isCg ? ibichaingunstrength : ibipistolstrength, 2))
                 {
                     particle_splash(PART_SPARK, 200, 250, to, 0xB49B4B, 0.24f);
                     if(improvedparticles) particle_splash(PART_SMOKE, 3, 750, to, 0x554433, 5.0f, 40, -100);
@@ -766,7 +766,7 @@ namespace game
 
             case GUN_RIFLE:
                 grass::addImpulse(to, vec(to).sub(from), 28.0f, 1.0f, 600, grass::IMPULSE_BULLET, 0, 0.35f, 0.4f);
-                if(!particle_bulletimpact(from, to, ibiriflestrength))
+                if(!particle_bulletimpact(from, to, ibiriflestrength, 2))
                 {
                     particle_splash(PART_SPARK, 200, 250, to, 0xB49B4B, 0.24f);
                     if(improvedparticles) particle_splash(PART_SMOKE, 4, 1000, to, 0x4A3A3A, 5.0f, 40, -100);

@@ -2,7 +2,7 @@
 VARP(improvedbulletimpacts, 0, 0, 1);
 VARP(ibidistance, 128, 256, 4096);
 
-enum { IMPACT_SPARK, IMPACT_CHIP, IMPACT_SMOKE, IMPACT_DUST, IMPACT_PARTICLES };
+enum { IMPACT_SPARK, IMPACT_CHIP, IMPACT_SMOKE, IMPACT_DUST, IMPACT_PARTICLES, IMPACT_TINTED_SMOKE };
 
 struct bulletimpactmaterial
 {
@@ -41,7 +41,7 @@ struct bulletimpactparticle
     vec pos, velocity, tail;
     plane walls[2];
     float size, expansion, density, drag, phase, heat, sparkpath;
-    int kind, born, updated, lifetime, rotation, bounces, color;
+    int kind, born, updated, lifetime, rotation, bounces, color, sparkscale;
 };
 
 static const int MAX_BULLET_IMPACT_PARTICLES = 768;
@@ -141,8 +141,41 @@ struct bulletimpactrenderer : varenderer<T>
 
 static bulletimpactrenderer<PT_TAPE> impactsparks("packages/particles/flare.jpg", PT_TAPE|PT_BRIGHT, IMPACT_SPARK, IMPACT_SPARK);
 static bulletimpactrenderer<PT_PART> impactplumes("<grey>packages/particles/smoke.png", PT_PART|PT_LERP|PT_SOFT, IMPACT_SMOKE, IMPACT_DUST, 0.8f);
+// After greyscale conversion the second channel is alpha. Boost the mask while keeping its transparent edges.
+static bulletimpactrenderer<PT_PART> impacttintedplumes("<grey><mad:2.5>packages/particles/smoke.png", PT_PART|PT_LERP|PT_SOFT,
+                                                        IMPACT_TINTED_SMOKE, IMPACT_TINTED_SMOKE, 0.8f);
 
-bool particle_bulletimpact(const vec &from, const vec &end, float strength)
+static const int GRAY_IMPACT_SMOKE = 0x8E867F;
+
+static int impactsmokecolor(const bulletimpacttexture &surface)
+{
+    vec color = vec::hexcolor(surface.tint.tohexcolor());
+    if(surface.diffuse && surface.diffuse->hascolorsamples)
+    {
+        const int grid = Texture::COLOR_GRID_SIZE, wrap = surface.diffuse->clamp;
+        int cell[2];
+        loopi(2)
+        {
+            float coord = surface.uv[i];
+            if(!(wrap&(1<<i)))
+            {
+                if(wrap&(0x100<<i))
+                {
+                    coord -= 2*floorf(coord*0.5f);
+                    coord = min(coord, 2-coord);
+                }
+                else coord -= floorf(coord);
+            }
+            cell[i] = min(int(clamp(coord, 0.0f, 1.0f)*grid), grid-1);
+        }
+        color.mul(vec::hexcolor(surface.diffuse->colorsamples[cell[1]][cell[0]].tohexcolor()));
+    }
+    float luminance = color.dot(vec(0.21f, 0.72f, 0.07f));
+    float brightness = clamp(luminance*1.12f+0.07f, 0.38f, 0.85f);
+    return color.sub(luminance).mul(1.75f).add(brightness).tohexcolor();
+}
+
+bool particle_bulletimpact(const vec &from, const vec &end, float strength, int sparkscale)
 {
     // The shot ray stops just inside world geometry. Remote endpoints also have network quantization.
     const float endpointtolerance = 0.25f;
@@ -176,6 +209,7 @@ bool particle_bulletimpact(const vec &from, const vec &end, float strength)
     float freeoffset = max(room-BULLET_IMPACT_CLEARANCE, 0.0f);
 
     const bulletimpactmaterial &material = getbulletimpactmaterial(surface);
+    const bulletimpacttexture impacttexture(surface, contact, material.chipcolor);
     const int capacity = impactsparks.maxparts;
     loopi(IMPACT_PARTICLES)
     {
@@ -184,10 +218,15 @@ bool particle_bulletimpact(const vec &from, const vec &end, float strength)
         if(!insideworld(origin)) origin = spawn;
         float coupling = spark ? 1.0f-0.42f*incidence : 0.32f+0.68f*incidence;
         int count = int(material.amount[i]*strength*coupling + bulletimpactrandom());
+        if(spark) count *= sparkscale;
+        // Keep a gray puff and a tinted puff even when this impact would emit only one.
+        if(smoke && count == 1) ++count;
         count = chip ? min(count, ibifragmentmaxamount, impactchips.capacity-bulletfragments.length()) :
                        min(count, capacity-bulletimpactparticles.length());
+        int smokecolor = smoke && count > 1 ? impactsmokecolor(impacttexture) : GRAY_IMPACT_SMOKE;
         loopj(count)
         {
+            bool tinted = smoke && j%3 != 0;
             float azimuth = bulletimpactrange(0, 2*M_PI);
             float spread = sqrtf(bulletimpactrandom())*(0.13f + 1.02f*incidence);
             vec direction = vec(reflected).mul(1.0f-0.58f*incidence)
@@ -196,7 +235,8 @@ bool particle_bulletimpact(const vec &from, const vec &end, float strength)
                                          .madd(bitangent, spread*sinf(azimuth)).normalize();
             if(chip)
             {
-                float radius = bulletimpactrange(0.22f, MAX_FRAGMENT_RADIUS)*ibifragmentsize;
+                float sample = bulletimpactrandom();
+                float radius = (0.16f + (MAX_FRAGMENT_RADIUS-0.16f)*sample*sample)*ibifragmentsize;
                 physent body;
                 body.type = ENT_BOUNCE;
                 body.radius = body.xradius = body.yradius = body.eyeheight = body.aboveeye = radius;
@@ -205,8 +245,7 @@ bool particle_bulletimpact(const vec &from, const vec &end, float strength)
                 if(insideworld(body.o) && !collidebulletfragment(body, vec(0, 0, 0), unused))
                 {
                     vec velocity = direction.mul(bulletimpactrange(20, 65)*sqrtf(strength));
-                    bulletfragments.add(bulletfragment(bulletfragmenttexture(surface, contact, material.chipcolor),
-                                                       material, body.o, velocity, radius));
+                    bulletfragments.add(bulletfragment(impacttexture, material, body.o, velocity, radius));
                 }
                 continue;
             }
@@ -216,22 +255,24 @@ bool particle_bulletimpact(const vec &from, const vec &end, float strength)
             p.velocity = direction.mul(speed*sqrtf(strength));
             p.walls[0].toplane(normal, contact);
             p.walls[1] = p.walls[0];
-            p.kind = i;
+            p.kind = tinted ? IMPACT_TINTED_SMOKE : i;
             p.born = p.updated = lastmillis;
             p.bounces = 0;
             p.rotation = int(bulletimpactrange(0, 32));
             p.phase = bulletimpactrange(0, 2*M_PI);
             p.heat = spark ? bulletimpactrange(0.84f, 1.0f) : 0;
             p.sparkpath = 0;
-            p.size = spark ? bulletimpactrange(0.09f, 0.20f) : bulletimpactrange(1.55f, 3.3f);
+            p.sparkscale = sparkscale;
+            p.size = spark ? bulletimpactrange(0.09f, 0.20f)*sparkscale : bulletimpactrange(1.55f, 3.3f);
+            if(tinted) p.size *= 1.25f;
             p.expansion = aerosol ? bulletimpactrange(14, 29) : 0;
             p.density = aerosol ? bulletimpactrange(0.76f, 1.0f) : 1;
             p.drag = spark ? bulletimpactrange(1.5f, 3.1f) : bulletimpactrange(8, 15);
             p.lifetime = int(spark ? bulletimpactrange(170, 510) : bulletimpactrange(420, smoke ? 1100 : 850));
-            p.color = smoke ? 0x8E867F : material.dustcolor;
+            p.color = smoke ? (tinted ? smokecolor : GRAY_IMPACT_SMOKE) : material.dustcolor;
         }
     }
-    impactsparks.lastupdate = impactplumes.lastupdate = -1;
+    impactsparks.lastupdate = impactplumes.lastupdate = impacttintedplumes.lastupdate = -1;
     return true;
 }
 
@@ -243,7 +284,7 @@ static bool movebulletimpactparticle(bulletimpactparticle &p, float dt, float ag
         float phase = p.phase + 13*age;
         vec turbulence(sinf(phase), cosf(0.71f*phase+p.phase), sinf(0.87f*phase));
         p.velocity.madd(turbulence, 19*dt);
-        p.velocity.z += (p.kind == IMPACT_SMOKE ? 33.0f*expf(-1.5f*age) : -21.0f)*dt;
+        p.velocity.z += (p.kind == IMPACT_DUST ? -21.0f : 33.0f*expf(-1.5f*age))*dt;
     }
     else p.velocity.z -= 125.0f*dt;
     p.velocity.mul(expf(-p.drag*dt));
@@ -262,7 +303,7 @@ static bool movebulletimpactparticle(bulletimpactparticle &p, float dt, float ag
         if(step > 0)
         {
             p.pos.madd(direction, step);
-            if(spark) p.sparkpath = min(p.sparkpath+step, 7.0f);
+            if(spark) p.sparkpath = min(p.sparkpath+step, 7.0f*p.sparkscale);
         }
         if(!insideworld(p.pos)) return false;
         if(contact >= limit) break;
@@ -312,7 +353,7 @@ static void updatebulletimpactparticles()
         {
             float speed = p.velocity.magnitude();
             vec back = vec(p.velocity).safenormalize().neg();
-            float length = min(p.sparkpath, speed*0.026f);
+            float length = min(p.sparkpath, speed*0.026f*p.sparkscale);
             bulletimpactsurface surface;
             float hit = tracebulletimpact(p.pos, back, length, surface, false);
             if(hit < length) length = max(hit-BULLET_IMPACT_CLEARANCE, 0.0f);

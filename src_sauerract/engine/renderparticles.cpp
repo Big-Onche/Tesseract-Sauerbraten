@@ -949,6 +949,7 @@ static partrenderer *parts[] =
     &impactsparks,
     &impactchips,
     &impactplumes,
+    &impacttintedplumes,
     &flares                                                                                                     // lens flares - must be done last
 };
 

@@ -3,15 +3,42 @@ FVAR(ibifragmentsize, 0.25f, 2.0f, 2.0f);
 VAR(ibifragmentlifetime, 250, 2000, 5000);
 VAR(ibifragmentmaxamount, 0, 5, 32);
 
-static const float MAX_FRAGMENT_RADIUS = 0.55f;
+static const float MAX_FRAGMENT_RADIUS = 0.60f;
 
-struct bulletfragmenttexture
+struct bulletfragmentmesh
+{
+    int numvertices, numfaces;
+    vec vertices[6];
+    uchar faces[8][3];
+};
+
+static const bulletfragmentmesh fragmentmeshes[] =
+{
+    // Irregular chip.
+    { 4, 4, { vec(-0.75f, -0.45f, -0.28f), vec(0.63f, -0.55f, -0.27f),
+              vec(0.20f, 0.68f, -0.34f), vec(-0.16f, 0.06f, 0.78f) },
+            { { 0, 2, 1 }, { 0, 1, 3 }, { 1, 2, 3 }, { 2, 0, 3 } } },
+    // Flat triangular flake.
+    { 6, 8, { vec(-0.72f, -0.52f, -0.16f), vec(0.82f, -0.27f, -0.14f), vec(-0.38f, 0.71f, -0.13f),
+              vec(-0.72f, -0.52f, 0.14f), vec(0.82f, -0.27f, 0.05f), vec(-0.38f, 0.71f, 0.23f) },
+            { { 0, 2, 1 }, { 3, 4, 5 }, { 0, 1, 4 }, { 0, 4, 3 }, { 1, 2, 5 }, { 1, 5, 4 }, { 2, 0, 3 }, { 2, 3, 5 } } },
+    // Long, faceted splinter.
+    { 6, 8, { vec(0.91f, 0.08f, -0.07f), vec(-0.11f, 0.39f, 0), vec(-0.87f, -0.06f, 0.06f),
+              vec(0.03f, -0.27f, 0), vec(-0.16f, 0.05f, 0.33f), vec(0.10f, -0.03f, -0.27f) },
+            { { 0, 1, 4 }, { 1, 2, 4 }, { 2, 3, 4 }, { 3, 0, 4 }, { 1, 0, 5 }, { 2, 1, 5 }, { 3, 2, 5 }, { 0, 3, 5 } } },
+    // Chunk with a broad middle and blunt tips.
+    { 6, 8, { vec(0.68f, 0.06f, -0.05f), vec(0.08f, 0.73f, 0.05f), vec(-0.73f, -0.03f, -0.10f),
+              vec(-0.10f, -0.60f, 0.07f), vec(0.21f, 0.13f, 0.64f), vec(-0.18f, -0.03f, -0.61f) },
+            { { 0, 1, 4 }, { 1, 2, 4 }, { 2, 3, 4 }, { 3, 0, 4 }, { 1, 0, 5 }, { 2, 1, 5 }, { 3, 2, 5 }, { 0, 3, 5 } } }
+};
+
+struct bulletimpacttexture
 {
     Texture *diffuse;
     vec2 uv, scale;
     bvec tint;
 
-    bulletfragmenttexture(const bulletimpactsurface &surface, const vec &contact, int color)
+    bulletimpacttexture(const bulletimpactsurface &surface, const vec &contact, int color)
         : diffuse(surface.model.texture), uv(surface.model.uv), scale(0, 0), tint(bvec::hexcolor(color))
     {
         if(isclipped(surface.material&MATF_VOLUME))
@@ -48,20 +75,22 @@ struct bulletfragment
 {
     vec pos, velocity, spin, ground, shape;
     quat orientation;
-    bulletfragmenttexture texture;
+    bulletimpacttexture texture;
     const bulletimpactmaterial *material;
+    const bulletfragmentmesh *mesh;
     float radius, rollingfriction;
     int updated, expires, fademillis;
     bool settled;
 
-    bulletfragment(const bulletfragmenttexture &texture, const bulletimpactmaterial &material, const vec &pos, const vec &velocity, float radius)
+    bulletfragment(const bulletimpacttexture &texture, const bulletimpactmaterial &material, const vec &pos, const vec &velocity, float radius)
         : pos(pos), velocity(velocity), ground(0, 0, 0), texture(texture), material(&material), radius(radius), rollingfriction(material.friction),
           updated(lastmillis), settled(false)
     {
         int lifetime = int(bulletimpactrange(0.76f, 1.28f)*ibifragmentlifetime);
         expires = lastmillis+lifetime;
         fademillis = min(240, lifetime/4);
-        shape = vec(bulletimpactrange(0.8f, 1), bulletimpactrange(0.65f, 0.95f), bulletimpactrange(0.65f, 1));
+        mesh = &fragmentmeshes[int(bulletimpactrange(0, sizeof(fragmentmeshes)/sizeof(fragmentmeshes[0])))];
+        shape = vec(bulletimpactrange(0.78f, 1), bulletimpactrange(0.72f, 1), bulletimpactrange(0.72f, 1));
         vec axis(bulletimpactrange(-1, 1), bulletimpactrange(-1, 1), bulletimpactrange(-1, 1));
         if(axis.iszero()) axis.z = 1;
         axis.safenormalize();
@@ -70,23 +99,22 @@ struct bulletfragment
     }
 };
 
-static const vec fragmentcorners[] = { vec(-0.75f, -0.45f, -0.28f), vec(0.63f, -0.55f, -0.27f),
-                                       vec(0.20f, 0.68f, -0.34f), vec(-0.16f, 0.06f, 0.78f) };
-static const int fragmentfaces[][3] = { { 0, 2, 1 }, { 0, 1, 3 }, { 1, 2, 3 }, { 2, 0, 3 } };
 static vector<bulletfragment> bulletfragments;
 
-static void fragmentvertices(const bulletfragment &fragment, vec (&vertices)[4])
+static void fragmentvertices(const bulletfragment &fragment, vec (&vertices)[6])
 {
-    loopi(4) vertices[i] = fragment.orientation.rotate(vec(fragmentcorners[i]).mul(fragment.shape)).mul(fragment.radius);
+    loopi(fragment.mesh->numvertices)
+        vertices[i] = fragment.orientation.rotate(vec(fragment.mesh->vertices[i]).mul(fragment.shape)).mul(fragment.radius);
 }
 
 static void settlefragment(bulletfragment &fragment)
 {
-    vec vertices[4], best(0, 0, 0);
+    vec vertices[6], best(0, 0, 0);
     fragmentvertices(fragment, vertices);
     float facing = 1;
-    for(const auto &face : fragmentfaces)
+    loopi(fragment.mesh->numfaces)
     {
+        const auto &face = fragment.mesh->faces[i];
         vec normal = vec().cross(vertices[face[0]], vertices[face[1]], vertices[face[2]]).normalize();
         float alignment = normal.dot(fragment.ground);
         if(alignment >= facing) continue;
@@ -272,26 +300,30 @@ struct bulletfragmentrenderer : partrenderer
                 bound = diffuse;
             }
 
-            vec vertices[4], center = p.pos;
+            vec vertices[6], center = p.pos;
             fragmentvertices(p, vertices);
             if(!p.ground.iszero())
             {
                 float bottom = 0;
-                loopj(4) bottom = min(bottom, p.ground.dot(vertices[j]));
+                loopj(p.mesh->numvertices) bottom = min(bottom, p.ground.dot(vertices[j]));
                 center.madd(p.ground, -(p.radius+bottom)+0.005f);
             }
             const uchar alpha = uchar(255*clamp((p.expires-lastmillis)/float(p.fademillis), 0.0f, 1.0f));
-            for(const auto &face : fragmentfaces)
+            loopj(p.mesh->numfaces)
             {
+                const auto &face = p.mesh->faces[j];
                 vec normal = vec().cross(vertices[face[0]], vertices[face[1]], vertices[face[2]]);
                 if(normal.dot(vec(camera1->o).sub(center).sub(vertices[face[0]])) <= 0) continue;
                 float shade = 0.68f + 0.32f*max(normal.normalize().z, 0.0f);
                 bvec tint(uchar(p.texture.tint.r*shade), uchar(p.texture.tint.g*shade), uchar(p.texture.tint.b*shade));
-                static const vec2 uv[] = { vec2(-0.8f, -0.7f), vec2(0.9f, -0.5f), vec2(-0.1f, 0.85f), vec2(0.26f, 0.35f) };
+                const vec tangent = vec(vertices[face[1]]).sub(vertices[face[0]]).normalize(), bitangent = vec().cross(normal, tangent);
+                const vec centroid = vec(vertices[face[0]]).add(vertices[face[1]]).add(vertices[face[2]]).div(3);
                 for(int vertex : face)
                 {
+                    const vec offset = vec(vertices[vertex]).sub(centroid);
+                    vec2 uv(tangent.dot(offset), bitangent.dot(offset));
                     gle::attrib(vec(center).add(vertices[vertex]));
-                    gle::attrib(vec2(uv[vertex]).mul(p.texture.scale).mul(p.radius).add(p.texture.uv));
+                    gle::attrib(uv.mul(p.texture.scale).add(p.texture.uv));
                     gle::attrib(tint, alpha);
                 }
             }
