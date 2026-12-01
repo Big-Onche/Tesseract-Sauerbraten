@@ -59,6 +59,13 @@ namespace game
         { "captaincannon", "captaincannon/blue", "captaincannon/red", "captaincannon/hudguns", NULL, "captaincannon/quad", { "captaincannon/armor/blue", "captaincannon/armor/green", "captaincannon/armor/yellow" }, "captaincannon", "captaincannon_blue", "captaincannon_red", true }
     };
 
+    bool isplayermodel(const char *name)
+    {
+        for(const playermodelinfo &mdl : playermodels)
+            if(!strcmp(name, mdl.ffa) || !strcmp(name, mdl.blueteam) || !strcmp(name, mdl.redteam)) return true;
+        return false;
+    }
+
     int chooserandomplayermodel(int seed)
     {
         return (seed&0xFFFF)%(sizeof(playermodels)/sizeof(playermodels[0]));

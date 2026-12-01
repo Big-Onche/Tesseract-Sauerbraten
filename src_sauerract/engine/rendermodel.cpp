@@ -458,10 +458,13 @@ model *loadmodel(const char *name, int i, bool msg)
             defformatstring(filename, "packages/models/%s", name);
             renderprogress(loadprogress, filename);
         }
+        // Stock Sauerbraten player models face along +X. Their configs can override the default yaw offset.
+        const float defaultyaw = game::isplayermodel(name) ? 90.0f : 0.0f;
         loopi(NUMMODELTYPES)
         {
             m = modeltypes[i](name);
             if(!m) continue;
+            m->offsetyaw = defaultyaw;
             loadingmodel = m;
             if(m->load()) { loadingmodel->scale /= 4.f; break; } // a bad way to change tesseract's model scale for sauerbraten port
             DELETEP(m);
@@ -1243,8 +1246,9 @@ VAR(testpitch, -90, 0, 90);
 void renderclient(dynent *d, const char *mdlname, modelattach *attachments, int hold, int attack, int attackdelay, int lastaction, int lastpain, float fade, bool ragdoll, bool onlyshadow, int flags)
 {
     int anim = hold ? hold : ANIM_IDLE|ANIM_LOOP;
-    float yaw = (testanims && d==player ? 0 : d->yaw) + 90,
+    float yaw = testanims && d==player ? 0 : d->yaw,
           pitch = testpitch && d==player ? testpitch : d->pitch;
+    if(d->type == ENT_AI) yaw += 90;
     vec o = d->feetpos();
     int basetime = 0;
     if(animoverride) anim = (animoverride<0 ? ANIM_ALL : animoverride)|ANIM_LOOP;
