@@ -123,6 +123,7 @@ CLIENT_OBJS= \
 	engine/worldio.o \
 	renderer/bloom.o \
 	renderer/hmm.o \
+	renderer/impactfx.o \
 	renderer/bvh.o \
 	renderer/cortao.o \
 	renderer/pbr.o \
@@ -398,7 +399,7 @@ engine/renderparticles.o: shared/geom.h shared/ents.h shared/command.h
 engine/renderparticles.o: shared/glexts.h shared/glemu.h shared/iengine.h
 engine/renderparticles.o: shared/igame.h engine/world.h engine/octa.h
 engine/renderparticles.o: engine/light.h engine/texture.h engine/bih.h
-engine/renderparticles.o: engine/model.h engine/bulletimpact.h engine/bulletdebris.h engine/explosion.h
+engine/renderparticles.o: engine/model.h engine/particlerenderer.h renderer/impactfx.h engine/explosion.h
 engine/renderparticles.o: engine/lensflare.h engine/lightning.h
 engine/rendersky.o: engine/engine.h shared/cube.h shared/tools.h
 engine/rendersky.o: shared/geom.h shared/ents.h shared/command.h
@@ -510,6 +511,10 @@ game/weapon.o: game/game.h shared/cube.h shared/tools.h shared/geom.h
 game/weapon.o: shared/ents.h shared/command.h shared/glexts.h shared/glemu.h
 game/weapon.o: shared/iengine.h shared/igame.h game/ai.h
 game/weapon.o: game/monster.h
+game/weapon.o: renderer/impactfx.h
+renderer/impactfx.o: renderer/impactfx.h engine/particlerenderer.h engine/engine.h shared/cube.h shared/tools.h shared/geom.h
+renderer/impactfx.o: shared/ents.h shared/command.h shared/glexts.h shared/glemu.h shared/iengine.h shared/igame.h
+renderer/impactfx.o: engine/world.h engine/octa.h engine/light.h engine/texture.h engine/bih.h engine/model.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h
 shared/cube.h.gch: shared/command.h shared/glexts.h shared/glemu.h

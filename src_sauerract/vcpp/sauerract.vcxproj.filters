@@ -106,6 +106,9 @@
     <ClCompile Include="..\renderer\hmm.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\impactfx.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\engine\rendersky.cpp">
       <Filter>engine</Filter>
     </ClCompile>
@@ -288,6 +291,12 @@
     <ClInclude Include="..\renderer\hmm.h">
       <Filter>renderer</Filter>
     </ClInclude>
+    <ClInclude Include="..\renderer\impactfx.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\engine\particlerenderer.h">
+      <Filter>engine</Filter>
+    </ClInclude>
     <ClInclude Include="..\engine\vertmodel.h">
       <Filter>engine</Filter>
     </ClInclude>
@@ -297,6 +306,9 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\sauerract\config\glsl\skylight.cfg">
+      <Filter>config</Filter>
+    </None>
+    <None Include="..\..\sauerract\config\glsl\impactfx.cfg">
       <Filter>config</Filter>
     </None>
   </ItemGroup>

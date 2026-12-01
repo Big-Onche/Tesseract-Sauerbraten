@@ -440,6 +440,8 @@
     <ClInclude Include="..\shared\tools.h" />
     <ClInclude Include="..\renderer\skylight.h" />
     <ClInclude Include="..\renderer\hmm.h" />
+    <ClInclude Include="..\renderer\impactfx.h" />
+    <ClInclude Include="..\engine\particlerenderer.h" />
     <ClInclude Include="..\game\ai.h" />
     <ClInclude Include="..\game\aiman.h" />
     <ClInclude Include="..\game\ctf.h" />
@@ -769,6 +771,9 @@
     </ClCompile>
     <ClCompile Include="..\renderer\hmm.cpp">
       <LanguageStandard>stdcpp17</LanguageStandard>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\impactfx.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\engine\rendermodel.cpp">
@@ -1218,6 +1223,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\sauerract\config\glsl\skylight.cfg" />
+    <None Include="..\..\sauerract\config\glsl\impactfx.cfg" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="sauerract.rc" />

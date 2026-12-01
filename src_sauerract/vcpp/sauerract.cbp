@@ -109,8 +109,6 @@
 		<Unit filename="../engine/bih.cpp" />
 		<Unit filename="../engine/bih.h" />
 		<Unit filename="../engine/blend.cpp" />
-		<Unit filename="../engine/bulletdebris.h" />
-		<Unit filename="../engine/bulletimpact.h" />
 		<Unit filename="../engine/client.cpp" />
 		<Unit filename="../engine/clouds.cpp" />
 		<Unit filename="../engine/command.cpp" />
@@ -153,6 +151,7 @@
 		<Unit filename="../engine/renderlights.cpp" />
 		<Unit filename="../engine/rendermodel.cpp" />
 		<Unit filename="../engine/renderparticles.cpp" />
+		<Unit filename="../engine/particlerenderer.h" />
 		<Unit filename="../engine/rendersky.cpp" />
 		<Unit filename="../engine/rendertext.cpp" />
 		<Unit filename="../engine/renderva.cpp" />
@@ -201,6 +200,8 @@
 		<Unit filename="../renderer/hdr.h" />
 		<Unit filename="../renderer/hmm.cpp" />
 		<Unit filename="../renderer/hmm.h" />
+		<Unit filename="../renderer/impactfx.cpp" />
+		<Unit filename="../renderer/impactfx.h" />
 		<Unit filename="../renderer/pbr.cpp" />
 		<Unit filename="../renderer/reflections.cpp" />
 		<Unit filename="../renderer/reflections.h" />

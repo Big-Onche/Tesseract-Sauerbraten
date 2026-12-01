@@ -1,6 +1,8 @@
 // renderparticles.cpp
 
 #include "engine.h"
+#include "particlerenderer.h"
+#include "../renderer/impactfx.h"
 
 Shader *particleshader = NULL, *particlenotextureshader = NULL, *particlesoftshader = NULL, *particletextshader = NULL, *particleHazeShader = NULL;
 
@@ -90,176 +92,90 @@ void addparticleemitters()
     regenemitters = false;
 }
 
-enum
-{
-    PT_PART = 0,
-    PT_TAPE,
-    PT_TRAIL,
-    PT_TEXT,
-    PT_TEXTUP,
-    PT_METER,
-    PT_METERVS,
-    PT_FIREBALL,
-    PT_LIGHTNING,
-    PT_FLARE,
-
-    PT_MOD       = 1<<8,
-    PT_RND4      = 1<<9,
-    PT_LERP      = 1<<10, // use very sparingly - order of blending issues
-    PT_TRACK     = 1<<11,
-    PT_BRIGHT    = 1<<12,
-    PT_SOFT      = 1<<13,
-    PT_HFLIP     = 1<<14,
-    PT_VFLIP     = 1<<15,
-    PT_ROT       = 1<<16,
-    PT_CULL      = 1<<17,
-    PT_FEW       = 1<<18,
-    PT_ICON      = 1<<19,
-    PT_NOTEX     = 1<<20,
-    PT_SHADER    = 1<<21,
-    PT_NOLAYER   = 1<<22,
-    PT_COLLIDE   = 1<<23,
-    PT_HAZE      = 1<<24,
-    PT_SCROLL    = 1<<25,
-    PT_FADE      = 1<<26,
-    PT_FLIP      = PT_HFLIP | PT_VFLIP | PT_ROT
-};
-
 const char *partnames[] = { "part", "tape", "trail", "text", "texticon", "meter", "metervs", "fireball", "lightning", "flare" };
-
-struct particle
-{
-    vec o, d;
-    int gravity, fade, millis;
-    bvec color;
-    uchar flags;
-    float size;
-    union
-    {
-        const char *text;
-        float val;
-        physent *owner;
-        struct
-        {
-            uchar color2[3];
-            uchar progress;
-        };
-    };
-};
-
-struct partvert
-{
-    vec pos;
-    bvec4 color;
-    vec2 tc;
-};
 
 #define COLLIDERADIUS 8.0f
 #define COLLIDEERROR 1.0f
 
-struct partrenderer
+partrenderer::partrenderer(const char *texname, int texclamp, int type, int stain)
+    : tex(NULL), texname(texname), texclamp(texclamp), type(type), stain(stain)
 {
-    Texture *tex;
-    const char *texname;
-    int texclamp;
-    uint type;
-    int stain;
-    float softblenddistance = 0;
-    string info;
+}
 
-    partrenderer(const char *texname, int texclamp, int type, int stain = -1)
-        : tex(NULL), texname(texname), texclamp(texclamp), type(type), stain(stain)
-    {
-    }
-    partrenderer(int type, int stain = -1)
-        : tex(NULL), texname(NULL), texclamp(0), type(type), stain(stain)
-    {
-    }
-    virtual ~partrenderer()
-    {
-    }
+partrenderer::partrenderer(int type, int stain)
+    : tex(NULL), texname(NULL), texclamp(0), type(type), stain(stain)
+{
+}
 
-    virtual void init(int n) { }
-    virtual void reset() = 0;
-    virtual void resettracked(physent *owner) { }
-    virtual particle *addpart(const vec &o, const vec &d, int fade, int color, float size, int gravity = 0) = 0;
-    virtual void update() { }
-    virtual void render() = 0;
-    virtual bool haswork() = 0;
-    virtual int count() = 0; //for debug
-    virtual void cleanup() {}
+partrenderer::~partrenderer()
+{
+}
 
-    virtual void seedemitter(particleemitter &pe, const vec &o, const vec &d, int fade, float size, int gravity)
+void partrenderer::preload()
+{
+    if(texname && !tex) tex = textureload(texname, texclamp);
+}
+
+void partrenderer::calc(particle *p, int &blend, int &ts, vec &o, vec &d, bool step)
+{
+    o = p->o;
+    d = p->d;
+    if(type&PT_TRACK && p->owner) game::particletrack(p->owner, o, d);
+    if(p->fade <= 5)
     {
+        ts = 1;
+        blend = 255;
     }
-
-    virtual void preload()
+    else
     {
-        if(texname && !tex) tex = textureload(texname, texclamp);
-    }
-
-    //blend = 0 => remove it
-    void calc(particle *p, int &blend, int &ts, vec &o, vec &d, bool step = true)
-    {
-        o = p->o;
-        d = p->d;
-        if(type&PT_TRACK && p->owner) game::particletrack(p->owner, o, d);
-        if(p->fade <= 5)
+        ts = lastmillis-p->millis;
+        blend = max(255 - (ts<<8)/p->fade, 0);
+        if(p->gravity)
         {
-            ts = 1;
-            blend = 255;
+            if(ts > p->fade) ts = p->fade;
+            float t = ts;
+            o.add(vec(d).mul(t/5000.0f));
+            o.z -= t*t/(2.0f * 5000.0f * p->gravity);
         }
-        else
+        if(type&PT_COLLIDE && o.z < p->val && step)
         {
-            ts = lastmillis-p->millis;
-            blend = max(255 - (ts<<8)/p->fade, 0);
-            if(p->gravity)
+            if(stain >= 0)
             {
-                if(ts > p->fade) ts = p->fade;
-                float t = ts;
-                o.add(vec(d).mul(t/5000.0f));
-                o.z -= t*t/(2.0f * 5000.0f * p->gravity);
-            }
-            if(type&PT_COLLIDE && o.z < p->val && step)
-            {
-                if(stain >= 0)
+                vec surface;
+                float floorz = rayfloor(vec(o.x, o.y, p->val), surface, RAY_CLIPMAT, COLLIDERADIUS);
+                float collidez = floorz<0 ? o.z-COLLIDERADIUS : p->val - floorz;
+                if(o.z >= collidez+COLLIDEERROR)
+                    p->val = collidez+COLLIDEERROR;
+                else
                 {
-                    vec surface;
-                    float floorz = rayfloor(vec(o.x, o.y, p->val), surface, RAY_CLIPMAT, COLLIDERADIUS);
-                    float collidez = floorz<0 ? o.z-COLLIDERADIUS : p->val - floorz;
-                    if(o.z >= collidez+COLLIDEERROR)
-                        p->val = collidez+COLLIDEERROR;
-                    else
-                    {
-                        addstain(stain, vec(o.x, o.y, collidez), vec(p->o).sub(o).normalize(), 2*p->size, p->color, type&PT_RND4 ? (p->flags>>5)&3 : 0);
-                        blend = 0;
-                    }
+                    addstain(stain, vec(o.x, o.y, collidez), vec(p->o).sub(o).normalize(), 2*p->size, p->color, type&PT_RND4 ? (p->flags>>5)&3 : 0);
+                    blend = 0;
                 }
-                else blend = 0;
             }
+            else blend = 0;
         }
     }
+}
 
-    void debuginfo()
+void partrenderer::debuginfo()
+{
+    formatstring(info, "%d\t%s(", count(), partnames[type&0xFF]);
+    if(type&PT_BRIGHT) concatstring(info, "b,");
+    if(type&PT_SOFT) concatstring(info, "s,");
+    if(type&PT_LERP) concatstring(info, "l,");
+    if(type&PT_MOD) concatstring(info, "m,");
+    if(type&PT_RND4) concatstring(info, "r,");
+    if(type&PT_TRACK) concatstring(info, "t,");
+    if(type&PT_FLIP) concatstring(info, "f,");
+    if(type&PT_COLLIDE) concatstring(info, "c,");
+    int len = strlen(info);
+    info[len-1] = info[len-1] == ',' ? ')' : '\0';
+    if(texname)
     {
-        formatstring(info, "%d\t%s(", count(), partnames[type&0xFF]);
-        if(type&PT_BRIGHT) concatstring(info, "b,");
-        if(type&PT_SOFT) concatstring(info, "s,");
-        if(type&PT_LERP) concatstring(info, "l,");
-        if(type&PT_MOD) concatstring(info, "m,");
-        if(type&PT_RND4) concatstring(info, "r,");
-        if(type&PT_TRACK) concatstring(info, "t,");
-        if(type&PT_FLIP) concatstring(info, "f,");
-        if(type&PT_COLLIDE) concatstring(info, "c,");
-        int len = strlen(info);
-        info[len-1] = info[len-1] == ',' ? ')' : '\0';
-        if(texname)
-        {
-            const char *title = strrchr(texname, '/');
-            if(title) concformatstring(info, ": %s", title+1);
-        }
+        const char *title = strrchr(texname, '/');
+        if(title) concformatstring(info, ": %s", title+1);
     }
-};
+}
 
 struct listparticle : particle
 {
@@ -570,8 +486,7 @@ inline void modifyblend<PT_TAPE>(const vec &o, int &blend)
 {
 }
 
-template<int T>
-static inline void genpos(const vec &o, const vec &d, float size, int grav, int ts, partvert *vs)
+void particlequad(const vec &o, float size, partvert *vs)
 {
     vec udir = vec(camup).sub(camright).mul(size);
     vec vdir = vec(camup).add(camright).mul(size);
@@ -581,8 +496,7 @@ static inline void genpos(const vec &o, const vec &d, float size, int grav, int 
     vs[3].pos = vec(o.x - vdir.x, o.y - vdir.y, o.z - vdir.z);
 }
 
-template<>
-inline void genpos<PT_TAPE>(const vec &o, const vec &d, float size, int ts, int grav, partvert *vs)
+void particletape(const vec &o, const vec &d, float size, partvert *vs)
 {
     vec dir1 = vec(d).sub(o), dir2 = vec(d).sub(camera1->o), c;
     c.cross(dir2, dir1).normalize().mul(size);
@@ -590,6 +504,18 @@ inline void genpos<PT_TAPE>(const vec &o, const vec &d, float size, int ts, int 
     vs[1].pos = vec(o.x-c.x, o.y-c.y, o.z-c.z);
     vs[2].pos = vec(o.x+c.x, o.y+c.y, o.z+c.z);
     vs[3].pos = vec(d.x+c.x, d.y+c.y, d.z+c.z);
+}
+
+template<int T>
+static inline void genpos(const vec &o, const vec &d, float size, int grav, int ts, partvert *vs)
+{
+    particlequad(o, size, vs);
+}
+
+template<>
+inline void genpos<PT_TAPE>(const vec &o, const vec &d, float size, int ts, int grav, partvert *vs)
+{
+    particletape(o, d, size, vs);
 }
 
 template<>
@@ -621,14 +547,19 @@ static const vec2 rotcoeffs[32][4] =
     ROTCOEFFS(24), ROTCOEFFS(25), ROTCOEFFS(26), ROTCOEFFS(27), ROTCOEFFS(28), ROTCOEFFS(29), ROTCOEFFS(30), ROTCOEFFS(31),
 };
 
-template<>
-inline void genrotpos<PT_PART>(const vec &o, const vec &d, float size, int grav, int ts, partvert *vs, int rot)
+void rotatedparticlequad(const vec &o, float size, partvert *vs, int rot)
 {
     const vec2 *coeffs = rotcoeffs[rot];
     vs[0].pos = vec(o).madd(camright, coeffs[0].x*size).madd(camup, coeffs[0].y*size);
     vs[1].pos = vec(o).madd(camright, coeffs[1].x*size).madd(camup, coeffs[1].y*size);
     vs[2].pos = vec(o).madd(camright, coeffs[2].x*size).madd(camup, coeffs[2].y*size);
     vs[3].pos = vec(o).madd(camright, coeffs[3].x*size).madd(camup, coeffs[3].y*size);
+}
+
+template<>
+inline void genrotpos<PT_PART>(const vec &o, const vec &d, float size, int grav, int ts, partvert *vs, int rot)
+{
+    rotatedparticlequad(o, size, vs, rot);
 }
 
 template<int T>
@@ -661,44 +592,89 @@ inline void seedpos<PT_TRAIL>(particleemitter &pe, const vec &o, const vec &d, i
     pe.extendbb(e, size);
 }
 
-template<int T>
-struct varenderer : partrenderer
+quadparticlerenderer::quadparticlerenderer(const char *texname, int type, int stain)
+    : partrenderer(texname, 3, type, stain), verts(NULL), parts(NULL), maxparts(0), numparts(0), lastupdate(-1), vbo(0)
 {
-    partvert *verts;
-    particle *parts;
-    int maxparts, numparts, lastupdate, rndmask;
-    GLuint vbo;
+}
+
+void quadparticlerenderer::cleanup()
+{
+    if(vbo) { glDeleteBuffers_(1, &vbo); vbo = 0; }
+}
+
+void quadparticlerenderer::init(int n)
+{
+    DELETEA(parts);
+    DELETEA(verts);
+    parts = new particle[n];
+    verts = new partvert[n*4];
+    maxparts = n;
+    numparts = 0;
+    lastupdate = -1;
+}
+
+void quadparticlerenderer::reset()
+{
+    numparts = 0;
+    lastupdate = -1;
+}
+
+int quadparticlerenderer::count()
+{
+    return numparts;
+}
+
+void quadparticlerenderer::genvbo()
+{
+    if(lastmillis == lastupdate && vbo) return;
+    lastupdate = lastmillis;
+
+    genverts();
+
+    if(!vbo) glGenBuffers_(1, &vbo);
+    gle::bindvbo(vbo);
+    glBufferData_(GL_ARRAY_BUFFER, maxparts*4*sizeof(partvert), NULL, GL_STREAM_DRAW);
+    glBufferSubData_(GL_ARRAY_BUFFER, 0, numparts*4*sizeof(partvert), verts);
+    gle::clearvbo();
+}
+
+void quadparticlerenderer::render()
+{
+    genvbo();
+
+    glBindTexture(GL_TEXTURE_2D, tex->id);
+
+    gle::bindvbo(vbo);
+    const partvert *ptr = 0;
+    gle::vertexpointer(sizeof(partvert), ptr->pos.v);
+    gle::texcoord0pointer(sizeof(partvert), ptr->tc.v);
+    gle::colorpointer(sizeof(partvert), ptr->color.v);
+    gle::enablevertex();
+    gle::enabletexcoord0();
+    gle::enablecolor();
+    gle::enablequads();
+
+    gle::drawquads(0, numparts);
+
+    gle::disablequads();
+    gle::disablevertex();
+    gle::disabletexcoord0();
+    gle::disablecolor();
+    gle::clearvbo();
+}
+
+template<int T>
+struct varenderer : quadparticlerenderer
+{
+    int rndmask;
 
     varenderer(const char *texname, int type, int stain = -1)
-        : partrenderer(texname, 3, type, stain),
-          verts(NULL), parts(NULL), maxparts(0), numparts(0), lastupdate(-1), rndmask(0), vbo(0)
+        : quadparticlerenderer(texname, type, stain), rndmask(0)
     {
         if(type & PT_HFLIP) rndmask |= 0x01;
         if(type & PT_VFLIP) rndmask |= 0x02;
         if(type & PT_ROT) rndmask |= 0x1F<<2;
         if(type & PT_RND4) rndmask |= 0x03<<5;
-    }
-
-    void cleanup()
-    {
-        if(vbo) { glDeleteBuffers_(1, &vbo); vbo = 0; }
-    }
-
-    void init(int n)
-    {
-        DELETEA(parts);
-        DELETEA(verts);
-        parts = new particle[n];
-        verts = new partvert[n*4];
-        maxparts = n;
-        numparts = 0;
-        lastupdate = -1;
-    }
-
-    void reset()
-    {
-        numparts = 0;
-        lastupdate = -1;
     }
 
     void resettracked(physent *owner)
@@ -710,11 +686,6 @@ struct varenderer : partrenderer
             if(!owner || (p->owner == owner)) p->fade = -1;
         }
         lastupdate = -1;
-    }
-
-    int count()
-    {
-        return numparts;
     }
 
     bool haswork()
@@ -813,7 +784,7 @@ struct varenderer : partrenderer
         else genpos<T>(o, d, p->size, ts, p->gravity, vs);
     }
 
-    virtual void genverts()
+    void genverts() override
     {
         loopi(numparts)
         {
@@ -833,51 +804,11 @@ struct varenderer : partrenderer
             else genverts(p, vs, (p->flags&0x80)!=0);
         }
     }
-
-    void genvbo()
-    {
-        if(lastmillis == lastupdate && vbo) return;
-        lastupdate = lastmillis;
-
-        genverts();
-
-        if(!vbo) glGenBuffers_(1, &vbo);
-        gle::bindvbo(vbo);
-        glBufferData_(GL_ARRAY_BUFFER, maxparts*4*sizeof(partvert), NULL, GL_STREAM_DRAW);
-        glBufferSubData_(GL_ARRAY_BUFFER, 0, numparts*4*sizeof(partvert), verts);
-        gle::clearvbo();
-    }
-
-    void render()
-    {
-        genvbo();
-
-        glBindTexture(GL_TEXTURE_2D, tex->id);
-
-        gle::bindvbo(vbo);
-        const partvert *ptr = 0;
-        gle::vertexpointer(sizeof(partvert), ptr->pos.v);
-        gle::texcoord0pointer(sizeof(partvert), ptr->tc.v);
-        gle::colorpointer(sizeof(partvert), ptr->color.v);
-        gle::enablevertex();
-        gle::enabletexcoord0();
-        gle::enablecolor();
-        gle::enablequads();
-
-        gle::drawquads(0, numparts);
-
-        gle::disablequads();
-        gle::disablevertex();
-        gle::disabletexcoord0();
-        gle::disablecolor();
-        gle::clearvbo();
-    }
 };
 typedef varenderer<PT_PART> quadrenderer;
 typedef varenderer<PT_TAPE> taperenderer;
 typedef varenderer<PT_TRAIL> trailrenderer;
 
-#include "bulletimpact.h"
 #include "explosion.h"
 #include "lensflare.h"
 #include "lightning.h"
@@ -946,10 +877,10 @@ static partrenderer *parts[] =
     &metervs,                                                                                                   // meter vs.
     new hazeRenderer("sauerract/particle/haze.png", PT_HAZE|PT_PART|PT_FEW|PT_SOFT|PT_LERP|PT_SCROLL|PT_FADE),  // heat haze (noise)
     new hazeRenderer("sauerract/particle/muzzlehaze.jpg", PT_HAZE|PT_PART|PT_FEW|PT_FLIP|PT_TRACK|PT_LERP),     // heat haze (muzzle flash)
-    &impactsparks,
-    &impactchips,
-    &impactplumes,
-    &impacttintedplumes,
+    &renderer::impactfx::getParticleRenderer(renderer::impactfx::ParticleRenderer::Sparks),
+    &renderer::impactfx::getParticleRenderer(renderer::impactfx::ParticleRenderer::Fragments),
+    &renderer::impactfx::getParticleRenderer(renderer::impactfx::ParticleRenderer::Smoke),
+    &renderer::impactfx::getParticleRenderer(renderer::impactfx::ParticleRenderer::TintedSmoke),
     &flares                                                                                                     // lens flares - must be done last
 };
 
@@ -975,7 +906,7 @@ void initparticles()
 
 void clearparticles()
 {
-    bulletimpactparticles.setsize(0);
+    renderer::impactfx::clear();
     loopi(sizeof(parts)/sizeof(parts[0])) parts[i]->reset();
     clearparticleemitters();
 }
@@ -1520,7 +1451,7 @@ void updateparticles()
     if(regenemitters) addparticleemitters();
 
     if(minimized) { canemit = false; return; }
-    updatebulletimpactparticles();
+    renderer::impactfx::update();
 
     if(lastmillis - lastemitframe >= emitmillis)
     {

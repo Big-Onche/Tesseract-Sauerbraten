@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		4C5A02456D0041A1B5011010 /* impactfx.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011011 /* impactfx.cpp */; };
 		4C5A02456D0041A1B5011001 /* skylight.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011002 /* skylight.cpp */; };
 		B94198C309207E810029DAD1 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1058C7A1FEA54F0111CA2CBB /* Cocoa.framework */; };
 		B94198C409207E810029DAD1 /* OpenGL.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B2F67ED704C74A3F00A80002 /* OpenGL.framework */; };
@@ -80,6 +81,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		4C5A02456D0041A1B5011011 /* impactfx.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = impactfx.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011012 /* impactfx.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = impactfx.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011013 /* particlerenderer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = particlerenderer.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011002 /* skylight.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = skylight.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011003 /* skylight.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = skylight.h; sourceTree = "<group>"; };
 		089C165DFE840E0CC02AAC07 /* English */ = {isa = PBXFileReference; fileEncoding = 10; lastKnownFileType = text.plist.strings; name = English; path = English.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -294,6 +298,8 @@
 			children = (
 				4C5A02456D0041A1B5011002 /* skylight.cpp */,
 				4C5A02456D0041A1B5011003 /* skylight.h */,
+				4C5A02456D0041A1B5011011 /* impactfx.cpp */,
+				4C5A02456D0041A1B5011012 /* impactfx.h */,
 			);
 			name = renderer;
 			path = ../renderer;
@@ -383,6 +389,7 @@
 				D1FCB11018832B7500AFC227 /* renderlights.cpp */,
 				D1FCB11118832B7500AFC227 /* rendermodel.cpp */,
 				D1FCB11218832B7500AFC227 /* renderparticles.cpp */,
+				4C5A02456D0041A1B5011013 /* particlerenderer.h */,
 				D1FCB11318832B7500AFC227 /* rendersky.cpp */,
 				D1FCB11418832B7500AFC227 /* rendertext.cpp */,
 				D1FCB11518832B7500AFC227 /* renderva.cpp */,
@@ -551,6 +558,7 @@
 				D1FCB16118832B7500AFC227 /* renderparticles.cpp in Sources */,
 				D1FCB16218832B7500AFC227 /* rendersky.cpp in Sources */,
 				4C5A02456D0041A1B5011001 /* skylight.cpp in Sources */,
+				4C5A02456D0041A1B5011010 /* impactfx.cpp in Sources */,
 				D1FCB16318832B7500AFC227 /* rendertext.cpp in Sources */,
 				D1FCB16418832B7500AFC227 /* renderva.cpp in Sources */,
 				D1FCB16518832B7500AFC227 /* server.cpp in Sources */,
