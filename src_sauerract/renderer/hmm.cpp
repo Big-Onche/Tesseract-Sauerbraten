@@ -4091,18 +4091,17 @@ namespace renderer
                 return;
             }
             const profilesample &frame = lastprofile;
-            conoutf(CON_INFO, "HMM world triangles: G-buffer %llu (%llu instanced, %llu boundary), "
-                    "depth prepass %llu (%llu instanced, %llu boundary)",
-                    (unsigned long long)frame.maintris, (unsigned long long)frame.maininstancetris, (unsigned long long)frame.mainboundarytris,
-                    (unsigned long long)frame.depthtris, (unsigned long long)frame.depthinstancetris, (unsigned long long)frame.depthboundarytris);
-            conoutf(CON_INFO, "HMM world shadow triangles: %llu (%llu instanced, %llu boundary), %llu shadow draw calls",
-                    (unsigned long long)frame.shadowtris, (unsigned long long)frame.shadowinstancetris, (unsigned long long)frame.shadowboundarytris,
-                    (unsigned long long)frame.shadowdraws);
-            conoutf(CON_INFO, "HMM instances submitted / group-culled: G-buffer %llu / %llu (%llu drawn flat), "
-                    "depth %llu / %llu, shadows %llu / %llu",
-                    (unsigned long long)frame.maininstances, (unsigned long long)frame.mainculled, (unsigned long long)frame.flatinstances,
-                    (unsigned long long)frame.depthinstances, (unsigned long long)frame.depthculled,
-                    (unsigned long long)frame.shadowinstances, (unsigned long long)frame.shadowculled);
+            conoutf(CON_INFO, "HMM world triangles: G-buffer %s (%s instanced, %s boundary), depth prepass %s (%s instanced, %s boundary)",
+                    std::to_string(frame.maintris).c_str(), std::to_string(frame.maininstancetris).c_str(),
+                    std::to_string(frame.mainboundarytris).c_str(), std::to_string(frame.depthtris).c_str(),
+                    std::to_string(frame.depthinstancetris).c_str(), std::to_string(frame.depthboundarytris).c_str());
+            conoutf(CON_INFO, "HMM world shadow triangles: %s (%s instanced, %s boundary), %s shadow draw calls",
+                    std::to_string(frame.shadowtris).c_str(), std::to_string(frame.shadowinstancetris).c_str(),
+                    std::to_string(frame.shadowboundarytris).c_str(), std::to_string(frame.shadowdraws).c_str());
+            conoutf(CON_INFO, "HMM instances submitted / group-culled: G-buffer %s / %s (%s drawn flat), depth %s / %s, shadows %s / %s",
+                    std::to_string(frame.maininstances).c_str(), std::to_string(frame.mainculled).c_str(), std::to_string(frame.flatinstances).c_str(),
+                    std::to_string(frame.depthinstances).c_str(), std::to_string(frame.depthculled).c_str(),
+                    std::to_string(frame.shadowinstances).c_str(), std::to_string(frame.shadowculled).c_str());
             conoutf(CON_INFO, "shadow updates: %d local faces/maps, %d sun cascades, local face cache %d hits / %d misses",
                     frame.localfaces, frame.cascades, frame.cachehits, frame.cachemisses);
             if(!lastgputiming)
