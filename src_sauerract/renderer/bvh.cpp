@@ -3,6 +3,7 @@
 #include "bvh.h"
 
 #include <stddef.h>
+#include <cmath>
 
 extern GLuint hdrfbo;
 
@@ -49,11 +50,11 @@ namespace renderer
             float a[3];
             uint surface;
             float edge1[3];
-            uint reserved0;
+            uint collisionResponse;
             float edge2[3];
             uint blas;
             float basea[3];
-            uint reserved1;
+            uint collisionEscape;
             float baseedge1[3];
             uint reserved2;
             float baseedge2[3];
@@ -80,7 +81,7 @@ namespace renderer
                       "GPUMaterial std430 offsets changed");
         static_assert(offsetof(GPUNode, data0) == 12 && offsetof(GPUNode, bmax) == 16 && offsetof(GPUNode, data1) == 28,
                       "GPUNode std430 offsets changed");
-        static_assert(offsetof(GPUTriangle, surface) == 12 && offsetof(GPUTriangle, edge1) == 16 && offsetof(GPUTriangle, reserved0) == 28 &&
+        static_assert(offsetof(GPUTriangle, surface) == 12 && offsetof(GPUTriangle, edge1) == 16 && offsetof(GPUTriangle, collisionResponse) == 28 &&
                           offsetof(GPUTriangle, edge2) == 32 && offsetof(GPUTriangle, basea) == 48 &&
                           offsetof(GPUTriangle, baseedge1) == 64 && offsetof(GPUTriangle, baseedge2) == 80,
                       "GPUTriangle std430 offsets changed");
@@ -374,9 +375,10 @@ namespace renderer
                     destination.baseedge2[k] = destination.edge2[k];
                 }
                 destination.surface = source.surface;
-                destination.reserved0 = 0;
+                destination.collisionResponse = ~0u;
                 destination.blas = 0;
-                destination.reserved1 = destination.reserved2 = destination.reserved3 = 0;
+                destination.collisionEscape = ~0u;
+                destination.reserved2 = destination.reserved3 = 0;
                 GPUTriangleUV &triangleUV = record.triangleUVs[i];
                 triangleUV.texcoord[0][0] = a.tc.x; triangleUV.texcoord[0][1] = a.tc.y;
                 triangleUV.texcoord[1][0] = b.tc.x; triangleUV.texcoord[1][1] = b.tc.y;
@@ -457,13 +459,20 @@ namespace renderer
             gpuMaterials.shrink(0);
             if(gpuTriangles.empty()) return;
             resizevector(gpuMaterials, int(maximumSurface + 1));
+            vector<uint> collisionResponses;
+            resizevector(collisionResponses, gpuMaterials.length());
             loopv(gpuMaterials)
             {
+                collisionResponses[i] = ~0u;
                 GPUMaterial &material = gpuMaterials[i];
                 memset(&material, 0, sizeof(material));
                 material.specular = -1.0f;
                 if(!vslots.inrange(i) || !vslots[i] || !vslots[i]->slot) continue;
                 const VSlot &vslot = *vslots[i];
+                const float *response = findmaterialparam(vslot, "particlecollision");
+                if(response && std::isfinite(response[0]) && std::isfinite(response[1]))
+                    collisionResponses[i] = uint(clamp(response[0], 0.0f, 1.0f)*65534.0f + 0.5f) |
+                                            (uint(clamp(response[1], 0.0f, 1.0f)*65534.0f + 0.5f)<<16);
                 Slot &slot = *vslot.slot;
                 GLuint64 diffuseHandle = materialhandle(findmaterialtexture(slot, TEX_DIFFUSE));
                 GLuint64 glowHandle = materialhandle(findmaterialtexture(slot, TEX_GLOW));
@@ -486,6 +495,20 @@ namespace renderer
                     material.emission[1] = vslot.glowcolor.y;
                     material.emission[2] = vslot.glowcolor.z;
                 }
+            }
+            loopv(gpuTriangles) gpuTriangles[i].collisionResponse = collisionResponses[gpuTriangles[i].surface];
+        }
+
+        static void linkcollisionnodes(uint index, uint escape)
+        {
+            GPUNode &node = gpuNodes[index];
+            // Leaves keep their triangle count. Only the first triangle carries the escape link.
+            if(node.data0&LEAF_BIT) gpuTriangles[node.data0&~LEAF_BIT].collisionEscape = escape;
+            else
+            {
+                node.data1 = escape;
+                linkcollisionnodes(node.data0, node.data0 + 1u);
+                linkcollisionnodes(node.data0 + 1u, escape);
             }
         }
 
@@ -642,6 +665,7 @@ namespace renderer
                 ASSERT(gpuNodes[i].data0 + 1 < uint(gpuNodes.length()));
             }
 
+            if(!activeRecords.empty()) linkcollisionnodes(tlasRoot, ~0u);
             buildmaterials();
 
             stats.triangles = uint(gpuTriangles.length());
@@ -685,11 +709,21 @@ namespace renderer
             loopi(4) glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, NODE_BINDING + i, buffers[i]);
         }
 
+        void bindcollision()
+        {
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, NODE_BINDING, buffers[0]);
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, TRIANGLE_BINDING, buffers[1]);
+        }
+
         bool ready() { return bvh && sceneReady; }
         unsigned int generation() { return stats.generation; }
         unsigned int root() { return tlasRoot; }
         unsigned int stacksize() { return traversalStackSize; }
         unsigned int materialcount() { return uint(gpuMaterials.length()); }
+        unsigned long long collisionbytes()
+        {
+            return ready() ? size_t(gpuNodes.length())*sizeof(GPUNode) + size_t(gpuTriangles.length())*sizeof(GPUTriangle) : 0;
+        }
 
         static void settingchanged()
         {

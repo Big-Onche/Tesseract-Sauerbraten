@@ -1,5 +1,6 @@
 #include "../engine/engine.h"
 #include "particles.h"
+#include "bvh.h"
 
 #include <stddef.h>
 #include <cmath>
@@ -15,31 +16,59 @@ namespace renderer
 {
     namespace particles
     {
-        static_assert(alignof(GPUParticle) == 16 && sizeof(GPUParticle) == 64, "Invalid std430 particle stride");
+        static_assert(alignof(GPUParticle) == 16 && sizeof(GPUParticle) == 80, "Invalid std430 particle stride");
         static_assert(offsetof(GPUParticle, position) == 0 && offsetof(GPUParticle, age) == 12, "Invalid particle position or age offset");
         static_assert(offsetof(GPUParticle, velocity) == 16 && offsetof(GPUParticle, lifetime) == 28, "Invalid velocity or lifetime offset");
         static_assert(offsetof(GPUParticle, color) == 32, "Invalid particle color offset");
         static_assert(offsetof(GPUParticle, size) == 48 && offsetof(GPUParticle, rotation) == 52, "Invalid size or rotation offset");
         static_assert(offsetof(GPUParticle, material) == 56 && offsetof(GPUParticle, flags) == 60, "Invalid material or flags offset");
+        static_assert(offsetof(GPUParticle, generation) == 64 && offsetof(GPUParticle, contactrevision) == 76, "Invalid particle state offset");
 
 
-        enum Buffer { POOL, ALIVE_A, ALIVE_B, DEAD, COUNTERS, REQUESTS, DISPATCH, KEYS, SORTED, DRAW, MATERIALS, EMITTERS, STATS, NUM_BUFFERS };
+        enum Buffer { POOL, ALIVE_A, ALIVE_B, DEAD, COUNTERS, REQUESTS, DISPATCH, KEYS, SORTED, DRAW, MATERIALS, EMITTERS, STATS, ENVIRONMENT,
+                      NUM_BUFFERS };
         enum { POOL_BINDING, SOURCE_BINDING, DEST_BINDING, DEAD_BINDING, COUNTER_BINDING, EXTRA_BINDING, MATERIAL_BINDING, EMITTER_BINDING,
-               NUM_BINDINGS };
+               NUM_BINDINGS, WORLD_BINDINGS = worldbvh::TRIANGLE_BINDING + 1, ENVIRONMENT_BINDING = 0 };
         enum { MIN_CAPACITY = 1024, MAX_WORKGROUP_SIZE = 256, MAX_REQUESTS = 8192, MAX_MATERIALS = 64, MAX_EMITTERS = 64,
-               MAX_INSTANCES = 256, LEGACY_BATCHES = 32, DEPTH_BINS = 16, CURVE_SAMPLES = 32 };
+               MAX_INSTANCES = 256, LEGACY_BATCHES = 32, DEPTH_BINS = 16, CURVE_SAMPLES = 32, MAX_COLLISION_EVENTS = 2048 };
         enum { BLEND_ALPHA, BLEND_ADDITIVE, BLEND_MULTIPLY };
         enum { BILLBOARD_CAMERA, BILLBOARD_VELOCITY, BILLBOARD_DIRECTIONAL, BILLBOARD_STRETCHED, BILLBOARD_SEGMENT, BILLBOARD_TRAIL };
         enum { SHAPE_POINT, SHAPE_SPHERE, SHAPE_BOX, SHAPE_CONE };
+        enum { COLLISION_OFF, COLLISION_SCREEN, COLLISION_WORLD, COLLISION_HYBRID, COLLISION_UNSET };
         // The low 20 bits hold the emitter ID, draw batch and legacy atlas/rotation bits.
         enum : uint32_t { LEGACY = 1u << 20, INSTANT = 1u << 21, ROTATE = 1u << 23 };
         static_assert(END_BATCHES == LEGACY_BATCHES + MAX_MATERIALS && PART_LENS_FLARE < LEGACY_BATCHES &&
                       MAX_EMITTERS <= 64 && END_BATCHES <= 128, "Invalid particle flag or batch layout");
 
-        struct PoolCounters
+        struct alignas(16) CollisionEvent
         {
-            uint32_t alive[2], dead, dropped, draws;
+            uint32_t particle, generation, emitter, material;
+            float position[3], energy;
+            float normal[3], flags;
+            float incoming[3], padding0;
+            float outgoing[3], padding1;
+        };
+
+        struct PoolStats
+        {
+            uint32_t alive[2], dead, dropped, draws, queries, intersections, sleeping, events, droppedevents;
+        };
+
+        struct alignas(16) PoolCounters
+        {
+            PoolStats stats;
+            uint32_t padding[2];
             uint32_t bins[END_BATCHES * DEPTH_BINS], offsets[END_BATCHES * DEPTH_BINS];
+            CollisionEvent events[MAX_COLLISION_EVENTS];
+        };
+
+        struct alignas(16) GPUEnvironment
+        {
+            float gravity[3], time;
+            float wind[3], windstrength;
+            float windturbulence, timestep, padding[2];
+            int32_t steps, maxsteps, enabled, collisiondebug;
+            uint32_t collisionmodes, worldroot, worldrevision, padding2;
         };
 
         struct alignas(16) QueuedEmission
@@ -75,6 +104,13 @@ namespace renderer
             float lifetime[2], size[2];
             float rotation[2], angularvelocity[2];
             float color[3], opacity;
+            float mass, drag, angulardrag, buoyancy;
+            float windinfluence, turbulence, turbulencescale, turbulencespeed;
+            float terminalvelocity, maxvelocity, gravityinfluence, surfaceinfluence;
+            float externalforce[3], sleepdelay;
+            float collisionradius, restitution, friction, sleepvelocity;
+            uint32_t physics, collisionmode, maxbounces, maxcollisionsperstep;
+            uint32_t continuouscollision, killoncollision, stickoncollision, collisionevents;
             CurveSample curve[CURVE_SAMPLES];
         };
 
@@ -88,18 +124,22 @@ namespace renderer
             uint32_t count, instancecount, first, baseinstance;
         };
 
-        static_assert(sizeof(PoolCounters) == (5 + 2 * END_BATCHES * DEPTH_BINS) * 4 &&
-                      offsetof(PoolCounters, bins) == 20, "Invalid std430 counter layout");
+        static_assert(sizeof(CollisionEvent) == 80 && offsetof(CollisionEvent, outgoing) == 64 && sizeof(PoolStats) == 40 &&
+                      offsetof(PoolCounters, bins) == 48 && offsetof(PoolCounters, events) == 48 + 8 * END_BATCHES * DEPTH_BINS,
+                      "Invalid std430 counters or collision events layout");
+        static_assert(sizeof(GPUEnvironment) == 80 && offsetof(GPUEnvironment, steps) == 48 && offsetof(GPUEnvironment, collisionmodes) == 64,
+                      "Invalid std140 environment layout");
         static_assert(sizeof(QueuedEmission) == 96 && offsetof(QueuedEmission, direction) == 16 &&
                       offsetof(QueuedEmission, color) == 32 && offsetof(QueuedEmission, angles) == 48 &&
                       offsetof(QueuedEmission, material) == 64 && offsetof(QueuedEmission, end) == 80, "Invalid std430 emission layout");
         static_assert(sizeof(GPUMaterial) == 64 && offsetof(GPUMaterial, emissive) == 16 && offsetof(GPUMaterial, blend) == 32 &&
                       offsetof(GPUMaterial, animationrate) == 48, "Invalid std430 material layout");
         static_assert(sizeof(CurveSample) == 32 && offsetof(CurveSample, alpha) == 16 && offsetof(CurveSample, distance) == 28 &&
-                      sizeof(GPUEmitter) == 112 + CURVE_SAMPLES * sizeof(CurveSample) && offsetof(GPUEmitter, shape) == 12 &&
+                      sizeof(GPUEmitter) == 224 + CURVE_SAMPLES * sizeof(CurveSample) && offsetof(GPUEmitter, shape) == 12 &&
                       offsetof(GPUEmitter, direction) == 16 && offsetof(GPUEmitter, extents) == 32 && offsetof(GPUEmitter, velocity) == 48 &&
                       offsetof(GPUEmitter, lifetime) == 64 && offsetof(GPUEmitter, rotation) == 80 && offsetof(GPUEmitter, color) == 96 &&
-                      offsetof(GPUEmitter, curve) == 112, "Invalid std430 emitter layout");
+                      offsetof(GPUEmitter, mass) == 112 && offsetof(GPUEmitter, physics) == 192 &&
+                      offsetof(GPUEmitter, curve) == 224, "Invalid std430 emitter layout");
         static_assert(sizeof(DispatchCommand) == 16 && offsetof(DispatchCommand, z) == 8, "Invalid indirect dispatch layout");
         static_assert(sizeof(DrawCommand) == 16 && offsetof(DrawCommand, instancecount) == 4 && offsetof(DrawCommand, baseinstance) == 12,
                       "Invalid indirect draw layout");
@@ -205,30 +245,36 @@ namespace renderer
 
         enum { INITIALIZE, SPAWN, PREPARE, SIMULATE, DRAW_COMMANDS, SCATTER, NUM_KERNELS };
         static const char * const sourcenames[] = { "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "vertex",
-                                                   "fragment" };
-        enum { SHARED_SOURCE = 0, FIRST_KERNEL_SOURCE, VERTEX_SOURCE = FIRST_KERNEL_SOURCE + NUM_KERNELS, FRAGMENT_SOURCE, NUM_SOURCES };
+                                                   "fragment", "collisiondebugvertex", "collisiondebugfragment" };
+        enum { SHARED_SOURCE = 0, FIRST_KERNEL_SOURCE, VERTEX_SOURCE = FIRST_KERNEL_SOURCE + NUM_KERNELS, FRAGMENT_SOURCE,
+               DEBUG_VERTEX_SOURCE, DEBUG_FRAGMENT_SOURCE, NUM_SOURCES };
         static_assert(sizeof(sourcenames) / sizeof(sourcenames[0]) == NUM_SOURCES, "Invalid particle shader stage list");
         static char *sources[NUM_SOURCES] = {};
-        static GLuint buffers[NUM_BUFFERS] = {}, kernels[NUM_KERNELS] = {}, drawprogram = 0, vao = 0;
+        static GLuint buffers[NUM_BUFFERS] = {}, kernels[NUM_KERNELS] = {}, drawprogram = 0, debugprogram = 0, vao = 0, collisionqueries[2] = {};
         static struct
         {
             GLint poolcapacity, spawnside, requestcount, requestedparticles, prepareside, maxdispatchgroups, simulateside, deltatime, scatterSide;
             GLint sortcamera, sortdirection, legacylimit, fewlimit, viewprojection, right, up, ldrscale, batch, camera, fogcolor, fogdensity;
             GLint depthprojection;
             GLint radialfog, depthscale, depthformat, multisample, soft, brightness;
+            GLint collisionview, collisionworld, collisionviewport, collisiondepthscale, collisiondepthmode, debugview, debugscale;
         } uniforms;
         static QueuedEmission requests[MAX_REQUESTS] = {};
         static int capacity = 0, workgroupsize = 0, maxdispatchgroups = 0, aliveside = 0, numrequests = 0;
         static uint32_t requestedparticles = 0;
         static unsigned long long submittedrequests = 0, droppedcpu = 0, legacyoverflow = 0;
         static double simulationtime = 0, batchuntil[END_BATCHES] = {};
+        static double physicsclock = 0, collisionuntil[COLLISION_HYBRID + 1] = {};
+        static int physicsphase = 0, physicshz = 0;
         static bool batchinstant[END_BATCHES] = {};
-        static bool shadersready = false, submitted = false;
+        static bool shadersready = false, submitted = false, worldcollisioncapable = false;
+        static bool collisiondebugframe = false, collisionworldwarning = false;
         static PFNGLFENCESYNCPROC fenceSync = NULL;
         static PFNGLCLIENTWAITSYNCPROC clientWaitSync = NULL;
         static PFNGLDELETESYNCPROC deleteSync = NULL;
         static GLsync statsfence = NULL;
-        static uint32_t stats[5] = {};
+        static PoolStats stats = {};
+        static bool collisionstatsrequested = false, collisionstatspending = false, collisiontimed = false;
         static int lastupdate = 0;
 
         static void releasepool();
@@ -238,6 +284,19 @@ namespace renderer
         VARFP(gpuparticles, 0, 0, 1, reinitialize());
         VARFP(gpuparticlesmax, MIN_CAPACITY, 262144, 4194304, { if(gpuparticles) reinitialize(); });
         VARFP(gpuparticlesdebug, 0, 0, 1, { if(gpuparticlesdebug && shadersready) report(); });
+        VARP(gpuphysics, 0, 1, 1);
+        VARP(gpuphysicshz, 30, 60, 240);
+        VARP(gpuphysicsmaxsubsteps, 1, 4, 16);
+        VARP(gpuparticlecollisions, 0, 1, 1);
+        VARP(gpuparticlecollisiondebug, 0, 0, 1);
+        FVARP(gpuparticlegravityx, -10000, 0, 10000);
+        FVARP(gpuparticlegravityy, -10000, 0, 10000);
+        FVARP(gpuparticlegravityz, -10000, -9.81f, 10000);
+        FVARP(gpuparticlewindx, -1, 1, 1);
+        FVARP(gpuparticlewindy, -1, 0, 1);
+        FVARP(gpuparticlewindz, -1, 0, 1);
+        FVARP(gpuparticlewindstrength, 0, 0, 10000);
+        FVARP(gpuparticlewindturbulence, 0, 0, 10000);
 
         static void gpuparticleshader(char *name, char *source)
         {
@@ -255,8 +314,8 @@ namespace renderer
         static Limits querylimits()
         {
             Limits limits = {};
-            if(!shadersready || !glcomputeversion || !hasSSBO || !glMemoryBarrier_ || !glDispatchComputeIndirect_ || !glDrawArraysIndirect_ ||
-               !glBindBufferBase_ || !glBindBufferRange_ || !glGetIntegeri_v_ || !glGetInteger64v_ || !glGetInteger64i_v_ ||
+            if(!shadersready || !glcomputeversion || !hasSSBO || !hasUBO || !glMemoryBarrier_ || !glDispatchComputeIndirect_ ||
+               !glDrawArraysIndirect_ || !glBindBufferBase_ || !glBindBufferRange_ || !glGetIntegeri_v_ || !glGetInteger64v_ || !glGetInteger64i_v_ ||
                !glGenVertexArrays_ || !glBindVertexArray_ || !glDeleteVertexArrays_ || !glEnablei_ || !glDisablei_ ||
                !glBlendFuncSeparatei_ || !glBlendEquationSeparatei_) return limits;
 
@@ -325,11 +384,16 @@ namespace renderer
                 kernels[i] = 0;
             }
             if(drawprogram) glDeleteProgram_(drawprogram);
+            if(debugprogram) glDeleteProgram_(debugprogram);
+            if(collisionqueries[0]) glDeleteQueries_(2, collisionqueries);
+            collisionqueries[0] = collisionqueries[1] = 0;
             if(vao) glDeleteVertexArrays_(1, &vao);
-            drawprogram = vao = 0;
+            drawprogram = debugprogram = vao = 0;
             capacity = workgroupsize = maxdispatchgroups = aliveside = 0;
             clearpending();
             submitted = false;
+            worldcollisioncapable = collisiondebugframe = collisionworldwarning = false;
+            collisionstatsrequested = collisionstatspending = collisiontimed = false;
         }
 
         void cleanup()
@@ -434,7 +498,7 @@ namespace renderer
             {
                 GLint name;
                 GLint64EXT offset, size;
-            } previous[NUM_BINDINGS] = {};
+            } previous[WORLD_BINDINGS] = {};
             GLint program = 0, generic = 0;
             int count;
 
@@ -484,6 +548,7 @@ namespace renderer
                 if(!checkerror("Saving GL bindings")) return false;
                 glUseProgram_(kernels[INITIALIZE]);
                 glUniform1i_(uniforms.poolcapacity, slots);
+                bindbuffer(POOL_BINDING, POOL);
                 bindbuffer(DEST_BINDING, DRAW);
                 bindbuffer(DEAD_BINDING, DEAD);
                 bindbuffer(COUNTER_BINDING, COUNTERS);
@@ -499,6 +564,10 @@ namespace renderer
             submitted = false;
             lastupdate = lastmillis;
             simulationtime = 0;
+            physicsclock = 0;
+            physicsphase = physicshz = 0;
+            collisiondebugframe = false;
+            memset(collisionuntil, 0, sizeof(collisionuntil));
             memset(batchuntil, 0, sizeof(batchuntil));
             memset(batchinstant, 0, sizeof(batchinstant));
             return checkerror("Restoring GL bindings");
@@ -514,15 +583,17 @@ namespace renderer
 
             const char *computeversion = glcomputeversion >= 430 ? "#version 430\n" :
                 "#version 420\n#extension GL_ARB_compute_shader : require\n#extension GL_ARB_shader_storage_buffer_object : require\n";
-            defformatstring(defines, "#define GPU_PARTICLE_WORKGROUP_SIZE %d\n#define BATCH_COUNT %d\n#define DEPTH_BINS %d\n"
-                                     "#define CURVE_SAMPLES %d\n#define LEGACY_STREAK %du\n#define LEGACY_ICON %du\n#define LEGACY_ICON_GREY %du\n"
-                                     "#define LEGACY_BATCHES %d\n#define LEGACY_FEW_MASK %uu\n",
-                            workgroupsize, END_BATCHES, DEPTH_BINS, CURVE_SAMPLES, PART_STREAK, PART_HUD_ICON, PART_HUD_ICON_GREY, LEGACY_BATCHES,
-                            (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY));
+            char defines[512];
+            formatstring(defines, "#define GPU_PARTICLE_WORKGROUP_SIZE %d\n#define BATCH_COUNT %d\n#define DEPTH_BINS %d\n"
+                                  "#define CURVE_SAMPLES %d\n#define LEGACY_STREAK %du\n#define LEGACY_ICON %du\n#define LEGACY_ICON_GREY %du\n"
+                                  "#define LEGACY_BATCHES %d\n#define LEGACY_FEW_MASK %uu\n#define COLLISION_EVENT_CAPACITY %d\n",
+                         workgroupsize, END_BATCHES, DEPTH_BINS, CURVE_SAMPLES, PART_STREAK, PART_HUD_ICON, PART_HUD_ICON_GREY, LEGACY_BATCHES,
+                         (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY), MAX_COLLISION_EVENTS);
             loopi(NUM_KERNELS)
             {
                 int source = FIRST_KERNEL_SOURCE + i;
-                const char *parts[] = { computeversion, defines, sources[SHARED_SOURCE], sources[source] };
+                const char *worlddefines = i == SIMULATE && worldcollisioncapable ? "#define WORLD_COLLISION 1\n" : "";
+                const char *parts[] = { computeversion, defines, worlddefines, sources[SHARED_SOURCE], sources[source] };
                 kernels[i] = compilecomputeprogram(sourcenames[source], parts, sizeof(parts) / sizeof(parts[0]));
                 if(!kernels[i]) return false;
             }
@@ -534,6 +605,11 @@ namespace renderer
             drawprogram = compilerawgraphicsprogram("gpuparticle_billboards", vertex, sizeof(vertex) / sizeof(vertex[0]),
                                                     fragment, sizeof(fragment) / sizeof(fragment[0]));
             if(!drawprogram) return false;
+            const char *debugvertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[DEBUG_VERTEX_SOURCE] };
+            const char *debugfragment[] = { fragment[0], sources[DEBUG_FRAGMENT_SOURCE] };
+            debugprogram = compilerawgraphicsprogram("gpuparticle_collision_debug", debugvertex, sizeof(debugvertex) / sizeof(debugvertex[0]),
+                                                     debugfragment, sizeof(debugfragment) / sizeof(debugfragment[0]));
+            if(!debugprogram) return false;
 
             const struct
             {
@@ -552,6 +628,13 @@ namespace renderer
                 { kernels[SIMULATE], "deltaTime", uniforms.deltatime },
                 { kernels[SIMULATE], "sortCamera", uniforms.sortcamera },
                 { kernels[SIMULATE], "sortDirection", uniforms.sortdirection },
+                { kernels[SIMULATE], "collisionViewProjection", uniforms.collisionview },
+                { kernels[SIMULATE], "collisionWorld", uniforms.collisionworld },
+                { kernels[SIMULATE], "collisionViewport", uniforms.collisionviewport },
+                { kernels[SIMULATE], "collisionDepthScale", uniforms.collisiondepthscale },
+                { kernels[SIMULATE], "collisionDepthMode", uniforms.collisiondepthmode },
+                { debugprogram, "debugViewProjection", uniforms.debugview },
+                { debugprogram, "debugScale", uniforms.debugscale },
                 { kernels[DRAW_COMMANDS], "legacyLimit", uniforms.legacylimit },
                 { kernels[DRAW_COMMANDS], "fewLimit", uniforms.fewlimit },
                 { kernels[SCATTER], "aliveSide", uniforms.scatterSide },
@@ -768,7 +851,55 @@ namespace renderer
             return true;
         }
 
-        static bool emitterproperty(EmitterDefinition &entry, const Definitions &registry, const std::string &key, const Arguments &args)
+        static bool physicsproperty(GPUEmitter &e, uint32_t &collision, const std::string &key, const Arguments &args)
+        {
+            if(key == "externalforce") return numbers(args, e.externalforce, 3, -10000, 10000);
+            if(key == "collision") return args.size() == 1 && integer(args[0], collision, 0, 1);
+            if(key == "collisionmode")
+            {
+                if(namedvalue(args, e.collisionmode, { "off", "screen", "world", "hybrid" })) return true;
+                return args.size() == 1 && integer(args[0], e.collisionmode, COLLISION_OFF, COLLISION_HYBRID);
+            }
+
+            static const struct
+            {
+                const char *name;
+                float GPUEmitter::*field;
+                float minimum, maximum;
+            } scalars[] =
+            {
+                { "mass", &GPUEmitter::mass, 0.001f, 10000 }, { "drag", &GPUEmitter::drag, 0, 1000 },
+                { "angulardrag", &GPUEmitter::angulardrag, 0, 1000 }, { "buoyancy", &GPUEmitter::buoyancy, 0, 10000 },
+                { "windinfluence", &GPUEmitter::windinfluence, 0, 100 }, { "gravityinfluence", &GPUEmitter::gravityinfluence, 0, 100 },
+                { "turbulence", &GPUEmitter::turbulence, 0, 10000 }, { "turbulencescale", &GPUEmitter::turbulencescale, 0.0001f, 100 },
+                { "turbulencespeed", &GPUEmitter::turbulencespeed, 0, 100 }, { "terminalvelocity", &GPUEmitter::terminalvelocity, 0, 100000 },
+                { "maxvelocity", &GPUEmitter::maxvelocity, 0, 100000 }, { "collisionradius", &GPUEmitter::collisionradius, 0, 1024 },
+                { "restitution", &GPUEmitter::restitution, 0, 1 }, { "friction", &GPUEmitter::friction, 0, 1 },
+                { "surfaceinfluence", &GPUEmitter::surfaceinfluence, 0, 1 }, { "sleepvelocity", &GPUEmitter::sleepvelocity, 0, 1000 },
+                { "sleepdelay", &GPUEmitter::sleepdelay, 0, 60 }
+            };
+            for(const auto &property : scalars)
+                if(key == property.name) return numbers(args, &(e.*property.field), 1, property.minimum, property.maximum);
+
+            static const struct
+            {
+                const char *name;
+                uint32_t GPUEmitter::*field;
+                uint32_t minimum, maximum;
+            } integers[] =
+            {
+                { "physics", &GPUEmitter::physics, 0, 1 }, { "continuouscollision", &GPUEmitter::continuouscollision, 0, 1 },
+                { "killoncollision", &GPUEmitter::killoncollision, 0, 1 }, { "stickoncollision", &GPUEmitter::stickoncollision, 0, 1 },
+                { "collisionevents", &GPUEmitter::collisionevents, 0, 1 }, { "maxbounces", &GPUEmitter::maxbounces, 0, 65535 },
+                { "maxcollisionsperstep", &GPUEmitter::maxcollisionsperstep, 1, 8 }
+            };
+            for(const auto &property : integers)
+                if(key == property.name) return args.size() == 1 && integer(args[0], e.*property.field, property.minimum, property.maximum);
+            return false;
+        }
+
+        static bool emitterproperty(EmitterDefinition &entry, const Definitions &registry, uint32_t &collision, const std::string &key,
+                                    const Arguments &args)
         {
             GPUEmitter &e = entry.gpu;
             if(key == "material")
@@ -809,7 +940,7 @@ namespace renderer
             if(key == "alphaoverlife") return bakecurve(args, e, 2, 1, 1);
             if(key == "emissiveoverlife") return bakecurve(args, e, 3, 1, 100);
             if(key == "velocityoverlife") return bakecurve(args, e, 4, 1, 100);
-            return false;
+            return physicsproperty(e, collision, key, args);
         }
 
         static bool applydefinition(Definitions &registry, const MapDefinition &definition)
@@ -848,6 +979,19 @@ namespace renderer
             e.direction[2] = e.coneheight = e.opacity = 1;
             loopi(3) e.color[i] = 1;
             loopi(2) e.lifetime[i] = e.size[i] = 1;
+            uint32_t collision = 2;
+            e.mass = 1;
+            e.turbulencescale = 0.1f;
+            e.turbulencespeed = 0.5f;
+            e.restitution = 0.5f;
+            e.friction = 0.3f;
+            e.sleepvelocity = 0.1f;
+            e.sleepdelay = 0.2f;
+            e.physics = 2;
+            e.collisionmode = COLLISION_UNSET;
+            e.maxbounces = 65535;
+            e.maxcollisionsperstep = 3;
+            e.continuouscollision = 1;
             for(CurveSample &sample : e.curve) sample = { { 1, 1, 1 }, 1, 1, 1, 1, 0 };
 
             DefinitionReader reader{ definition.body.c_str() };
@@ -861,7 +1005,7 @@ namespace renderer
                 {
                     while((token = reader.next(value)) == DefinitionReader::WORD && args.size() < 128) args.push_back(value);
                     if((token == DefinitionReader::LINE || token == DefinitionReader::END) &&
-                       (ismaterial ? materialproperty(material, key, args) : emitterproperty(emitter, registry, key, args))) continue;
+                       (ismaterial ? materialproperty(material, key, args) : emitterproperty(emitter, registry, collision, key, args))) continue;
                 }
                 conoutf(CON_ERROR, "[GPU Particles] Invalid property '%s' in '%s'", key.c_str(), name);
                 return false;
@@ -881,6 +1025,12 @@ namespace renderer
             }
             else
             {
+                if(e.collisionmode == COLLISION_UNSET) e.collisionmode = collision == 1 ? COLLISION_WORLD : COLLISION_OFF;
+                if(!collision) e.collisionmode = COLLISION_OFF;
+                if(e.physics == 2)
+                    e.physics = e.collisionmode != COLLISION_OFF || e.drag > 0 || e.angulardrag > 0 || e.buoyancy > 0 || e.windinfluence > 0 ||
+                                e.turbulence > 0 || e.terminalvelocity > 0 || e.maxvelocity > 0 || e.gravityinfluence > 0 ||
+                                e.externalforce[0] != 0 || e.externalforce[1] != 0 || e.externalforce[2] != 0;
                 if(emitter.material < 0)
                 {
                     conoutf(CON_ERROR, "[GPU Particles] Emitter '%s' requires a material", name);
@@ -1174,6 +1324,7 @@ namespace renderer
 
             workgroupsize = limits.workgroupsize;
             maxdispatchgroups = limits.groups;
+            worldcollisioncapable = glversion >= 430 && limits.bindings >= WORLD_BINDINGS && limits.computeblocks >= WORLD_BINDINGS;
             if(!compileprograms()) return fail("Could not compile or link the particle shaders");
             glGenVertexArrays_(1, &vao);
             if(!checkerror("Creating the billboard VAO") || !vao) return fail("Could not create the billboard VAO");
@@ -1447,9 +1598,30 @@ namespace renderer
             if(!initialized()) return;
             size_t bytes = size_t(capacity) * (sizeof(GPUParticle) + 5*sizeof(uint32_t)) + sizeof(PoolCounters) + sizeof(requests) +
                 sizeof(DispatchCommand) + END_BATCHES*sizeof(DrawCommand) + MAX_MATERIALS*sizeof(GPUMaterial) + MAX_EMITTERS*sizeof(GPUEmitter) +
-                sizeof(stats);
+                sizeof(stats) + sizeof(GPUEnvironment);
             conoutf(CON_INIT, "[GPU Particles] Buffer memory %.2f MiB, requests queued %d, submitted %llu, CPU drops %llu, queue fallbacks %llu",
                     bytes/(1024.0*1024.0), numrequests, submittedrequests, droppedcpu, legacyoverflow);
+        }
+
+        static bool statsavailable()
+        {
+            return fenceSync && clientWaitSync && deleteSync && glCopyBufferSubData_ && glGetBufferSubData_;
+        }
+
+        static void snapshotstats(bool collision)
+        {
+            GLint readbinding = 0, writebinding = 0;
+            glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &readbinding);
+            glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING, &writebinding);
+            glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
+            glBindBuffer_(GL_COPY_READ_BUFFER, buffers[COUNTERS]);
+            glBindBuffer_(GL_COPY_WRITE_BUFFER, buffers[STATS]);
+            glCopyBufferSubData_(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(stats));
+            glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(readbinding));
+            glBindBuffer_(GL_COPY_WRITE_BUFFER, GLuint(writebinding));
+            collisionstatspending = collision;
+            statsfence = fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if(statsfence) glFlush();
         }
 
         void pollstats()
@@ -1457,6 +1629,12 @@ namespace renderer
             if(!statsfence) return;
             GLenum status = clientWaitSync(statsfence, 0, 0);
             if(status == GL_TIMEOUT_EXPIRED) return;
+            if(status != GL_WAIT_FAILED && collisionstatspending && collisiontimed)
+            {
+                GLint available = 0;
+                glGetQueryObjectiv_(collisionqueries[1], GL_QUERY_RESULT_AVAILABLE, &available);
+                if(!available) return;
+            }
             deleteSync(statsfence);
             statsfence = NULL;
             if(status == GL_WAIT_FAILED)
@@ -1467,44 +1645,164 @@ namespace renderer
             GLint binding = 0;
             glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &binding);
             glBindBuffer_(GL_COPY_READ_BUFFER, buffers[STATS]);
-            glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, sizeof(stats), stats);
+            glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, sizeof(stats), &stats);
             glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(binding));
-            conoutf(CON_INIT, "[GPU Particles] GPU snapshot: %u live, %u draw batches, %u pool drops",
-                    unsigned(uint32_t(capacity) - stats[2]), unsigned(stats[4]), unsigned(stats[3]));
+            if(collisionstatspending)
+            {
+                conoutf(CON_INIT, "[GPU Particles] Collision frame: %u queries, %u intersections, %u sleeping, %u events, %u event drops",
+                        stats.queries, stats.intersections, stats.sleeping, min(stats.events, uint32_t(MAX_COLLISION_EVENTS)), stats.droppedevents);
+                if(collisiontimed)
+                {
+                    GLuint64EXT begin = 0, end = 0;
+                    glGetQueryObjectui64v_(collisionqueries[0], GL_QUERY_RESULT, &begin);
+                    glGetQueryObjectui64v_(collisionqueries[1], GL_QUERY_RESULT, &end);
+                    conoutf(CON_INIT, "[GPU Particles] Simulation GPU time %.3f ms", double(end >= begin ? end - begin : 0) * 1e-6);
+                }
+                else conoutf(CON_INIT, "[GPU Particles] Simulation GPU time unavailable");
+            }
+            else conoutf(CON_INIT, "[GPU Particles] GPU snapshot: %u live, %u draw batches, %u pool drops",
+                          uint32_t(capacity) - stats.dead, stats.draws, stats.dropped);
         }
 
         ICOMMAND(gpuparticlesstats, "", (),
         {
             printstats();
-            if(initialized() && !(fenceSync && clientWaitSync && deleteSync && glCopyBufferSubData_ && glGetBufferSubData_))
-                conoutf(CON_WARN, "[GPU Particles] Asynchronous GPU statistics unavailable");
-            else if(initialized() && !statsfence)
-            {
-                GLint readbinding = 0;
-                GLint writebinding = 0;
-                glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &readbinding);
-                glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING, &writebinding);
-                glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
-                glBindBuffer_(GL_COPY_READ_BUFFER, buffers[COUNTERS]);
-                glBindBuffer_(GL_COPY_WRITE_BUFFER, buffers[STATS]);
-                glCopyBufferSubData_(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(stats));
-                glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(readbinding));
-                glBindBuffer_(GL_COPY_WRITE_BUFFER, GLuint(writebinding));
-                statsfence = fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-                if(statsfence) glFlush();
-            }
+            if(initialized() && !statsavailable()) conoutf(CON_WARN, "[GPU Particles] Asynchronous GPU statistics unavailable");
+            else if(initialized() && !statsfence) snapshotstats(false);
         });
+
+        ICOMMAND(gpuparticlecollisionstats, "", (),
+        {
+            conoutf(CON_INIT, "[GPU Particles] Shared collision BVH %s, generation %u, node and triangle buffers %.2f MiB, events %d",
+                    worldcollisioncapable && worldbvh::ready() ? "ready" : "unavailable", worldbvh::generation(),
+                    worldbvh::collisionbytes() / (1024.0 * 1024.0), MAX_COLLISION_EVENTS);
+            if(!initialized() || !statsavailable()) conoutf(CON_WARN, "[GPU Particles] Asynchronous GPU statistics unavailable");
+            else collisionstatsrequested = true;
+        });
+
+        static void updatephysicsclock(int64_t millis, GPUEnvironment &environment)
+        {
+            if(physicshz != gpuphysicshz || !gpuphysics) physicsphase = 0;
+            physicshz = gpuphysicshz;
+            double step = 1.0 / physicshz;
+            environment.timestep = float(step);
+            environment.maxsteps = gpuphysicsmaxsubsteps;
+            environment.enabled = gpuphysics;
+            environment.time = float(physicsclock);
+            if(!gpuphysics) return;
+            // Accumulate in Hz-scaled milliseconds so exact game-time step boundaries survive rounding.
+            int64_t phase = physicsphase + millis * physicshz;
+            environment.steps = min(int(phase / 1000), gpuphysicsmaxsubsteps);
+            physicsphase = int(phase % 1000);
+            physicsclock += environment.steps * step;
+        }
+
+        static void dispatchsimulation(GPUEnvironment &environment, double framestart)
+        {
+            bool collisions = gpuphysics && gpuparticlecollisions;
+            bool hybrid = collisions && collisionuntil[COLLISION_HYBRID] > framestart;
+            bool usesdepth = hybrid || (collisions && collisionuntil[COLLISION_SCREEN] > framestart);
+            bool usesworld = hybrid || (collisions && collisionuntil[COLLISION_WORLD] > framestart);
+            GLint activeunit = 0, depthbinding = 0;
+            GLenum depthunit = msaalight ? GL_TEXTURE3 : GL_TEXTURE2;
+            GLenum depthtarget = msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+            GLuint depthtexture = msaalight ? msdepthtex : gdepthtex;
+            usesdepth = usesdepth && depthtexture && !drawtex && vieww > 2 && viewh > 2;
+            if(usesdepth)
+            {
+                environment.collisionmodes |= COLLISION_SCREEN;
+                glGetIntegerv(GL_ACTIVE_TEXTURE, &activeunit);
+                glActiveTexture_(depthunit);
+                glGetIntegerv(msaalight ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE, &depthbinding);
+                glBindTexture(depthtarget, depthtexture);
+                glUniformMatrix4fv_(uniforms.collisionview, 1, GL_FALSE, camprojmatrix.a.v);
+                glUniformMatrix4fv_(uniforms.collisionworld, 1, GL_FALSE, worldmatrix.a.v);
+                glUniform2f_(uniforms.collisionviewport, float(vieww), float(viewh));
+                glUniform3f_(uniforms.collisiondepthscale, -float(farplane), -farplane/255.0f, -farplane/(255.0f*255.0f));
+                glUniform1i_(uniforms.collisiondepthmode, gdepthformat | (msaalight ? 4 : 0));
+            }
+            if(usesworld && worldcollisioncapable && worldbvh::ready())
+            {
+                collisionworldwarning = false;
+                environment.collisionmodes |= COLLISION_WORLD;
+                environment.worldroot = worldbvh::root();
+                environment.worldrevision = worldbvh::generation();
+                worldbvh::bindcollision();
+            }
+            else if(usesworld && !collisionworldwarning)
+            {
+                conoutf(CON_WARN, "[GPU Particles] World collision BVH unavailable. World mode has no contacts and hybrid can only use depth.");
+                collisionworldwarning = true;
+            }
+            environment.collisiondebug = gpuparticlecollisiondebug;
+            environment.gravity[0] = gpuparticlegravityx;
+            environment.gravity[1] = gpuparticlegravityy;
+            environment.gravity[2] = gpuparticlegravityz;
+            vec wind(gpuparticlewindx, gpuparticlewindy, gpuparticlewindz);
+            if(wind.squaredlen() > 1e-8f) wind.normalize();
+            else wind = vec(0, 0, 0);
+            loopi(3) environment.wind[i] = wind[i];
+            environment.windstrength = gpuparticlewindstrength;
+            environment.windturbulence = gpuparticlewindturbulence;
+
+            GLint uniformbinding = 0, indexedbinding = 0;
+            GLint64EXT uniformoffset = 0, uniformsize = 0;
+            glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &uniformbinding);
+            glGetIntegeri_v_(GL_UNIFORM_BUFFER_BINDING, ENVIRONMENT_BINDING, &indexedbinding);
+            if(indexedbinding)
+            {
+                glGetInteger64i_v_(GL_UNIFORM_BUFFER_START, ENVIRONMENT_BINDING, &uniformoffset);
+                glGetInteger64i_v_(GL_UNIFORM_BUFFER_SIZE, ENVIRONMENT_BINDING, &uniformsize);
+            }
+            glBindBuffer_(GL_UNIFORM_BUFFER, buffers[ENVIRONMENT]);
+            glBufferData_(GL_UNIFORM_BUFFER, sizeof(environment), &environment, GL_STREAM_DRAW);
+            glBindBufferBase_(GL_UNIFORM_BUFFER, ENVIRONMENT_BINDING, buffers[ENVIRONMENT]);
+
+            bool sample = collisionstatsrequested && !statsfence;
+            bool timed = sample && hasTQ && glQueryCounter_ && glGetQueryObjectui64v_ && glGetQueryObjectiv_ && glGenQueries_ && glDeleteQueries_;
+            if(sample) collisiontimed = timed;
+            if(timed)
+            {
+                if(!collisionqueries[0]) glGenQueries_(2, collisionqueries);
+                glQueryCounter_(collisionqueries[0], GL_TIMESTAMP);
+            }
+            glDispatchComputeIndirect_(0);
+            if(timed) glQueryCounter_(collisionqueries[1], GL_TIMESTAMP);
+            collisiondebugframe = environment.collisiondebug && environment.collisionmodes;
+            if(uniformsize)
+                glBindBufferRange_(GL_UNIFORM_BUFFER, ENVIRONMENT_BINDING, GLuint(indexedbinding), GLintptr(uniformoffset), GLsizeiptr(uniformsize));
+            else glBindBufferBase_(GL_UNIFORM_BUFFER, ENVIRONMENT_BINDING, GLuint(indexedbinding));
+            glBindBuffer_(GL_UNIFORM_BUFFER, GLuint(uniformbinding));
+            if(usesdepth)
+            {
+                glBindTexture(depthtarget, GLuint(depthbinding));
+                glActiveTexture_(GLenum(activeunit));
+            }
+        }
 
         void update(float seconds)
         {
             if(!initialized()) return;
-            float deltatime = max(lastmillis - lastupdate, 0) * 0.001f;
+            int64_t elapsed = max(int64_t(lastmillis) - lastupdate, int64_t(0));
+            float deltatime = float(elapsed) * 0.001f;
             lastupdate = lastmillis;
+            double framestart = simulationtime;
             simulationtime += deltatime;
             updateinstances(seconds);
-            if(!numrequests && !submitted) return;
+            GPUEnvironment environment = {};
+            updatephysicsclock(elapsed, environment);
+            collisiondebugframe = false;
+            if(!numrequests && !submitted)
+            {
+                if(collisionstatsrequested && !statsfence)
+                {
+                    conoutf(CON_INIT, "[GPU Particles] Collision frame idle. No simulation dispatched.");
+                    collisionstatsrequested = false;
+                }
+                return;
+            }
 
-            ProgramBindings previous(NUM_BINDINGS);
+            ProgramBindings previous(worldcollisioncapable ? WORLD_BINDINGS : NUM_BINDINGS);
             bindbuffer(POOL_BINDING, POOL);
             bindbuffer(SOURCE_BINDING, Buffer(ALIVE_A + aliveside));
             bindbuffer(DEST_BINDING, Buffer(ALIVE_A + (1 - aliveside)));
@@ -1524,8 +1822,12 @@ namespace renderer
                     if(request.flags & INSTANT) batchinstant[batch] = true;
                     else
                     {
-                        float lifetime = request.flags & LEGACY ? request.lifetime : definitions.emitters[emitterid(request.flags)].gpu.lifetime[1];
-                        batchuntil[batch] = max(batchuntil[batch], simulationtime + lifetime + 0.001);
+                        const GPUEmitter &e = definitions.emitters[emitterid(request.flags)].gpu;
+                        bool legacy = (request.flags & LEGACY) != 0;
+                        double until = simulationtime + (legacy ? request.lifetime : e.lifetime[1]) + 0.001;
+                        batchuntil[batch] = max(batchuntil[batch], until);
+                        if(!legacy && e.physics && e.collisionmode != COLLISION_OFF)
+                            collisionuntil[e.collisionmode] = max(collisionuntil[e.collisionmode], until);
                     }
                 }
                 bindbuffer(EXTRA_BINDING, REQUESTS);
@@ -1557,7 +1859,7 @@ namespace renderer
             glUniform1f_(uniforms.deltatime, deltatime);
             glUniform3f_(uniforms.sortcamera, camera1->o.x, camera1->o.y, camera1->o.z);
             glUniform3f_(uniforms.sortdirection, camdir.x, camdir.y, camdir.z);
-            glDispatchComputeIndirect_(0);
+            dispatchsimulation(environment, framestart);
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             aliveside = 1 - aliveside;
 
@@ -1576,6 +1878,11 @@ namespace renderer
             glDispatchComputeIndirect_(0);
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, GLuint(dispatchbinding));
+            if(collisionstatsrequested && !statsfence)
+            {
+                snapshotstats(true);
+                collisionstatsrequested = false;
+            }
 
             submitted = false;
             loopi(END_BATCHES) if(batchinstant[i] || batchuntil[i] > simulationtime) { submitted = true; break; }
@@ -1584,6 +1891,25 @@ namespace renderer
         static bool drawable(int batch)
         {
             return batchinstant[batch] || batchuntil[batch] > simulationtime;
+        }
+
+        void drawcollisiondebug()
+        {
+            if(!collisiondebugframe || !gpuparticlecollisiondebug || drawtex) return;
+            ProgramBindings previous(NUM_BINDINGS);
+            GLint previousvao = 0;
+            GLboolean depthwrite = GL_TRUE;
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousvao);
+            glGetBooleanv(GL_DEPTH_WRITEMASK, &depthwrite);
+            glDepthMask(GL_FALSE);
+            glUseProgram_(debugprogram);
+            glUniformMatrix4fv_(uniforms.debugview, 1, GL_FALSE, camprojmatrix.a.v);
+            glUniform1f_(uniforms.debugscale, ldrscale);
+            bindbuffer(COUNTER_BINDING, COUNTERS);
+            glBindVertexArray_(vao);
+            glDrawArrays(GL_LINES, 0, MAX_COLLISION_EVENTS * 6);
+            glBindVertexArray_(GLuint(previousvao));
+            glDepthMask(depthwrite);
         }
 
         void render(int first, int end)

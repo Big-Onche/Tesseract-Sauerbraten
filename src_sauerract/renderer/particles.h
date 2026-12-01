@@ -22,12 +22,16 @@ namespace renderer
             float rotation;
             uint32_t material;
             uint32_t flags;
+            uint32_t generation, bounces;
+            float resttime;
+            uint32_t contactrevision;
         };
 
         bool emitlegacy(int type, const vec &origin, const vec &direction, int fade, int color, float size, int gravity, int age, int icon);
         void update(float seconds);
         void pollstats();
         void render(int first, int end);
+        void drawcollisiondebug();
         void beginmapdefinitions();
         void endmapdefinitions();
         void resetmapdefinitions();

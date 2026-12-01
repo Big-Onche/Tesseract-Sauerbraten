@@ -20,12 +20,14 @@ namespace renderer
         void clear();
         void cleanup();
         void bind();
+        void bindcollision();
         void debugdraw();
         bool ready();
         unsigned int generation();
         unsigned int root();
         unsigned int stacksize();
         unsigned int materialcount();
+        unsigned long long collisionbytes();
     }
 }
 

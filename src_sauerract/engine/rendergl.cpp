@@ -2655,6 +2655,7 @@ void gl_drawview()
         GLERROR;
     }
 
+    renderer::particles::drawcollisiondebug();
     rendersounddebug();
     GLERROR;
 
