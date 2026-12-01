@@ -441,6 +441,7 @@
     <ClInclude Include="..\renderer\skylight.h" />
     <ClInclude Include="..\renderer\hmm.h" />
     <ClInclude Include="..\renderer\impactfx.h" />
+    <ClInclude Include="..\renderer\particles.h" />
     <ClInclude Include="..\engine\particlerenderer.h" />
     <ClInclude Include="..\game\ai.h" />
     <ClInclude Include="..\game\aiman.h" />
@@ -774,6 +775,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\renderer\impactfx.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\particles.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\engine\rendermodel.cpp">

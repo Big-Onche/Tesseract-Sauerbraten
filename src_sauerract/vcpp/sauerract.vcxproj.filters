@@ -109,6 +109,9 @@
     <ClCompile Include="..\renderer\impactfx.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\particles.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\engine\rendersky.cpp">
       <Filter>engine</Filter>
     </ClCompile>
@@ -292,6 +295,9 @@
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\impactfx.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\particles.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\engine\particlerenderer.h">

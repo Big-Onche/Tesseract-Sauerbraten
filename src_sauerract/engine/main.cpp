@@ -2,6 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/particles.h"
 
 #ifdef SDL_VIDEO_DRIVER_X11
 #include "SDL_syswm.h"
@@ -20,6 +21,7 @@ void cleanup()
     if(screen) SDL_SetWindowGrab(screen, SDL_FALSE);
     cleargamma();
     renderer::hmm::cleanupgpu();
+    renderer::particles::cleanup();
     freeocta(worldroot);
     UI::cleanup();
     extern void clear_command(); clear_command();
@@ -643,7 +645,7 @@ void setupscreen()
 #ifdef __APPLE__
     static const int glversions[] = { 32, 20 };
 #else
-    static const int glversions[] = { 45, 43, 40, 33, 32, 31, 30, 20 };
+    static const int glversions[] = { 45, 43, 42, 40, 33, 32, 31, 30, 20 };
 #endif
     loopi(sizeof(glversions)/sizeof(glversions[0]))
     {

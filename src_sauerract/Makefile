@@ -126,6 +126,7 @@ CLIENT_OBJS= \
 	renderer/impactfx.o \
 	renderer/bvh.o \
 	renderer/cortao.o \
+	renderer/particles.o \
 	renderer/pbr.o \
 	renderer/reflections.o \
 	renderer/renderer.o \
@@ -515,6 +516,7 @@ game/weapon.o: renderer/impactfx.h
 renderer/impactfx.o: renderer/impactfx.h engine/particlerenderer.h engine/engine.h shared/cube.h shared/tools.h shared/geom.h
 renderer/impactfx.o: shared/ents.h shared/command.h shared/glexts.h shared/glemu.h shared/iengine.h shared/igame.h
 renderer/impactfx.o: engine/world.h engine/octa.h engine/light.h engine/texture.h engine/bih.h engine/model.h
+engine/main.o engine/shader.o engine/world.o renderer/particles.o: renderer/particles.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h
 shared/cube.h.gch: shared/command.h shared/glexts.h shared/glemu.h

@@ -202,6 +202,8 @@
 		<Unit filename="../renderer/hmm.h" />
 		<Unit filename="../renderer/impactfx.cpp" />
 		<Unit filename="../renderer/impactfx.h" />
+		<Unit filename="../renderer/particles.cpp" />
+		<Unit filename="../renderer/particles.h" />
 		<Unit filename="../renderer/pbr.cpp" />
 		<Unit filename="../renderer/reflections.cpp" />
 		<Unit filename="../renderer/reflections.h" />

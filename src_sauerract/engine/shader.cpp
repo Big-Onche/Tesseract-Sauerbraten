@@ -1,6 +1,7 @@
 // shader.cpp: OpenGL GLSL shader management
 
 #include "engine.h"
+#include "../renderer/particles.h"
 
 Shader *Shader::lastshader = NULL;
 
@@ -48,6 +49,7 @@ void loadshaders()
 
     loadedshaders = true;
     godrays::crepuscular::init();
+    renderer::particles::onshadersloaded();
 }
 
 Shader *lookupshaderbyname(const char *name)
@@ -80,7 +82,7 @@ static void showglslinfo(GLenum type, GLuint obj, const char *name, const char *
     else glGetProgramiv_(obj, GL_INFO_LOG_LENGTH, &length);
     if(length > 1)
     {
-        const char *stage = type == GL_VERTEX_SHADER ? "VS" : type == GL_FRAGMENT_SHADER ? "FS" : "PROG";
+        const char *stage = type == GL_VERTEX_SHADER ? "VS" : type == GL_FRAGMENT_SHADER ? "FS" : type == GL_COMPUTE_SHADER ? "CS" : "PROG";
         conoutf(CON_ERROR, "GLSL ERROR (%s:%s)", stage, name);
         FILE *l = getlogfile();
         if(l)
@@ -109,6 +111,34 @@ static void showglslinfo(GLenum type, GLuint obj, const char *name, const char *
             delete[] log;
         }
     }
+}
+
+GLuint compilecomputeprogram(const char *name, const char **sources, int numsources)
+{
+    GLuint shader = glCreateShader_(GL_COMPUTE_SHADER);
+    if(!shader) return 0;
+    glShaderSource_(shader, numsources, sources, NULL);
+    glCompileShader_(shader);
+    GLint compiled = GL_FALSE;
+    glGetShaderiv_(shader, GL_COMPILE_STATUS, &compiled);
+    if(!compiled) showglslinfo(GL_COMPUTE_SHADER, shader, name, sources, numsources);
+
+    GLuint program = compiled ? glCreateProgram_() : 0;
+    if(program)
+    {
+        glAttachShader_(program, shader);
+        glLinkProgram_(program);
+        GLint linked = GL_FALSE;
+        glGetProgramiv_(program, GL_LINK_STATUS, &linked);
+        if(!linked)
+        {
+            showglslinfo(0, program, name);
+            glDeleteProgram_(program);
+            program = 0;
+        }
+    }
+    glDeleteShader_(shader);
+    return program;
 }
 
 static const char *finddecls(const char *line)
@@ -1523,6 +1553,7 @@ ICOMMAND(setpostfx, "sffff", (char *name, float *x, float *y, float *z, float *w
 
 void cleanupshaders()
 {
+    renderer::particles::cleanup();
     cleanuppostfx(true);
 
     loadedshaders = false;

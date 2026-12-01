@@ -849,6 +849,27 @@ extern PFNGLDISPATCHCOMPUTEPROC glDispatchCompute_;
 extern PFNGLBINDIMAGETEXTUREPROC glBindImageTexture_;
 extern PFNGLMEMORYBARRIERPROC glMemoryBarrier_;
 
+#ifndef GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS
+#define GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS 0x90EB
+#define GL_MAX_COMPUTE_WORK_GROUP_COUNT       0x91BE
+#define GL_MAX_COMPUTE_WORK_GROUP_SIZE        0x91BF
+#endif
+
+#ifndef GL_SHADER_STORAGE_BUFFER
+#define GL_SHADER_STORAGE_BUFFER              0x90D2
+#define GL_SHADER_STORAGE_BUFFER_BINDING      0x90D3
+#define GL_SHADER_STORAGE_BUFFER_START        0x90D4
+#define GL_SHADER_STORAGE_BUFFER_SIZE         0x90D5
+#define GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS   0x90DB
+#define GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS  0x90DD
+#define GL_MAX_SHADER_STORAGE_BLOCK_SIZE       0x90DE
+#define GL_SHADER_STORAGE_BARRIER_BIT         0x00002000
+#endif
+
+extern void (APIENTRYP glGetIntegeri_v_)(GLenum target, GLuint index, GLint *value);
+extern void (APIENTRYP glGetInteger64v_)(GLenum target, GLint64EXT *value);
+extern void (APIENTRYP glGetInteger64i_v_)(GLenum target, GLuint index, GLint64EXT *value);
+
 #ifndef GL_VERSION_4_3
 #define GL_VERSION_4_3 1
 #define GL_ANY_SAMPLES_PASSED_CONSERVATIVE 0x8D6A

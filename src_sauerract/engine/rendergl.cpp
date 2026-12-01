@@ -17,6 +17,8 @@ bool hasDBB = false, hasTG = false, hasTQ = false, hasPF = false, hasTRG = false
 bool hasDBT = false, hasDC = false, hasDBGO = false, hasEGPU4 = false, hasGPU4 = false, hasGPU5 = false, hasBFE = false;
 bool hasEAL = false, hasCR = false, hasOQ2 = false, hasES2 = false, hasES3 = false, hasCB = false, hasCI = false, hasTS = false, hasCompute = false;
 bool hasBindlessTexture = false;
+bool hasSSBO = false;
+int glcomputeversion = 0;
 bool mesa = false, intel = false, amd = false, nvidia = false;
 
 int hasstencil = 0;
@@ -35,6 +37,9 @@ PFNGLQUERYCOUNTERPROC glQueryCounter_ = NULL;
 PFNGLDISPATCHCOMPUTEPROC glDispatchCompute_ = NULL;
 PFNGLBINDIMAGETEXTUREPROC glBindImageTexture_ = NULL;
 PFNGLMEMORYBARRIERPROC glMemoryBarrier_ = NULL;
+void (APIENTRYP glGetIntegeri_v_)(GLenum target, GLuint index, GLint *value) = NULL;
+void (APIENTRYP glGetInteger64v_)(GLenum target, GLint64EXT *value) = NULL;
+void (APIENTRYP glGetInteger64i_v_)(GLenum target, GLuint index, GLint64EXT *value) = NULL;
 
 // GL_EXT_framebuffer_object
 PFNGLBINDRENDERBUFFERPROC           glBindRenderbuffer_           = NULL;
@@ -365,6 +370,35 @@ bool hasext(const char *ext)
     return glexts.access(ext)!=NULL;
 }
 
+static int parseglversion(const char *version)
+{
+    uint major, minor;
+    return version && sscanf(version, " %u.%u", &major, &minor) == 2 ? major*100 + minor*10 : 100;
+}
+
+static void loadcomputeextensions()
+{
+    // gl_init also runs after setupscreen replaces the context. Query the current context's extensions.
+    int version = parseglversion((const char *)glGetString(GL_VERSION));
+    bool compute = version >= 430 || SDL_GL_ExtensionSupported("GL_ARB_compute_shader");
+    bool imagestore = version >= 420 || SDL_GL_ExtensionSupported("GL_ARB_shader_image_load_store");
+    hasSSBO = version >= 430 || SDL_GL_ExtensionSupported("GL_ARB_shader_storage_buffer_object");
+    glDispatchCompute_ = compute ? (PFNGLDISPATCHCOMPUTEPROC)getprocaddress("glDispatchCompute") : NULL;
+    glBindImageTexture_ = imagestore ? (PFNGLBINDIMAGETEXTUREPROC)getprocaddress("glBindImageTexture") : NULL;
+    glMemoryBarrier_ = imagestore ? (PFNGLMEMORYBARRIERPROC)getprocaddress("glMemoryBarrier") : NULL;
+    hasCompute = glDispatchCompute_ && glBindImageTexture_ && glMemoryBarrier_;
+    glcomputeversion = glDispatchCompute_ && version >= 420 ? (version >= 430 ? 430 : 420) : 0;
+    glGetIntegeri_v_ = hasSSBO ? (decltype(glGetIntegeri_v_))getprocaddress("glGetIntegeri_v") : NULL;
+    glGetInteger64v_ = hasSSBO ? (decltype(glGetInteger64v_))getprocaddress("glGetInteger64v") : NULL;
+    glGetInteger64i_v_ = hasSSBO ? (decltype(glGetInteger64i_v_))getprocaddress("glGetInteger64i_v") : NULL;
+    if(hasSSBO)
+    {
+        glBindBufferBase_ = (PFNGLBINDBUFFERBASEPROC)getprocaddress("glBindBufferBase");
+        glBindBufferRange_ = (PFNGLBINDBUFFERRANGEPROC)getprocaddress("glBindBufferRange");
+    }
+    if(hasCompute && version < 430 && dbgexts) conoutf(CON_INIT, "Using GL_ARB_compute_shader with shader image load/store.");
+}
+
 bool checkdepthtexstencilrb()
 {
     int w = 256, h = 256;
@@ -420,9 +454,7 @@ void gl_checkextensions()
     else if(strstr(vendor, "Intel"))
         intel = true;
 
-    uint glmajorversion, glminorversion;
-    if(sscanf(version, " %u.%u", &glmajorversion, &glminorversion) != 2) glversion = 100;
-    else glversion = glmajorversion*100 + glminorversion*10;
+    glversion = parseglversion(version);
 
     if(glversion < 200) fatal("OpenGL 2.0 or greater is required!");
 
@@ -1050,16 +1082,6 @@ void gl_checkextensions()
         if(glversion < 430 && dbgexts) conoutf(CON_INIT, "Using GL_ARB_ES3_compatibility extension.");
     }
 
-    if(glversion >= 430 || (hasext("GL_ARB_compute_shader") && hasext("GL_ARB_shader_image_load_store")))
-    {
-        glDispatchCompute_ = (PFNGLDISPATCHCOMPUTEPROC)getprocaddress("glDispatchCompute");
-        glBindImageTexture_ = (PFNGLBINDIMAGETEXTUREPROC)getprocaddress("glBindImageTexture");
-        glMemoryBarrier_ = (PFNGLMEMORYBARRIERPROC)getprocaddress("glMemoryBarrier");
-        hasCompute = glDispatchCompute_ && glBindImageTexture_ && glMemoryBarrier_;
-        if(hasCompute && glversion < 430 && dbgexts)
-            conoutf(CON_INIT, "Using GL_ARB_compute_shader and GL_ARB_shader_image_load_store extensions.");
-    }
-
     if(glversion >= 430)
     {
         glDebugMessageControl_ =  (PFNGLDEBUGMESSAGECONTROLPROC) getprocaddress("glDebugMessageControl");
@@ -1285,6 +1307,7 @@ void gl_resize()
 
 void gl_init()
 {
+    loadcomputeextensions();
     GLERROR;
 
     glClearColor(0, 0, 0, 0);
