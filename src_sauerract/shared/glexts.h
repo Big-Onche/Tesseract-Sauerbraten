@@ -870,6 +870,24 @@ extern void (APIENTRYP glGetIntegeri_v_)(GLenum target, GLuint index, GLint *val
 extern void (APIENTRYP glGetInteger64v_)(GLenum target, GLint64EXT *value);
 extern void (APIENTRYP glGetInteger64i_v_)(GLenum target, GLuint index, GLint64EXT *value);
 
+#ifndef GL_DRAW_INDIRECT_BUFFER
+#define GL_DRAW_INDIRECT_BUFFER              0x8F3F
+#define GL_DRAW_INDIRECT_BUFFER_BINDING      0x8F43
+#endif
+#ifndef GL_DISPATCH_INDIRECT_BUFFER
+#define GL_DISPATCH_INDIRECT_BUFFER          0x90EE
+#define GL_DISPATCH_INDIRECT_BUFFER_BINDING  0x90EF
+#endif
+#ifndef GL_COMMAND_BARRIER_BIT
+#define GL_COMMAND_BARRIER_BIT               0x00000040
+#endif
+#ifndef GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS
+#define GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS 0x90D6
+#endif
+
+extern void (APIENTRYP glDispatchComputeIndirect_)(GLintptr offset);
+extern void (APIENTRYP glDrawArraysIndirect_)(GLenum mode, const void *offset);
+
 #ifndef GL_VERSION_4_3
 #define GL_VERSION_4_3 1
 #define GL_ANY_SAMPLES_PASSED_CONSERVATIVE 0x8D6A

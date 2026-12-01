@@ -20,6 +20,28 @@ namespace renderer
             uint32_t flags;
         };
 
+        enum Material : uint32_t
+        {
+            MATERIAL_SMOKE,
+            MATERIAL_SPARK,
+            NUM_MATERIALS
+        };
+
+        struct EmissionRequest
+        {
+            float origin[3], radius;
+            float velocity[3], velocityrandomness;
+            float color[4];
+            float minlifetime, maxlifetime; // Seconds.
+            float minsize, maxsize;
+            float rotation, rotationrandomness; // Radians.
+            uint32_t material, flags;
+            uint32_t seed, count;
+        };
+
+        bool emit(const EmissionRequest &request);
+        void update(float seconds);
+        void render();
         bool supported();
         bool initialized();
         bool initialize();

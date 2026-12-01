@@ -113,20 +113,27 @@ static void showglslinfo(GLenum type, GLuint obj, const char *name, const char *
     }
 }
 
-GLuint compilecomputeprogram(const char *name, const char **sources, int numsources)
+static GLuint compilerawstage(GLenum stage, const char *name, const char **sources, int numsources)
 {
-    GLuint shader = glCreateShader_(GL_COMPUTE_SHADER);
+    GLuint shader = glCreateShader_(stage);
     if(!shader) return 0;
     glShaderSource_(shader, numsources, sources, NULL);
     glCompileShader_(shader);
     GLint compiled = GL_FALSE;
     glGetShaderiv_(shader, GL_COMPILE_STATUS, &compiled);
-    if(!compiled) showglslinfo(GL_COMPUTE_SHADER, shader, name, sources, numsources);
+    if(compiled) return shader;
+    showglslinfo(stage, shader, name, sources, numsources);
+    glDeleteShader_(shader);
+    return 0;
+}
 
-    GLuint program = compiled ? glCreateProgram_() : 0;
+static GLuint linkrawprogram(const char *name, GLuint first, GLuint second = 0)
+{
+    GLuint program = glCreateProgram_();
     if(program)
     {
-        glAttachShader_(program, shader);
+        glAttachShader_(program, first);
+        if(second) glAttachShader_(program, second);
         glLinkProgram_(program);
         GLint linked = GL_FALSE;
         glGetProgramiv_(program, GL_LINK_STATUS, &linked);
@@ -137,7 +144,26 @@ GLuint compilecomputeprogram(const char *name, const char **sources, int numsour
             program = 0;
         }
     }
+    return program;
+}
+
+GLuint compilecomputeprogram(const char *name, const char **sources, int numsources)
+{
+    GLuint shader = compilerawstage(GL_COMPUTE_SHADER, name, sources, numsources);
+    if(!shader) return 0;
+    GLuint program = linkrawprogram(name, shader);
     glDeleteShader_(shader);
+    return program;
+}
+
+GLuint compilerawgraphicsprogram(const char *name, const char **vertex, int numvertex, const char **fragment, int numfragment)
+{
+    GLuint vs = compilerawstage(GL_VERTEX_SHADER, name, vertex, numvertex);
+    if(!vs) return 0;
+    GLuint fs = compilerawstage(GL_FRAGMENT_SHADER, name, fragment, numfragment);
+    GLuint program = fs ? linkrawprogram(name, vs, fs) : 0;
+    glDeleteShader_(vs);
+    if(fs) glDeleteShader_(fs);
     return program;
 }
 

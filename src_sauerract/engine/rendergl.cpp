@@ -2,6 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/particles.h"
 #include "../renderer/reflections.h"
 #include "../renderer/volumetrics.h"
 
@@ -35,6 +36,8 @@ PFNGLQUERYCOUNTERPROC glQueryCounter_ = NULL;
 #endif
 
 PFNGLDISPATCHCOMPUTEPROC glDispatchCompute_ = NULL;
+void (APIENTRYP glDispatchComputeIndirect_)(GLintptr offset) = NULL;
+void (APIENTRYP glDrawArraysIndirect_)(GLenum mode, const void *offset) = NULL;
 PFNGLBINDIMAGETEXTUREPROC glBindImageTexture_ = NULL;
 PFNGLMEMORYBARRIERPROC glMemoryBarrier_ = NULL;
 void (APIENTRYP glGetIntegeri_v_)(GLenum target, GLuint index, GLint *value) = NULL;
@@ -384,6 +387,8 @@ static void loadcomputeextensions()
     bool imagestore = version >= 420 || SDL_GL_ExtensionSupported("GL_ARB_shader_image_load_store");
     hasSSBO = version >= 430 || SDL_GL_ExtensionSupported("GL_ARB_shader_storage_buffer_object");
     glDispatchCompute_ = compute ? (PFNGLDISPATCHCOMPUTEPROC)getprocaddress("glDispatchCompute") : NULL;
+    glDispatchComputeIndirect_ = compute ? (decltype(glDispatchComputeIndirect_))getprocaddress("glDispatchComputeIndirect") : NULL;
+    glDrawArraysIndirect_ = version >= 400 ? (decltype(glDrawArraysIndirect_))getprocaddress("glDrawArraysIndirect") : NULL;
     glBindImageTexture_ = imagestore ? (PFNGLBINDIMAGETEXTUREPROC)getprocaddress("glBindImageTexture") : NULL;
     glMemoryBarrier_ = imagestore ? (PFNGLMEMORYBARRIERPROC)getprocaddress("glMemoryBarrier") : NULL;
     hasCompute = glDispatchCompute_ && glBindImageTexture_ && glMemoryBarrier_;
@@ -2644,6 +2649,7 @@ void gl_drawview()
     if(!drawtex)
     {
         renderparticles();
+        renderer::particles::render();
         GLERROR;
     }
 
