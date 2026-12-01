@@ -283,7 +283,7 @@ namespace game
 
     struct projectile
     {
-        vec dir, o, to, offset;
+        vec dir, from, o, to, offset;
         float speed;
         fpsent *owner;
         int gun;
@@ -299,7 +299,7 @@ namespace game
     {
         projectile &p = projs.add();
         p.dir = vec(to).sub(from).safenormalize();
-        p.o = from;
+        p.from = p.o = from;
         p.to = to;
         p.offset = hudgunorigin(gun, from, to, owner);
         p.offset.sub(from);
@@ -451,7 +451,7 @@ namespace game
     FVARP(explodebright, 0, 1, 1);
     VARP(improveddynlights, 0, 0, 1);
 
-    void explode(bool local, fpsent *owner, const vec &v, dynent *safe, int damage, int gun)
+    static void explode(bool local, fpsent *owner, const vec &v, dynent *safe, int damage, int gun, const vec &soundpos)
     {
         if(gun==GUN_RL || gun==GUN_GL)
         {
@@ -464,7 +464,7 @@ namespace game
         }
 
         particle_splash(PART_SPARK, 200, 300, v, 0xB49B4B, 0.24f);
-        playsound(gun!=GUN_GL ? S_RLHIT : S_FEXPLODE, &v);
+        playsound(gun!=GUN_GL ? S_RLHIT : S_FEXPLODE, &soundpos);
         int color = gun!=GUN_GL ? 0xFF8080 : 0x80FFFF;
         if((gun==GUN_RL || gun==GUN_GL) && explodebright < 1) color = vec::hexcolor(color).mul(explodebright).tohexcolor();
         particle_fireball(v, guns[gun].exprad, gun!=GUN_GL ? PART_EXPLOSION : PART_EXPLOSION_BLUE, gun!=GUN_GL ? -1 : int((guns[gun].exprad-4.0f)*15), color, 4.0f);
@@ -518,6 +518,22 @@ namespace game
         }
     }
 
+    void explode(bool local, fpsent *owner, const vec &v, dynent *safe, int damage, int gun)
+    {
+        explode(local, owner, v, safe, damage, gun, v);
+    }
+
+    static vec rocketexplosionsoundpos(const projectile &p, const vec &impact)
+    {
+        if(p.dir.iszero()) return impact;
+        // Back away from the surface so the acoustic rays start on the approach side.
+        const float setback = 4.0f;
+        const float distance = max(vec(impact).sub(p.from).dot(p.dir) - setback, 0.0f);
+        const vec soundpos = vec(p.from).madd(p.dir, distance);
+        if(!insideworld(soundpos) || (distance > 0 && raycube(p.from, p.dir, distance + 1.0f, RAY_POLY) <= distance)) return impact;
+        return soundpos;
+    }
+
     void projsplash(projectile &p, vec &v, dynent *safe, int damage)
     {
         if(guns[p.gun].part)
@@ -528,7 +544,7 @@ namespace game
         }
         else
         {
-            explode(p.local, p.owner, v, safe, damage, GUN_RL);
+            explode(p.local, p.owner, v, safe, damage, GUN_RL, rocketexplosionsoundpos(p, v));
             addstain(STAIN_SCORCH, v, vec(p.dir).neg(), guns[p.gun].exprad/2);
         }
     }
@@ -546,7 +562,7 @@ namespace game
                     {
                         vec pos(p.o);
                         pos.add(vec(p.offset).mul(p.offsetmillis/float(OFFSETMILLIS)));
-                        explode(p.local, p.owner, pos, NULL, 0, GUN_RL);
+                        explode(p.local, p.owner, pos, NULL, 0, GUN_RL, rocketexplosionsoundpos(p, p.o));
                         addstain(STAIN_SCORCH, pos, vec(p.dir).neg(), guns[gun].exprad/2);
                         projs.remove(i);
                         break;
