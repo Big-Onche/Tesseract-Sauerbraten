@@ -504,6 +504,7 @@ static bool sauerractresource(const char *filename, string &overlay, string &van
     else
     {
         formatstring(overlay, "sauerract/media/%s", relative);
+        if(!strcmp(relative, "noise/grass_wind.jpg")) copystring(bundled, "sauerract/noise/grass_wind.jpg");
         if(!strcmp(relative, "texture/grass/grass.png") || !strcmp(relative, "texture/remaster/grass/grass.png"))
             copystring(vanilla, "packages/textures/grass_kurt.png");
         else if(!strcmp(relative, "models/mapmodels/monster/bauul/bauul.txt") || !strcmp(relative, "models/monster/bauul/bauul.txt"))

@@ -35,6 +35,11 @@ namespace renderer
             return batchinstant[batch] || batchuntil[batch] > simulationtime;
         }
 
+        float detail::particlesimulationtime()
+        {
+            return float(simulationtime);
+        }
+
         static void preparedispatch()
         {
             const ShaderPrograms &programs = shaderprograms();
@@ -54,6 +59,7 @@ namespace renderer
             glUseProgram_(programs.kernels[SIMULATE]);
             glUniform1i_(programs.uniforms.simulateside, aliveside());
             glUniform1f_(programs.uniforms.deltatime, deltatime);
+            glUniform4f_(programs.deformationsimulate, float(deformationquality()), 0, 0, 0);
             glUniform3f_(programs.uniforms.sortcamera, camera1->o.x, camera1->o.y, camera1->o.z);
             glUniform3f_(programs.uniforms.sortdirection, camdir.x, camdir.y, camdir.z);
             vec4 frustum[6];

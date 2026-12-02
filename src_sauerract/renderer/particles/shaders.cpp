@@ -11,12 +11,12 @@ namespace renderer
         {
             "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "sort", "shadowcull", "shadowfilter",
             "vertex", "fragment", "collisiondebugvertex", "collisiondebugfragment", "lighting", "shadowvertex", "shadowfragment",
-            "shadowdebugvertex", "shadowdebugfragment"
+            "shadowdebugvertex", "shadowdebugfragment", "shadowmaskvertex", "shadowmaskfragment"
         };
 
         enum { SHARED_SOURCE = 0, FIRST_KERNEL_SOURCE, VERTEX_SOURCE = FIRST_KERNEL_SOURCE + NUM_KERNELS, FRAGMENT_SOURCE,
                DEBUG_VERTEX_SOURCE, DEBUG_FRAGMENT_SOURCE, LIGHTING_SOURCE, SHADOW_VERTEX_SOURCE, SHADOW_FRAGMENT_SOURCE,
-               SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, NUM_SOURCES };
+               SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, SHADOW_MASK_VERTEX_SOURCE, SHADOW_MASK_FRAGMENT_SOURCE, NUM_SOURCES };
         static_assert(sizeof(sourcenames) / sizeof(sourcenames[0]) == NUM_SOURCES, "Invalid particle shader stage list");
         static char *sources[NUM_SOURCES] = {};
 
@@ -69,8 +69,11 @@ namespace renderer
 
             const char *vertexversion = glcomputeversion >= 430 ? "#version 430\n" :
                 "#version 420\n#extension GL_ARB_shader_storage_buffer_object : require\n";
-            const char *vertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE], sources[VERTEX_SOURCE] };
-            const char *fragment[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE], sources[FRAGMENT_SOURCE] };
+            const char *particledefines = "#define PARTICLE_DEFORMATION_PASS\n#define PARTICLE_TEXTURE_SHADOWS\n";
+            const char *vertex[] = { vertexversion, defines, particledefines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE],
+                                     sources[VERTEX_SOURCE] };
+            const char *fragment[] = { vertexversion, defines, particledefines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE],
+                                       sources[FRAGMENT_SOURCE] };
             programs.drawprogram =
                 compilerawgraphicsprogram("gpuparticle_billboards", vertex, sizeof(vertex) / sizeof(vertex[0]),
                                           fragment, sizeof(fragment) / sizeof(fragment[0]));
@@ -87,15 +90,18 @@ namespace renderer
                 compilerawgraphicsprogram("gpuparticle_collision_debug", debugvertex, sizeof(debugvertex) / sizeof(debugvertex[0]),
                                           debugfragment, sizeof(debugfragment) / sizeof(debugfragment[0]));
             if(!programs.debugprogram) return false;
-            const char *shadowvertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[SHADOW_VERTEX_SOURCE] };
-            const char *shadowfragment[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[SHADOW_FRAGMENT_SOURCE] };
+            const char *shadowvertex[] = { vertexversion, defines, particledefines, sources[SHARED_SOURCE], sources[SHADOW_VERTEX_SOURCE] };
+            const char *shadowfragment[] = { vertexversion, defines, particledefines, sources[SHARED_SOURCE], sources[SHADOW_FRAGMENT_SOURCE] };
             programs.shadowprogram =
                 compilerawgraphicsprogram("gpuparticle_optical_depth", shadowvertex, sizeof(shadowvertex) / sizeof(shadowvertex[0]),
                                           shadowfragment, sizeof(shadowfragment) / sizeof(shadowfragment[0]));
             const char *shadowdebugvertex[] = { vertexversion, sources[SHADOW_DEBUG_VERTEX_SOURCE] };
             const char *shadowdebugfragment[] = { vertexversion, sources[SHADOW_DEBUG_FRAGMENT_SOURCE] };
             programs.shadowdebugprogram = compilerawgraphicsprogram("gpuparticle_optical_debug", shadowdebugvertex, 2, shadowdebugfragment, 2);
-            if(!programs.shadowprogram || !programs.shadowdebugprogram) return false;
+            const char *maskvertex[] = { vertexversion, sources[SHADOW_MASK_VERTEX_SOURCE] };
+            const char *maskfragment[] = { vertexversion, sources[SHADOW_MASK_FRAGMENT_SOURCE] };
+            programs.shadowmaskprogram = compilerawgraphicsprogram("gpuparticle_shadow_masks", maskvertex, 2, maskfragment, 2);
+            if(!programs.shadowprogram || !programs.shadowdebugprogram || !programs.shadowmaskprogram) return false;
 
             const struct
             {
@@ -112,6 +118,11 @@ namespace renderer
                 { programs.kernels[PREPARE], "maxDispatchGroups", programs.uniforms.maxdispatchgroups },
                 { programs.kernels[SIMULATE], "aliveSide", programs.uniforms.simulateside },
                 { programs.kernels[SIMULATE], "deltaTime", programs.uniforms.deltatime },
+                { programs.kernels[SIMULATE], "particleDeformationSettings", programs.deformationsimulate },
+                { programs.kernels[SHADOW_CULL], "particleDeformationSettings", programs.deformationcull },
+                { programs.shadowprogram, "particleDeformationSettings", programs.deformationshadow },
+                { programs.shadowprogram, "particleDeformationWind", programs.shadowdeformationwind },
+                { programs.shadowprogram, "particleShadowMasksAvailable", programs.shadowmasksavailable },
                 { programs.kernels[SIMULATE], "sortCamera", programs.uniforms.sortcamera },
                 { programs.kernels[SIMULATE], "sortDirection", programs.uniforms.sortdirection },
                 { programs.kernels[SIMULATE], "cameraFrustum", programs.uniforms.camerafrustum },
@@ -128,6 +139,9 @@ namespace renderer
                 { programs.kernels[SCATTER], "aliveSide", programs.uniforms.scatterSide },
                 { programs.kernels[SORT], "sortStage", programs.uniforms.sortstage },
                 { programs.drawprogram, "particleViewProjection", programs.uniforms.viewprojection },
+                { programs.drawprogram, "particleDeformationSettings", programs.deformationdraw },
+                { programs.drawprogram, "particleDeformationWind", programs.drawdeformationwind },
+                { programs.drawprogram, "particleShadowMasksAvailable", programs.drawshadowmasks },
                 { programs.drawprogram, "particleRight", programs.uniforms.right },
                 { programs.drawprogram, "particleUp", programs.uniforms.up },
                 { programs.drawprogram, "particleLdrScale", programs.uniforms.ldrscale },
@@ -168,7 +182,8 @@ namespace renderer
             if(programs.debugprogram) glDeleteProgram_(programs.debugprogram);
             if(programs.shadowprogram) glDeleteProgram_(programs.shadowprogram);
             if(programs.shadowdebugprogram) glDeleteProgram_(programs.shadowdebugprogram);
-            programs.shadowprogram = programs.shadowdebugprogram = 0;
+            if(programs.shadowmaskprogram) glDeleteProgram_(programs.shadowmaskprogram);
+            programs.shadowprogram = programs.shadowdebugprogram = programs.shadowmaskprogram = 0;
             programs.drawprogram = programs.debugprogram = 0;
         }
 

@@ -11,6 +11,7 @@ namespace renderer
         static constexpr size_t SHADOW_MEMORY_LIMIT = 128u * 1024u * 1024u;
         static constexpr size_t SHADOW_TEXEL_BYTES = 4*sizeof(float);
         static constexpr GLenum SHADOW_FORMAT = GL_RGBA32F;
+        static constexpr int SHADOW_MASK_RESOLUTION = 128;
 
         struct ShadowProjection
         {
@@ -37,11 +38,14 @@ namespace renderer
         static int locals, localprojections, shadowres, shadowlayers, shadowfilteroffset, activeprojections;
         static int shadowsettingres, shadowsettingslices, shadowsettingprojections;
         static GLuint shadowtexture = 0, shadowfbo = 0;
+        static GLuint shadowmasks = 0, shadowmaskfbo = 0;
+        static bool shadowmasksdirty = true, deformedcasters = false;
         static bool shadowactive, wantscasters;
 
         void detail::resetshadowframe()
         {
             shadowactive = wantscasters = false;
+            deformedcasters = false;
             activeprojections = locals = localprojections = 0;
         }
 
@@ -70,6 +74,10 @@ namespace renderer
             if(shadowtexture) glDeleteTextures(1, &shadowtexture);
             if(shadowfbo) glDeleteFramebuffers_(1, &shadowfbo);
             shadowtexture = shadowfbo = 0;
+            if(shadowmasks) glDeleteTextures(1, &shadowmasks);
+            if(shadowmaskfbo) glDeleteFramebuffers_(1, &shadowmaskfbo);
+            shadowmasks = shadowmaskfbo = 0;
+            shadowmasksdirty = true;
             shadowres = shadowlayers = shadowfilteroffset = activeprojections = 0;
             shadowsettingres = shadowsettingslices = shadowsettingprojections = 0;
             shadowactive = false;
@@ -79,6 +87,102 @@ namespace renderer
         {
             cleanupshadowmap();
             wantscasters = false;
+        }
+
+        void detail::invalidateshadowmasks()
+        {
+            shadowmasksdirty = true;
+            deformedcasters = false;
+        }
+
+        bool detail::bindshadowmasks()
+        {
+            if(!deformedcasters || !shadowmasks) return false;
+            glActiveTexture_(GL_TEXTURE13);
+            glBindTexture(GL_TEXTURE_3D, shadowmasks);
+            return true;
+        }
+
+        static bool prepareshadowmasks()
+        {
+            if(!shadowmasksdirty) return shadowmasks != 0;
+            shadowmasksdirty = false;
+            if(!hasTRG || !glFramebufferTexture3D_) return false;
+
+            ProgramBindings previous(0);
+            GLint fbo = 0, vao = 0, active = 0, old3d = 0, viewport[4];
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            glGetIntegerv(GL_VIEWPORT, viewport);
+            ParticleTextureBinding diffuse = { GL_TEXTURE0, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 };
+            ParticleTextureBinding thickness = { GL_TEXTURE1, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 };
+            thickness.save();
+            diffuse.save();
+            glGetIntegerv(GL_TEXTURE_BINDING_3D, &old3d);
+            if(!shadowmasks)
+            {
+                glGenTextures(1, &shadowmasks);
+                glBindTexture(GL_TEXTURE_3D, shadowmasks);
+                glTexImage3D_(GL_TEXTURE_3D, 0, GL_R8, SHADOW_MASK_RESOLUTION, SHADOW_MASK_RESOLUTION, MAX_MATERIALS, 0, GL_RED,
+                              GL_UNSIGNED_BYTE, NULL);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+                glBindTexture(GL_TEXTURE_3D, old3d);
+            }
+            if(!shadowmaskfbo) glGenFramebuffers_(1, &shadowmaskfbo);
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, shadowmaskfbo);
+            glFramebufferTexture3D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_3D, shadowmasks, 0, 0);
+            bool ready = glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+            if(ready)
+            {
+                const GLenum caps[] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_CULL_FACE };
+                bool enabled[sizeof(caps)/sizeof(caps[0])];
+                loopi(sizeof(caps)/sizeof(caps[0]))
+                {
+                    enabled[i] = glIsEnabled(caps[i]);
+                    if(enabled[i]) glDisable(caps[i]);
+                }
+                GLint blend = 0;
+                glGetIntegeri_v_(GL_BLEND, 0, &blend);
+                glDisablei_(GL_BLEND, 0);
+                glViewport(0, 0, SHADOW_MASK_RESOLUTION, SHADOW_MASK_RESOLUTION);
+                glBindVertexArray_(particlevao());
+                GLuint program = shaderprograms().shadowmaskprogram;
+                glUseProgram_(program);
+                GLint mode = glGetUniformLocation_(program, "particleMaskMode");
+                const Definitions &definitions = currentdefinitions();
+                loopi(MAX_MATERIALS)
+                {
+                    const MaterialDefinition &entry = definitions.materials[i];
+                    if(!entry.gpu.deformation || !(entry.gpu.opticalflags & 4) || !entry.tex || !entry.tex->id) continue;
+                    glFramebufferTexture3D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_3D, shadowmasks, 0, i);
+                    glActiveTexture_(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_2D, entry.tex->id);
+                    glActiveTexture_(GL_TEXTURE1);
+                    glBindTexture(GL_TEXTURE_2D, entry.thicknesstex ? entry.thicknesstex->id : 0);
+                    int flags = (entry.gpu.lighting == LIGHT_SCATTERING ? 1 : 0) | (entry.thicknesstex ? 2 : 0);
+                    glUniform1i_(mode, flags);
+                    glDrawArrays(GL_TRIANGLES, 0, 3);
+                }
+                glBindVertexArray_(vao);
+                glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+                if(blend) glEnablei_(GL_BLEND, 0);
+                loopi(sizeof(caps)/sizeof(caps[0])) if(enabled[i]) glEnable(caps[i]);
+            }
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, fbo);
+            diffuse.restore();
+            thickness.restore();
+            glActiveTexture_(active);
+            if(!ready)
+            {
+                glDeleteTextures(1, &shadowmasks);
+                shadowmasks = 0;
+            }
+            return ready;
         }
 
         void initshadowglobals()
@@ -242,13 +346,14 @@ namespace renderer
             else glBindImageTexture_(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, SHADOW_FORMAT);
         }
 
-        void detail::rendershadowmap()
+        void detail::rendershadowmap(bool deformed)
         {
             const auto &buffers = buffernames();
             int suns = 0;
             loopi(MAX_SUN_SHADOWS) if(sunshadows[i].valid) ++suns;
             if(!suns && !localprojections) return;
             int slices = gpuparticleshadowquality <= 1 ? 2 : gpuparticleshadowslices;
+            DeformationBinding deformation(deformed);
 
             GLint oldfbo = 0, active = 0, oldtexture = 0;
             glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldfbo);
@@ -270,6 +375,8 @@ namespace renderer
             glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, gpuparticleshadowfilter ? GL_LINEAR : GL_NEAREST);
             glBindTexture(GL_TEXTURE_3D, 0);
             glActiveTexture_(active);
+            deformedcasters = deformation.quality != 0;
+            bool masksready = deformedcasters && prepareshadowmasks();
 
             ProgramBindings previous(NUM_BINDINGS);
             GLint oldvao = 0, olddraw = 0, olddispatch = 0, viewport[4];
@@ -306,6 +413,19 @@ namespace renderer
             bindbuffer(COUNTER_BINDING, COUNTERS);
             bindbuffer(MATERIAL_BINDING, MATERIALS);
             bindbuffer(EMITTER_BINDING, EMITTERS);
+            const ShaderPrograms &programs = shaderprograms();
+            ParticleTextureBinding masks = { GL_TEXTURE13, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 };
+            if(masksready)
+            {
+                masks.save();
+                bindshadowmasks();
+            }
+            glUseProgram_(programs.shadowprogram);
+            deformation.upload(programs.deformationshadow);
+            deformation.uploadwind(programs.shadowdeformationwind);
+            glUniform1i_(programs.shadowmasksavailable, masksready);
+            glUseProgram_(programs.kernels[SHADOW_CULL]);
+            deformation.upload(programs.deformationcull);
 
             bool timed = begintiming(SHADOW_TIMING);
             vec4 sun[MAX_SUN_SHADOWS], local[MAX_LOCAL_SHADOWS];
@@ -380,6 +500,7 @@ namespace renderer
             glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, olddraw);
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, olddispatch);
             glBindVertexArray_(oldvao);
+            if(masksready) masks.restore();
             glActiveTexture_(GL_TEXTURE15);
             glBindTexture(GL_TEXTURE_3D, oldtexture);
             glActiveTexture_(active);

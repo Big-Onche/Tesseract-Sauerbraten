@@ -52,15 +52,17 @@ namespace renderer
             if(!initialized() || !hassubmission()) return;
 
             const Definitions &definitions = currentdefinitions();
-            bool wantscasters = false;
+            bool wantscasters = false, deformedcasters = false;
             loopi(END_BATCHES) if(drawable(i))
             {
                 int material = batchmaterial(i, definitions);
                 if(material < 0) continue;
                 const GPUMaterial &m = definitions.materials[material].gpu;
                 wantsforward |= lightingmode(m) >= LIGHT_DIFFUSE;
-                wantscasters |= gpuparticleshadows && (m.opticalflags & 4) && m.density > 0 && m.shadowdensity > 0 && m.thickness > 0 &&
+                bool casts = gpuparticleshadows && (m.opticalflags & 4) && m.density > 0 && m.shadowdensity > 0 && m.thickness > 0 &&
                     m.absorption + m.scattering > 0;
+                wantscasters |= casts;
+                deformedcasters |= casts && m.deformation;
             }
             if(!wantsforward && !wantscasters) return;
             beginshadowcollection(wantscasters);
@@ -92,7 +94,7 @@ namespace renderer
                 glBindTexture(GL_TEXTURE_2D, binding);
                 lightsactive = true;
             }
-            if(wantscasters) rendershadowmap();
+            if(wantscasters) rendershadowmap(deformedcasters);
         }
 
         void detail::releaselighting()

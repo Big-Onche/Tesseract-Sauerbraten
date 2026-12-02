@@ -50,7 +50,8 @@ namespace renderer
                 const float *left = keys[segment], *right = keys[segment+1];
                 float weight = clamp((t-left[0]) / (right[0]-left[0]), 0.0f, 1.0f);
                 CurveSample &sample = emitter.curve[i];
-                float *channels[] = { sample.color, &sample.size, &sample.alpha, &sample.emissive, &sample.speed, &sample.density };
+                float *channels[] = { sample.color, &sample.size, &sample.alpha, &sample.emissive, &sample.speed, &sample.density,
+                                      &sample.width, &sample.height, &sample.deformation, &sample.erosion };
                 loopj(width) channels[component][j] = left[j+1] + weight*(right[j+1]-left[j+1]);
             }
             return true;
@@ -99,6 +100,10 @@ namespace renderer
             if(key == "emissiveoverlife") return bakecurve(args, e, 3, 1, 100);
             if(key == "velocityoverlife") return bakecurve(args, e, 4, 1, 100);
             if(key == "densityoverlife") return bakecurve(args, e, 5, 1, 100);
+            if(key == "widthoverlife") return bakecurve(args, e, 6, 1, 100);
+            if(key == "heightoverlife") return bakecurve(args, e, 7, 1, 100);
+            if(key == "deformationoverlife") return bakecurve(args, e, 8, 1, 4);
+            if(key == "erosionoverlife") return bakecurve(args, e, 9, 1, 1);
             return physicsproperty(e, collision, key, args);
         }
 

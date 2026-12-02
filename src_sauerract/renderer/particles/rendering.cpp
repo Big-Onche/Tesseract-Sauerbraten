@@ -41,6 +41,48 @@ namespace renderer
             glBindTexture(target, previous);
         }
 
+        int detail::deformationquality()
+        {
+            return gpuparticlesdeformation && gpuparticlesdeformationscale > 0 ? gpuparticlesdeformationquality : 0;
+        }
+
+        detail::DeformationBinding::DeformationBinding(bool used) : quality(used ? deformationquality() : 0)
+        {
+            if(!quality) return;
+            GLint active = 0;
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            texture.save();
+            Texture *noise = textureload("packages/noise/grass_wind.jpg", 0, true, false);
+            if(noise && noise != notexture && noise->id) glBindTexture(GL_TEXTURE_2D, noise->id);
+            else
+            {
+                texture.restore();
+                quality = 0;
+            }
+            glActiveTexture_(active);
+        }
+
+        detail::DeformationBinding::~DeformationBinding()
+        {
+            if(!quality) return;
+            GLint active = 0;
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            texture.restore();
+            glActiveTexture_(active);
+        }
+
+        void detail::DeformationBinding::upload(GLint location) const
+        {
+            glUniform4f_(location, float(quality), gpuparticlesdeformationscale, particlesimulationtime(), 0);
+        }
+
+        void detail::DeformationBinding::uploadwind(GLint location) const
+        {
+            if(quality >= 3)
+                glUniform3f_(location, gpuparticlewindx*gpuparticlewindstrength, gpuparticlewindy*gpuparticlewindstrength,
+                             gpuparticlewindz*gpuparticlewindstrength);
+        }
+
         void render(int first, int end)
         {
             if(!initialized() || !hassubmission()) return;
@@ -51,12 +93,14 @@ namespace renderer
             const auto &buffers = buffernames();
             const ShaderPrograms &programs = shaderprograms();
 
-            bool forward = false, illuminated = false;
-            if(!drawtex) for(int batch = first; batch < end; ++batch) if(drawable(batch))
+            bool forward = false, illuminated = false, deformed = false;
+            for(int batch = first; batch < end; ++batch) if(drawable(batch))
             {
                 int material = batchmaterial(batch, definitions);
                 if(material < 0) continue;
-                int mode = lightingmode(definitions.materials[material].gpu);
+                const GPUMaterial &gpu = definitions.materials[material].gpu;
+                deformed |= gpu.deformation != 0;
+                int mode = drawtex ? LIGHT_UNLIT : lightingmode(gpu);
                 forward |= mode >= LIGHT_DIFFUSE;
                 illuminated |= mode != LIGHT_UNLIT;
             }
@@ -84,6 +128,7 @@ namespace renderer
                 { GL_TEXTURE10, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
                 { GL_TEXTURE11, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
                 { GL_TEXTURE12, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE13, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
                 { GL_TEXTURE15, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 }
             };
             if(forward)
@@ -93,6 +138,7 @@ namespace renderer
                 glActiveTexture_(GL_TEXTURE0);
             }
 
+            DeformationBinding deformation(deformed);
             GLboolean depthwrite = GL_TRUE;
             glGetBooleanv(GL_DEPTH_WRITEMASK, &depthwrite);
             bool cull = glIsEnabled(GL_CULL_FACE), blend = glIsEnabled(GL_BLEND);
@@ -109,6 +155,10 @@ namespace renderer
             glEnablei_(GL_BLEND, 0);
             glBlendEquationSeparatei_(0, GL_FUNC_ADD, GL_FUNC_ADD);
             glUseProgram_(programs.drawprogram);
+            deformation.upload(programs.deformationdraw);
+            deformation.uploadwind(programs.drawdeformationwind);
+            glUniform1i_(programs.drawshadowmasks, deformation.quality && forward && hasshadowmap() && bindshadowmasks());
+            glActiveTexture_(GL_TEXTURE0);
             glUniformMatrix4fv_(programs.uniforms.viewprojection, 1, GL_FALSE, camprojmatrix.a.v);
             glUniform3f_(programs.uniforms.right, camright.x, camright.y, camright.z);
             glUniform3f_(programs.uniforms.up, camup.x, camup.y, camup.z);

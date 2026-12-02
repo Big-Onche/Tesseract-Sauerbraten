@@ -211,7 +211,7 @@ namespace renderer
             e.maxbounces = 65535;
             e.maxcollisionsperstep = 3;
             e.continuouscollision = 1;
-            for(CurveSample &sample : e.curve) sample = { { 1, 1, 1 }, 1, 1, 1, 1, 0, 1, {} };
+            for(CurveSample &sample : e.curve) sample = { { 1, 1, 1 }, 1, 1, 1, 1, 0, 1, 1, 1, 1, -1, {} };
 
             DefinitionReader reader{ definition.body.c_str() };
             std::string key, value;
@@ -367,6 +367,7 @@ namespace renderer
             remapinstances(candidate);
             releasetextures(definitions);
             definitions = candidate;
+            invalidateshadowmasks();
             texturesretained = shadersloaded();
             return true;
         }

@@ -30,6 +30,21 @@ namespace renderer
             if(key == "ambientinfluence") return numbers(args, &m.ambientinfluence, 1, 0, 10);
             if(key == "directlightinfluence") return numbers(args, &m.directinfluence, 1, 0, 10);
             if(key == "shadowdensity") return numbers(args, &m.shadowdensity, 1, 0, 10);
+            if(key == "deformation") return args.size() == 1 && integer(args[0], m.deformation, 0, 1);
+            if(key == "deformationmode") return namedvalue(args, m.deformationmode, { "generic", "flame", "smoke" });
+            if(key == "deformationstrength") return numbers(args, &m.deformationprimary[0], 1, 0, 1);
+            if(key == "deformationscale") return numbers(args, &m.deformationprimary[1], 1, 0.01f, 64);
+            if(key == "deformationspeed") return numbers(args, &m.deformationprimary[2], 1, 0, 32);
+            if(key == "deformationdirection") return numbers(args, m.deformationdirection, 2, -1, 1);
+            if(key == "deformationsecondary") return numbers(args, &m.deformationsecondary[0], 1, 0, 1);
+            if(key == "deformationsecondaryscale") return numbers(args, &m.deformationsecondary[1], 1, 0.01f, 64);
+            if(key == "deformationsecondaryspeed") return numbers(args, &m.deformationsecondary[2], 1, 0, 32);
+            if(key == "deformationsecondarydirection") return numbers(args, m.deformationsecondarydirection, 2, -1, 1);
+            if(key == "deformationheightpower") return numbers(args, &m.deformationheightpower, 1, 0.01f, 16);
+            if(key == "densitynoise") return numbers(args, &m.densitynoise, 1, 0, 1);
+            if(key == "erosion") return args.size() == 1 && integer(args[0], m.erosion, 0, 1);
+            if(key == "erosionsoftness") return numbers(args, &m.erosionsoftness, 1, 0.01f, 1);
+            if(key == "emissivevariation") return numbers(args, &m.emissivevariation, 1, 0, 1);
             const char *opticalflags[] = { "selfattenuation", "selfshadow", "castshadow", "receiveshadow" };
             loopi(4) if(key == opticalflags[i])
             {

@@ -99,6 +99,8 @@ namespace renderer
         extern float gpuparticlewindz;
         extern float gpuparticlewindstrength;
         extern float gpuparticlewindturbulence;
+        extern int gpuparticlesdeformation, gpuparticlesdeformationquality;
+        extern float gpuparticlesdeformationscale;
 
         namespace detail
         {
@@ -180,13 +182,18 @@ namespace renderer
                 float scatteringcolor[3], thickness;
                 float emission[3], ambientinfluence;
                 float directinfluence, shadowdensity, opticalpadding[2];
+                uint32_t deformation, deformationmode, erosion, deformationpadding;
+                float deformationprimary[4], deformationsecondary[4];
+                float deformationdirection[2], deformationsecondarydirection[2];
+                float deformationheightpower, densitynoise, erosionsoftness, emissivevariation;
             };
 
             struct alignas(16) CurveSample
             {
                 float color[3], size;
                 float alpha, emissive, speed, distance;
-                float density, padding[3];
+                float density, width, height, deformation;
+                float erosion, padding[3];
             };
 
             struct alignas(16) GPUEmitter
@@ -227,11 +234,15 @@ namespace renderer
             static_assert(sizeof(QueuedEmission) == 96 && offsetof(QueuedEmission, direction) == 16 &&
                           offsetof(QueuedEmission, color) == 32 && offsetof(QueuedEmission, angles) == 48 &&
                           offsetof(QueuedEmission, material) == 64 && offsetof(QueuedEmission, end) == 80, "Invalid std430 emission layout");
-            static_assert(sizeof(GPUMaterial) == 144 && offsetof(GPUMaterial, emissive) == 16 && offsetof(GPUMaterial, blend) == 32 &&
+            static_assert(sizeof(GPUMaterial) == 224 && offsetof(GPUMaterial, emissive) == 16 && offsetof(GPUMaterial, blend) == 32 &&
                           offsetof(GPUMaterial, animationrate) == 48 && offsetof(GPUMaterial, lighting) == 64 &&
                           offsetof(GPUMaterial, density) == 80 && offsetof(GPUMaterial, scatteringcolor) == 96 &&
-                          offsetof(GPUMaterial, emission) == 112 && offsetof(GPUMaterial, directinfluence) == 128, "Invalid std430 material layout");
-            static_assert(sizeof(CurveSample) == 48 && offsetof(CurveSample, alpha) == 16 && offsetof(CurveSample, density) == 32 &&
+                          offsetof(GPUMaterial, emission) == 112 && offsetof(GPUMaterial, directinfluence) == 128 &&
+                          offsetof(GPUMaterial, deformation) == 144 && offsetof(GPUMaterial, deformationprimary) == 160 &&
+                          offsetof(GPUMaterial, deformationdirection) == 192 && offsetof(GPUMaterial, deformationheightpower) == 208,
+                          "Invalid std430 material layout");
+            static_assert(sizeof(CurveSample) == 64 && offsetof(CurveSample, alpha) == 16 && offsetof(CurveSample, density) == 32 &&
+                          offsetof(CurveSample, erosion) == 48 &&
                           sizeof(GPUEmitter) == 224 + CURVE_SAMPLES * sizeof(CurveSample) && offsetof(GPUEmitter, shape) == 12 &&
                           offsetof(GPUEmitter, direction) == 16 && offsetof(GPUEmitter, extents) == 32 && offsetof(GPUEmitter, velocity) == 48 &&
                           offsetof(GPUEmitter, lifetime) == 64 && offsetof(GPUEmitter, rotation) == 80 && offsetof(GPUEmitter, color) == 96 &&
@@ -246,7 +257,8 @@ namespace renderer
                 char name[64] = {}, texture[MAXSTRLEN] = {}, thicknessmap[MAXSTRLEN] = {}, normalmap[MAXSTRLEN] = {};
                 Texture *tex = NULL, *thicknesstex = NULL, *normaltex = NULL;
                 GPUMaterial gpu = { { 1, 1, 1 }, 1, 0, 0, 0, 0, BLEND_ALPHA, BILLBOARD_CAMERA, 1, 1, 0, 0, {},
-                                    LIGHT_UNLIT, 3, 0, 0, 1, 0.2f, 0.8f, 0, { 1, 1, 1 }, 1, {}, 1, 1, 1, {} };
+                                    LIGHT_UNLIT, 3, 0, 0, 1, 0.2f, 0.8f, 0, { 1, 1, 1 }, 1, {}, 1, 1, 1, {},
+                                    0, 0, 0, 0, { 0.18f, 1.5f, 0.5f, 0 }, { 0, 4, 1, 0 }, { 0, 1 }, { 0.4f, 1 }, 1.8f, 0, 0.2f, 0 };
             };
 
             struct EmitterDefinition
@@ -326,8 +338,10 @@ namespace renderer
             };
             struct ShaderPrograms
             {
-                GLuint kernels[NUM_KERNELS], drawprogram, debugprogram, shadowprogram, shadowdebugprogram;
+                GLuint kernels[NUM_KERNELS], drawprogram, debugprogram, shadowprogram, shadowdebugprogram, shadowmaskprogram;
                 ShaderUniforms uniforms;
+                GLint deformationdraw, deformationshadow, deformationcull, deformationsimulate, drawdeformationwind, shadowdeformationwind;
+                GLint drawshadowmasks, shadowmasksavailable;
             };
 
             const ShaderPrograms &shaderprograms();
@@ -411,6 +425,7 @@ namespace renderer
             void clearsubmission();
             bool hassubmission();
             bool drawable(int batch);
+            float particlesimulationtime();
             void sortbatches();
 
             // Physics and collision state
@@ -448,6 +463,18 @@ namespace renderer
                 void restore() const;
             };
 
+            struct DeformationBinding
+            {
+                ParticleTextureBinding texture = { GL_TEXTURE14, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 };
+                int quality;
+                explicit DeformationBinding(bool used);
+                ~DeformationBinding();
+                void upload(GLint location) const;
+                void uploadwind(GLint location) const;
+            };
+
+            int deformationquality();
+
             bool createvao();
             void releasevao();
             GLuint particlevao();
@@ -467,9 +494,11 @@ namespace renderer
 
             void resetshadowframe();
             void beginshadowcollection(bool casters);
-            void rendershadowmap();
+            void rendershadowmap(bool deformed);
             void cleanupshadowmap();
             void releaseshadows();
+            void invalidateshadowmasks();
+            bool bindshadowmasks();
             ShadowStats shadowstats();
             GLuint shadowdebugtexture();
             float shadowdebuglayer();
