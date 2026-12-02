@@ -13,6 +13,7 @@ namespace renderer
 
         void detail::resetsimulation()
         {
+            removedistortionowner(NULL);
             submitted = false;
             lastupdate = lastmillis;
             simulationtime = 0;

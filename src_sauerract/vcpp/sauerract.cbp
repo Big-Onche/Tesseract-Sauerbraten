@@ -121,7 +121,6 @@
 		<Unit filename="../engine/explosion.h" />
 		<Unit filename="../engine/godrays.cpp" />
 		<Unit filename="../engine/grass.cpp" />
-		<Unit filename="../engine/heathaze.cpp" />
 		<Unit filename="../engine/hitzone.h" />
 		<Unit filename="../engine/iqm.h" />
 		<Unit filename="../engine/lensflare.cpp" />
@@ -202,7 +201,7 @@
 		<Unit filename="../renderer/hmm.h" />
 		<Unit filename="../renderer/impactfx.cpp" />
 		<Unit filename="../renderer/impactfx.h" />
-		<Unit filename="../renderer/particles.h" />
+		<Unit filename="../renderer/particles/particles.h" />
 		<Unit filename="../renderer/particles/collisions.cpp" />
 		<Unit filename="../renderer/particles/commands.cpp" />
 		<Unit filename="../renderer/particles/debug.cpp" />
@@ -217,6 +216,7 @@
 		<Unit filename="../renderer/particles/rendering.cpp" />
 		<Unit filename="../renderer/particles/transparency.cpp" />
 		<Unit filename="../renderer/particles/composition.cpp" />
+		<Unit filename="../renderer/particles/distortion.cpp" />
 		<Unit filename="../renderer/particles/shaders.cpp" />
 		<Unit filename="../renderer/particles/shadows.cpp" />
 		<Unit filename="../renderer/particles/simulation.cpp" />

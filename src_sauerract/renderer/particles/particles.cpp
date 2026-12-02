@@ -50,6 +50,7 @@ namespace renderer
         {
             releasestatsfence();
             cleanuptransparency();
+            cleanupdistortion();
             releasepool();
             releaseprograms();
             releaseshadows();

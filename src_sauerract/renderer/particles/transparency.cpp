@@ -10,7 +10,7 @@ namespace renderer
         using namespace detail;
 
         VARFP(gpuparticlesoit, 0, 1, 1, cleanuptransparency());
-        FVARFP(gpuparticlesrenderscale, 0.25f, 1.0f, 1.0f, cleanuptransparency());
+        FVARFP(gpuparticlesrenderscale, 0.25f, 1.0f, 1.0f, { cleanuptransparency(); cleanupdistortion(); });
         VARP(gpuparticlesdepthaware, 0, 1, 1);
         FVARP(gpuparticlesdepththreshold, 0.001f, 1.0f, 16.0f);
         VARP(gpuparticlesupsamplingquality, 0, 2, 2);
@@ -59,12 +59,13 @@ namespace renderer
 
         static TransparencyTargets targets;
         static TransparencyConfig requested;
-        static bool depthprepared = false;
+        static bool depthprepared = false, rangesprepared = false;
 
         void cleanuptransparency()
         {
             targets.cleanup();
             requested = TransparencyConfig();
+            rangesprepared = false;
         }
 
         struct FramebufferBindings
@@ -212,9 +213,9 @@ namespace renderer
             const Definitions &definitions = currentdefinitions();
             int features = 0;
             soft = false;
-            for(int i = first; i < end; ++i) if(drawable(i))
+            for(int i = first; i < end; ++i)
             {
-                const int material = batchmaterial(i, definitions);
+                const int material = visiblebatchmaterial(i, definitions);
                 if(material < 0) continue;
                 const GPUMaterial &entry = definitions.materials[material].gpu;
                 if(entry.blend == BLEND_ADDITIVE) features |= HAS_EMISSION;
@@ -239,9 +240,11 @@ namespace renderer
 
         bool detail::preparetransparency()
         {
+            rangesprepared = false;
             if(drawtex || vieww <= 0 || viewh <= 0 || (!gpuparticlesoit && gpuparticlesrenderscale >= 1)) return false;
+            const Definitions &definitions = currentdefinitions();
             bool active = false;
-            loopi(END_BATCHES) if(drawable(i)) { active = true; break; }
+            loopi(END_BATCHES) if(visiblebatchmaterial(i, definitions) >= 0) { active = true; break; }
             if(!active) return false;
             bool soft = false;
             TransparencyConfig config;
@@ -334,11 +337,37 @@ namespace renderer
             }
         };
 
-        bool begintransparencypass()
+        bool begintransparencypass(bool newdepth)
         {
             depthprepared = false;
+            if(newdepth) rangesprepared = false;
             // Weighted samples share one accumulation pass. Conventional ranges keep their legacy interleaving.
             return (targets.config.weighted || gpuparticlesoitdebug) && rendertransparency(0, END_BATCHES);
+        }
+
+        static void preparereduceddepth(int width, int height, bool farlayer)
+        {
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, targets.reduction);
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_ALWAYS);
+            glDepthMask(GL_TRUE);
+            reduceparticledepth(width, height);
+            if(farlayer)
+            {
+                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, targets.farAccum);
+                glDrawBuffer(GL_NONE);
+                fillparticlefardepth(targets.depthRanges);
+            }
+            rangesprepared = true;
+        }
+
+        GLuint detail::sharedparticledepthranges(int width, int height)
+        {
+            if(!targets.reduction || targets.config.width != width || targets.config.height != height ||
+               targets.config.sceneWidth != vieww || targets.config.sceneHeight != viewh ||
+               targets.config.samples != (msaalight ? msaasamples : 0)) return 0;
+            if(!rangesprepared) preparereduceddepth(width, height, targets.farAccum && gpuparticlesdepthaware && gpuparticlesupsamplingquality);
+            return targets.depthRanges;
         }
 
         static void clearaccumulation(GLuint fbo, const bool *attachments)
@@ -360,7 +389,8 @@ namespace renderer
         bool detail::rendertransparency(int first, int end)
         {
             if(drawtex || !targets.accum || !hassubmission()) return false;
-            while(first < end && !drawable(first)) ++first;
+            const Definitions &definitions = currentdefinitions();
+            while(first < end && visiblebatchmaterial(first, definitions) < 0) ++first;
             if(first == end) return true;
             const TransparencyConfig &config = targets.config;
             if(config.sceneWidth != vieww || config.sceneHeight != viewh || config.samples != (msaalight ? msaasamples : 0)) return false;
@@ -404,23 +434,13 @@ namespace renderer
             if(cull) glDisable(GL_CULL_FACE);
             glBindVertexArray_(particlevao());
             glViewport(0, 0, pass.width, pass.height);
-            const bool reducing = !depthprepared && pass.reduced;
+            const bool reducing = !rangesprepared && pass.reduced;
             const bool copying = !depthprepared && snapshot;
             const bool timeddepth = (reducing || copying) && begintiming(DEPTH_REDUCTION_TIMING);
             if(reducing)
             {
-                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, targets.reduction);
                 glDisablei_(GL_BLEND, 0);
-                glEnable(GL_DEPTH_TEST);
-                glDepthFunc(GL_ALWAYS);
-                glDepthMask(GL_TRUE);
-                reduceparticledepth(pass.width, pass.height);
-                if(farlayer)
-                {
-                    glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, targets.farAccum);
-                    glDrawBuffer(GL_NONE);
-                    fillparticlefardepth(targets.depthRanges);
-                }
+                preparereduceddepth(pass.width, pass.height, farlayer);
                 glDepthMask(GL_FALSE);
                 glEnablei_(GL_BLEND, 0);
             }

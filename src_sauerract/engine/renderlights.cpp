@@ -805,6 +805,7 @@ void setupgbuffer()
     if(gw == sw && gh == sh && ((sw == hudw && sh == hudh && !scalefbo[0]) || (scalew == hudw && scaleh == hudh))) return;
 
     renderer::particles::cleanuptransparency();
+    renderer::particles::detail::cleanupdistortion();
     cleanupscale();
     cleanupao();
     cleanupvolumetric();
@@ -917,6 +918,7 @@ void setupgbuffer()
 void cleanupgbuffer()
 {
     renderer::particles::cleanuptransparency();
+    renderer::particles::detail::cleanupdistortion();
     renderer::cleanup();
     if(gfbo) { glDeleteFramebuffers_(1, &gfbo); gfbo = 0; }
     if(gdepthtex) { glDeleteTextures(1, &gdepthtex); gdepthtex = 0; }

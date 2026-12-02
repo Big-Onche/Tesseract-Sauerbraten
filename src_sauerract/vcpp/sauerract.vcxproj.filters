@@ -145,6 +145,9 @@
     <ClCompile Include="..\renderer\particles\rendering.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\particles\distortion.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\particles\transparency.cpp">
       <Filter>renderer</Filter>
     </ClCompile>

@@ -1,5 +1,6 @@
 #include "../../engine/engine.h"
 #include "particles.h"
+#include <cinttypes>
 
 extern int usetimers;
 
@@ -16,6 +17,7 @@ namespace renderer
         static PoolStats stats = {};
         static bool collisionstatsrequested = false, collisionstatspending = false, collisiontimed = false;
 
+        static bool distortionstatspending = false;
         static GLuint collisionqueries[2] = {};
 
         struct ParticleTiming
@@ -112,8 +114,9 @@ namespace renderer
             conoutf(CON_INIT, "[GPU Particles] Compatible: %s, compute: %s, SSBO/32-bit atomics: %s, memory barrier: %s",
                     limits.capacity >= MIN_CAPACITY ? "yes" : "no", glcomputeversion ? "yes" : "no", hasSSBO ? "yes" : "no",
                     glMemoryBarrier_ ? "yes" : "no");
-            conoutf(CON_INIT, "[GPU Particles] SSBO bindings: %d, compute blocks: %d, vertex blocks: %d, max block: %lld bytes, max X groups: %d",
-                    limits.bindings, limits.computeblocks, limits.vertexblocks, static_cast<long long>(limits.blocksize), limits.groups);
+            conoutf(CON_INIT, "[GPU Particles] SSBO bindings: %d, compute blocks: %d, vertex blocks: %d, max block: %" PRId64
+                    " bytes, max X groups: %d",
+                    limits.bindings, limits.computeblocks, limits.vertexblocks, static_cast<int64_t>(limits.blocksize), limits.groups);
             if(initialized()) conoutf(CON_INIT, "[GPU Particles] Capacity %d (requested %d), stride %d bytes, workgroup %d",
                                       poolcapacity(), gpuparticlesmax, int(sizeof(GPUParticle)), poolworkgroupsize());
         }
@@ -139,9 +142,12 @@ namespace renderer
                 MAX_REQUESTS*sizeof(QueuedEmission) + sizeof(DispatchCommand) + END_BATCHES*sizeof(DrawCommand) +
                 MAX_MATERIALS*sizeof(GPUMaterial) + MAX_EMITTERS*sizeof(GPUEmitter) + sizeof(stats) + sizeof(GPUEnvironment);
             const EmissionStats emissions = emissionstats();
-            conoutf(CON_INIT, "[GPU Particles] Buffer memory %.2f MiB, requests queued %d, submitted %llu, CPU drops %llu, queue fallbacks %llu",
-                    bytes/(1024.0*1024.0), emissions.queued, emissions.submitted, emissions.dropped, emissions.legacyoverflow);
+            conoutf(CON_INIT, "[GPU Particles] Buffer memory %.2f MiB, requests queued %d, submitted %" PRIu64 ", CPU drops %" PRIu64
+                    ", legacy queue overflows %" PRIu64,
+                    bytes/(1024.0*1024.0), emissions.queued, static_cast<uint64_t>(emissions.submitted),
+                    static_cast<uint64_t>(emissions.dropped), static_cast<uint64_t>(emissions.legacyoverflow));
             reporttransparency();
+            reportdistortion();
         }
 
         static bool statsavailable()
@@ -149,7 +155,7 @@ namespace renderer
             return fenceSync && clientWaitSync && deleteSync && glCopyBufferSubData_ && glGetBufferSubData_;
         }
 
-        static void snapshotstats(bool collision)
+        static void snapshotstats(bool collision, bool distortion = false)
         {
             const auto &buffers = buffernames();
             GLint readbinding = 0, writebinding = 0;
@@ -162,6 +168,7 @@ namespace renderer
             glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(readbinding));
             glBindBuffer_(GL_COPY_WRITE_BUFFER, GLuint(writebinding));
             collisionstatspending = collision;
+            distortionstatspending = distortion;
             statsfence = fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             if(statsfence) glFlush();
         }
@@ -203,6 +210,9 @@ namespace renderer
                 }
                 else conoutf(CON_INIT, "[GPU Particles] Simulation GPU time unavailable");
             }
+            else if(distortionstatspending)
+                conoutf(CON_INIT, "[GPU Particles] GPU snapshot: %u distortion batches, %u submitted distortion particles",
+                        stats.distortiondraws, stats.distortionparticles);
             else conoutf(CON_INIT, "[GPU Particles] GPU snapshot: %u live, %u draw batches, %u pool drops",
                           uint32_t(poolcapacity()) - stats.dead, stats.draws, stats.dropped);
         }
@@ -289,9 +299,26 @@ namespace renderer
                 "Scene depth preparation", "Transparent rendering", "Weighted accumulation",
                 "Resolve and upsampling", "HDR composition (includes resolve)", "Total transparency pass"
             };
-            loopi(NUM_TIMINGS - DEPTH_REDUCTION_TIMING)
+            loopi(sizeof(names)/sizeof(names[0]))
             {
                 const int pass = DEPTH_REDUCTION_TIMING + i;
+                timings[pass].poll();
+                if(timings[pass].milliseconds >= 0)
+                    conoutf(CON_INIT, "[GPU Particles] %s GPU time %.3f ms", names[i], timings[pass].milliseconds);
+                timingrequested[pass] = true;
+            }
+        }
+
+        void detail::requestdistortionstats()
+        {
+            reportdistortion();
+            if(!initialized()) return;
+            if(hassubmission() && statsavailable() && !statsfence) snapshotstats(false, true);
+            if(!hasTQ) return;
+            const char *names[] = { "Distortion accumulation", "Distortion reconstruction", "HDR refraction resolve" };
+            loopi(sizeof(names)/sizeof(names[0]))
+            {
+                int pass = DISTORTION_ACCUM_TIMING + i;
                 timings[pass].poll();
                 if(timings[pass].milliseconds >= 0)
                     conoutf(CON_INIT, "[GPU Particles] %s GPU time %.3f ms", names[i], timings[pass].milliseconds);

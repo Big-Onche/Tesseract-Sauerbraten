@@ -91,7 +91,6 @@ CLIENT_OBJS= \
 	engine/dynlight.o \
 	engine/grass.o \
 	engine/godrays.o \
-	engine/heathaze.o \
 	engine/light.o \
 	engine/lensflare.o \
 	engine/main.o \
@@ -140,6 +139,7 @@ CLIENT_OBJS= \
 	renderer/particles/rendering.o \
 	renderer/particles/transparency.o \
 	renderer/particles/composition.o \
+	renderer/particles/distortion.o \
 	renderer/particles/lighting.o \
 	renderer/particles/shadows.o \
 	renderer/particles/commands.o \

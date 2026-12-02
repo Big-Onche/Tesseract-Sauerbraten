@@ -33,9 +33,6 @@ enum
     PT_SHADER    = 1<<21,
     PT_NOLAYER   = 1<<22,
     PT_COLLIDE   = 1<<23,
-    PT_HAZE      = 1<<24,
-    PT_SCROLL    = 1<<25,
-    PT_FADE      = 1<<26,
     PT_FLIP      = PT_HFLIP | PT_VFLIP | PT_ROT
 };
 

@@ -52,6 +52,15 @@ namespace renderer
         VARP(gpuparticleselfshadows, 0, 1, 1);
         VARP(gpuparticleshadowfilter, 0, 1, 1);
 
+        // Particle refraction and heat distortion
+        VARFP(gpuparticlesdistortion, 0, 1, 1, cleanupdistortion());
+        VARFP(gpuparticlesdistortionquality, 0, 2, 3, cleanupdistortion());
+        FVARP(gpuparticlesdistortionstrength, 0, 1, 4);
+        FVARP(gpuparticlesdistortionmaxoffset, 0, 24, 128);
+        VARP(gpuparticlesdistortiondepthaware, 0, 1, 1);
+        VAR(gpuparticlesdistortiondebug, 0, 0, 5);
+        ICOMMAND(gpuparticlesdistortionstats, "", (), requestdistortionstats());
+
         // Hardware capability queries
         ICOMMAND(gpuparticleopticalavailable, "", (), intret(glcomputeversion && hasSSBO && hasAFBO && hasTF && glFramebufferTexture3D_));
 

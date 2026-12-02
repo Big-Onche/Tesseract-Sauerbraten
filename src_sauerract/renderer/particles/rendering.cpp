@@ -46,14 +46,15 @@ namespace renderer
             return gpuparticlesdeformation && gpuparticlesdeformationscale > 0 ? gpuparticlesdeformationquality : 0;
         }
 
-        detail::DeformationBinding::DeformationBinding(bool used) : quality(used ? deformationquality() : 0)
+        detail::DeformationBinding::DeformationBinding(bool used, bool forceNoise) : quality(used ? deformationquality() : 0)
         {
-            if(!quality) return;
+            if(!quality && !forceNoise) return;
             GLint active = 0;
             glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
             texture.save();
             Texture *noise = textureload("packages/noise/grass_wind.jpg", 0, true, false);
-            if(noise && noise != notexture && noise->id) glBindTexture(GL_TEXTURE_2D, noise->id);
+            available = noise && noise != notexture && noise->id;
+            if(available) glBindTexture(GL_TEXTURE_2D, noise->id);
             else
             {
                 texture.restore();
@@ -64,7 +65,7 @@ namespace renderer
 
         detail::DeformationBinding::~DeformationBinding()
         {
-            if(!quality) return;
+            if(!available) return;
             GLint active = 0;
             glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
             texture.restore();
@@ -91,20 +92,20 @@ namespace renderer
         void detail::renderbatches(int first, int end, const ParticleTransparency &pass)
         {
             if(!initialized() || !hassubmission()) return;
-            while(first < end && !drawable(first)) ++first;
+            const Definitions &definitions = currentdefinitions();
+            while(first < end && visiblebatchmaterial(first, definitions) < 0) ++first;
             if(first == end) return;
             const bool direct = pass.mode == PARTICLE_DIRECT;
             const bool total = direct && begintiming(TOTAL_TRANSPARENCY_TIMING);
             const bool transparent = direct && begintiming(TRANSPARENT_TIMING);
 
-            const Definitions &definitions = currentdefinitions();
             const auto &buffers = buffernames();
             const ShaderPrograms &programs = shaderprograms();
 
             bool forward = false, illuminated = false, deformed = false;
-            for(int batch = first; batch < end; ++batch) if(drawable(batch))
+            for(int batch = first; batch < end; ++batch)
             {
-                int material = batchmaterial(batch, definitions);
+                int material = visiblebatchmaterial(batch, definitions);
                 if(material < 0) continue;
                 const GPUMaterial &gpu = definitions.materials[material].gpu;
                 deformed |= gpu.deformation != 0;
@@ -216,8 +217,7 @@ namespace renderer
             bool timed = illuminated && begintiming(LIGHTING_TIMING);
             for(int batch = first; batch < end; ++batch)
             {
-                if(!drawable(batch)) continue;
-                int material = batchmaterial(batch, definitions);
+                int material = visiblebatchmaterial(batch, definitions);
                 if(material < 0) continue;
                 const MaterialDefinition &entry = definitions.materials[material];
                 if(!entry.tex || !entry.tex->id) continue;

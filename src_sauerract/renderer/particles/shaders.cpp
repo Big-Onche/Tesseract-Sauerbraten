@@ -11,13 +11,15 @@ namespace renderer
         {
             "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "sort", "shadowcull", "shadowfilter",
             "vertex", "fragment", "collisiondebugvertex", "collisiondebugfragment", "lighting", "shadowvertex", "shadowfragment",
-            "shadowdebugvertex", "shadowdebugfragment", "shadowmaskvertex", "shadowmaskfragment", "scenedepth", "depthreduce", "composition"
+            "shadowdebugvertex", "shadowdebugfragment", "shadowmaskvertex", "shadowmaskfragment", "scenedepth", "depthreduce", "composition",
+            "distortionfragment", "distortionreconstruct", "distortionresolve"
         };
 
         enum { SHARED_SOURCE = 0, FIRST_KERNEL_SOURCE, VERTEX_SOURCE = FIRST_KERNEL_SOURCE + NUM_KERNELS, FRAGMENT_SOURCE,
                DEBUG_VERTEX_SOURCE, DEBUG_FRAGMENT_SOURCE, LIGHTING_SOURCE, SHADOW_VERTEX_SOURCE, SHADOW_FRAGMENT_SOURCE,
                SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, SHADOW_MASK_VERTEX_SOURCE, SHADOW_MASK_FRAGMENT_SOURCE,
-               SCENE_DEPTH_SOURCE, DEPTH_REDUCE_SOURCE, COMPOSITION_SOURCE, NUM_SOURCES };
+               SCENE_DEPTH_SOURCE, DEPTH_REDUCE_SOURCE, COMPOSITION_SOURCE, DISTORTION_FRAGMENT_SOURCE,
+               DISTORTION_RECONSTRUCT_SOURCE, DISTORTION_RESOLVE_SOURCE, NUM_SOURCES };
         static_assert(sizeof(sourcenames) / sizeof(sourcenames[0]) == NUM_SOURCES, "Invalid particle shader stage list");
         static char *sources[NUM_SOURCES] = {};
 
@@ -54,10 +56,12 @@ namespace renderer
             formatstring(defines, "#define GPU_PARTICLE_WORKGROUP_SIZE %d\n#define BATCH_COUNT %d\n#define DEPTH_BINS %d\n"
                                   "#define CURVE_SAMPLES %d\n#define LEGACY_STREAK %du\n#define LEGACY_ICON %du\n#define LEGACY_ICON_GREY %du\n"
                                   "#define LEGACY_BATCHES %d\n#define LEGACY_FEW_MASK %uu\n#define COLLISION_EVENT_CAPACITY %d\n"
-                                  "#define SORT_TILE %d\n#define SORT_FINAL_STAGE %d\n",
+                                  "#define SORT_TILE %d\n#define SORT_FINAL_STAGE %d\n"
+                                  "#define LEGACY_HAZE %du\n#define LEGACY_MUZZLE_HAZE %du\n#define MAX_DISTORTION_OWNERS %d\n",
                          poolworkgroupsize(), END_BATCHES, DEPTH_BINS, CURVE_SAMPLES, PART_STREAK, PART_HUD_ICON, PART_HUD_ICON_GREY, LEGACY_BATCHES,
-                         (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY),
-                         MAX_COLLISION_EVENTS, SORT_TILE, SORT_FINAL_STAGE);
+                         (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY) |
+                         (1u << PART_HAZE_NOISE) | (1u << PART_HAZE_MUZZLE_FLASH),
+                         MAX_COLLISION_EVENTS, SORT_TILE, SORT_FINAL_STAGE, PART_HAZE_NOISE, PART_HAZE_MUZZLE_FLASH, MAX_DISTORTION_OWNERS);
             loopi(NUM_KERNELS)
             {
                 if(i == SHADOW_FILTER && !glBindImageTexture_) continue;
@@ -132,6 +136,24 @@ namespace renderer
                 }
             }
 
+            if(sources[DISTORTION_FRAGMENT_SOURCE] && sources[DISTORTION_RECONSTRUCT_SOURCE] && sources[DISTORTION_RESOLVE_SOURCE] &&
+               sources[SCENE_DEPTH_SOURCE])
+            {
+                const char *distortiondefines = "#define PARTICLE_DEFORMATION_PASS\n#define PARTICLE_DISTORTION_PASS\n";
+                const char *distortionvertex[] = { vertexversion, defines, distortiondefines, sources[SHARED_SOURCE], sources[VERTEX_SOURCE] };
+                const char *distortionfragment[] = { vertexversion, defines, distortiondefines, sources[SHARED_SOURCE],
+                                                    sources[SCENE_DEPTH_SOURCE], sources[DISTORTION_FRAGMENT_SOURCE] };
+                programs.distortiondraw = compilerawgraphicsprogram("gpuparticle_distortion_draw", distortionvertex, 5, distortionfragment, 6);
+                const char *reconstruct[] = { vertexversion, sources[SCENE_DEPTH_SOURCE], sources[DISTORTION_RECONSTRUCT_SOURCE] };
+                programs.distortionreconstruct = compilerawgraphicsprogram("gpuparticle_distortion_reconstruct", maskvertex, 2, reconstruct, 3);
+                loopi(2)
+                {
+                    const char *resolve[] = { vertexversion, i ? "#define PARTICLE_DISTORTION_MS\n" : "", sources[DISTORTION_RESOLVE_SOURCE] };
+                    programs.distortionresolve[i] = compilerawgraphicsprogram(i ? "gpuparticle_distortion_resolve_ms" :
+                        "gpuparticle_distortion_resolve", maskvertex, 2, resolve, 3);
+                }
+            }
+
             const struct
             {
                 GLuint program;
@@ -165,6 +187,7 @@ namespace renderer
                 { programs.kernels[DRAW_COMMANDS], "legacyLimit", programs.uniforms.legacylimit },
                 { programs.kernels[DRAW_COMMANDS], "fewLimit", programs.uniforms.fewlimit },
                 { programs.kernels[DRAW_COMMANDS], "sortBatches", programs.uniforms.sortbatches },
+                { programs.kernels[DRAW_COMMANDS], "distortionBatches", programs.uniforms.distortionbatches },
                 { programs.kernels[SCATTER], "aliveSide", programs.uniforms.scatterSide },
                 { programs.kernels[SORT], "sortStage", programs.uniforms.sortstage },
                 { programs.drawprogram, "particleViewProjection", programs.uniforms.viewprojection },
@@ -216,6 +239,14 @@ namespace renderer
             if(programs.fardepthprogram) glDeleteProgram_(programs.fardepthprogram);
             programs.depthreduceprogram = programs.fardepthprogram = 0;
             for(GLuint &program : programs.compositionprogram)
+            {
+                if(program) glDeleteProgram_(program);
+                program = 0;
+            }
+            if(programs.distortiondraw) glDeleteProgram_(programs.distortiondraw);
+            if(programs.distortionreconstruct) glDeleteProgram_(programs.distortionreconstruct);
+            programs.distortiondraw = programs.distortionreconstruct = 0;
+            for(GLuint &program : programs.distortionresolve)
             {
                 if(program) glDeleteProgram_(program);
                 program = 0;

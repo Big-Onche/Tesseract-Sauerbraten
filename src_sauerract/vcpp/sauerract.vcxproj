@@ -821,6 +821,9 @@
     <ClCompile Include="..\renderer\particles\composition.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="..\renderer\particles\distortion.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\renderer\particles\lighting.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

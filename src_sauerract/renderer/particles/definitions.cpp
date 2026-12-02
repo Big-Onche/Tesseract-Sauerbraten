@@ -211,7 +211,7 @@ namespace renderer
             e.maxbounces = 65535;
             e.maxcollisionsperstep = 3;
             e.continuouscollision = 1;
-            for(CurveSample &sample : e.curve) sample = { { 1, 1, 1 }, 1, 1, 1, 1, 0, 1, 1, 1, 1, -1, {} };
+            for(CurveSample &sample : e.curve) sample = { { 1, 1, 1 }, 1, 1, 1, 1, 0, 1, 1, 1, 1, -1, 1, {} };
 
             DefinitionReader reader{ definition.body.c_str() };
             std::string key, value;
@@ -235,6 +235,16 @@ namespace renderer
                 if(!material.texture[0])
                 {
                     conoutf(CON_ERROR, "[GPU Particles] Material '%s' requires a texture", name);
+                    return false;
+                }
+                if(material.gpu.distortion && material.gpu.distortionmode == DISTORT_NORMAL && !material.normalmap[0])
+                {
+                    conoutf(CON_ERROR, "[GPU Particles] Normal refraction material '%s' requires a normal map", name);
+                    return false;
+                }
+                if(material.gpu.distortionmode == DISTORT_RADIAL && material.gpu.distortioninner > material.gpu.distortionouter)
+                {
+                    conoutf(CON_ERROR, "[GPU Particles] Distortion inner radius exceeds outer radius in '%s'", name);
                     return false;
                 }
                 if(!material.gpu.padding[0]) material.gpu.softdistance = 0;

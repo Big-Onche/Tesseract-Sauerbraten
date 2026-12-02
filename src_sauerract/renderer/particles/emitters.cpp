@@ -51,7 +51,7 @@ namespace renderer
                 float weight = clamp((t-left[0]) / (right[0]-left[0]), 0.0f, 1.0f);
                 CurveSample &sample = emitter.curve[i];
                 float *channels[] = { sample.color, &sample.size, &sample.alpha, &sample.emissive, &sample.speed, &sample.density,
-                                      &sample.width, &sample.height, &sample.deformation, &sample.erosion };
+                                      &sample.width, &sample.height, &sample.deformation, &sample.erosion, &sample.distortion };
                 loopj(width) channels[component][j] = left[j+1] + weight*(right[j+1]-left[j+1]);
             }
             return true;
@@ -104,6 +104,7 @@ namespace renderer
             if(key == "heightoverlife") return bakecurve(args, e, 7, 1, 100);
             if(key == "deformationoverlife") return bakecurve(args, e, 8, 1, 4);
             if(key == "erosionoverlife") return bakecurve(args, e, 9, 1, 1);
+            if(key == "distortionoverlife") return bakecurve(args, e, 10, 1, 4);
             return physicsproperty(e, collision, key, args);
         }
 
@@ -192,7 +193,7 @@ namespace renderer
         }
 
         static int emitcustom(int id, const vec &position, const vec &angles, uint32_t seed, uint32_t count, uint32_t first = 0,
-                              float age = 0, float spacing = 0)
+                              float age = 0, float spacing = 0, float size = 1)
         {
             if(!count) return 0;
             const Definitions &definitions = currentdefinitions();
@@ -207,6 +208,7 @@ namespace renderer
             request.seed = seed;
             request.age = age;
             request.gravity = spacing;
+            request.size = size;
             request.count = count;
             request.padding[0] = first;
             uint32_t previous = requestedparticles;
@@ -214,6 +216,18 @@ namespace renderer
             uint32_t emitted = requestedparticles - previous;
             droppedcpu += count - emitted;
             return int(emitted);
+        }
+
+        bool emitdistortion(const char *name, const vec &origin, float size, int age)
+        {
+            if(!initialized() || !std::isfinite(size) || size <= 0) return false;
+            if(!distortionenabled()) return true;
+            const Definitions &definitions = currentdefinitions();
+            const int id = finddefinition(definitions.emitters, name);
+            if(id < 0) return false;
+            const EmitterDefinition &entry = definitions.emitters[id];
+            emitcustom(id, origin, vec(0, 0, 0), entry.seed ^ nextseed(nextburst), entry.burst, 0, age*0.001f, 0, size);
+            return true;
         }
 
         static bool finitevector(const vec &v)

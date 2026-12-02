@@ -2651,6 +2651,7 @@ void gl_drawview()
         GLERROR;
     }
 
+    renderer::particles::renderdistortion();
     rendertransparent();
     renderer::hmm::endprofile();
     GLERROR;

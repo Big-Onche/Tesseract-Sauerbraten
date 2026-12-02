@@ -13,6 +13,7 @@ struct vec;
 struct vec2;
 struct vec4;
 struct matrix3;
+struct physent;
 
 namespace renderer
 {
@@ -53,12 +54,16 @@ namespace renderer
             uint32_t contactrevision;
         };
 
-        bool emitlegacy(int type, const vec &origin, const vec &direction, int fade, int color, float size, int gravity, int age, int icon);
+        bool emitlegacy(int type, const vec &origin, const vec &direction, int fade, int color, float size, int gravity, int age, int icon,
+                        physent *owner = NULL);
         void update(float seconds);
         void pollstats();
         void render(int first, int end);
-        bool begintransparencypass();
+        bool begintransparencypass(bool newdepth);
         void cleanuptransparency();
+        void renderdistortion();
+        bool emitdistortion(const char *name, const vec &origin, float size, int age = 0);
+        void removedistortionowner(physent *owner);
         void drawcollisiondebug();
         void beginmapdefinitions();
         void endmapdefinitions();
@@ -73,7 +78,9 @@ namespace renderer
 
         extern int gpuparticles;
         extern int gpuparticlesdepthaware, gpuparticlesupsamplingquality, gpuparticlesoitdebug;
-        extern float gpuparticlesdepththreshold;
+        extern float gpuparticlesdepththreshold, gpuparticlesrenderscale;
+        extern int gpuparticlesdistortion, gpuparticlesdistortionquality, gpuparticlesdistortiondepthaware, gpuparticlesdistortiondebug;
+        extern float gpuparticlesdistortionstrength, gpuparticlesdistortionmaxoffset;
         extern int gpuparticlesmax;
         extern int gpuparticlesdebug;
         extern int gpuphysics;
@@ -125,6 +132,8 @@ namespace renderer
                    SORT_TILE = 256, MAX_PARTICLE_CAPACITY = 4194304, SORT_MERGE_PASSES = 14, SORT_FINAL_STAGE = SORT_MERGE_PASSES + 1 };
             static_assert((SORT_TILE << SORT_MERGE_PASSES) == MAX_PARTICLE_CAPACITY && END_BATCHES == 96,
                           "Sort dispatch and batch mask must cover the particle pool");
+            enum { DISTORT_NONE, DISTORT_HEAT, DISTORT_NORMAL, DISTORT_RADIAL, DISTORT_GENERIC };
+            enum { MAX_DISTORTION_OWNERS = 64 };
             enum { BLEND_ALPHA, BLEND_ADDITIVE, BLEND_MULTIPLY };
             enum { LIGHT_UNLIT, LIGHT_EMISSIVE, LIGHT_DIFFUSE, LIGHT_SCATTERING };
             enum { BILLBOARD_CAMERA, BILLBOARD_VELOCITY, BILLBOARD_DIRECTIONAL, BILLBOARD_STRETCHED, BILLBOARD_SEGMENT, BILLBOARD_TRAIL };
@@ -147,12 +156,12 @@ namespace renderer
             struct PoolStats
             {
                 uint32_t alive[2], dead, dropped, draws, queries, intersections, sleeping, events, droppedevents;
+                uint32_t distortiondraws, distortionparticles;
             };
 
             struct alignas(16) PoolCounters
             {
                 PoolStats stats;
-                uint32_t padding[2];
                 uint32_t bins[END_BATCHES * DEPTH_BINS], offsets[END_BATCHES * DEPTH_BINS];
                 CollisionEvent events[MAX_COLLISION_EVENTS];
             };
@@ -190,6 +199,11 @@ namespace renderer
                 float deformationprimary[4], deformationsecondary[4];
                 float deformationdirection[2], deformationsecondarydirection[2];
                 float deformationheightpower, densitynoise, erosionsoftness, emissivevariation;
+                uint32_t distortion, distortionmode, distortiononly, distortionpadding;
+                float distortionstrength, distortionscale, distortionspeed, distortionfalloff;
+                float distortiondirection[2], refractionior, refractionthickness;
+                float distortionsecondary, distortionsecondaryscale, distortionsecondaryspeed, distortionsecondarypadding;
+                float distortioninner, distortionouter, distortionringwidth, distortionirregularity;
             };
 
             struct alignas(16) CurveSample
@@ -197,7 +211,7 @@ namespace renderer
                 float color[3], size;
                 float alpha, emissive, speed, distance;
                 float density, width, height, deformation;
-                float erosion, padding[3];
+                float erosion, distortion, padding[2];
             };
 
             struct alignas(16) GPUEmitter
@@ -230,7 +244,7 @@ namespace renderer
                 uint32_t count, instancecount, first, baseinstance;
             };
 
-            static_assert(sizeof(CollisionEvent) == 80 && offsetof(CollisionEvent, outgoing) == 64 && sizeof(PoolStats) == 40 &&
+            static_assert(sizeof(CollisionEvent) == 80 && offsetof(CollisionEvent, outgoing) == 64 && sizeof(PoolStats) == 48 &&
                           offsetof(PoolCounters, bins) == 48 && offsetof(PoolCounters, events) == 48 + 8 * END_BATCHES * DEPTH_BINS,
                           "Invalid std430 counters or collision events layout");
             static_assert(sizeof(GPUEnvironment) == 80 && offsetof(GPUEnvironment, steps) == 48 && offsetof(GPUEnvironment, collisionmodes) == 64,
@@ -238,15 +252,16 @@ namespace renderer
             static_assert(sizeof(QueuedEmission) == 96 && offsetof(QueuedEmission, direction) == 16 &&
                           offsetof(QueuedEmission, color) == 32 && offsetof(QueuedEmission, angles) == 48 &&
                           offsetof(QueuedEmission, material) == 64 && offsetof(QueuedEmission, end) == 80, "Invalid std430 emission layout");
-            static_assert(sizeof(GPUMaterial) == 224 && offsetof(GPUMaterial, emissive) == 16 && offsetof(GPUMaterial, blend) == 32 &&
+            static_assert(sizeof(GPUMaterial) == 304 && offsetof(GPUMaterial, emissive) == 16 && offsetof(GPUMaterial, blend) == 32 &&
                           offsetof(GPUMaterial, animationrate) == 48 && offsetof(GPUMaterial, lighting) == 64 &&
                           offsetof(GPUMaterial, density) == 80 && offsetof(GPUMaterial, scatteringcolor) == 96 &&
                           offsetof(GPUMaterial, emission) == 112 && offsetof(GPUMaterial, directinfluence) == 128 &&
                           offsetof(GPUMaterial, deformation) == 144 && offsetof(GPUMaterial, deformationprimary) == 160 &&
-                          offsetof(GPUMaterial, deformationdirection) == 192 && offsetof(GPUMaterial, deformationheightpower) == 208,
+                          offsetof(GPUMaterial, deformationdirection) == 192 && offsetof(GPUMaterial, deformationheightpower) == 208 &&
+                          offsetof(GPUMaterial, distortion) == 224 && offsetof(GPUMaterial, distortioninner) == 288,
                           "Invalid std430 material layout");
             static_assert(sizeof(CurveSample) == 64 && offsetof(CurveSample, alpha) == 16 && offsetof(CurveSample, density) == 32 &&
-                          offsetof(CurveSample, erosion) == 48 &&
+                          offsetof(CurveSample, erosion) == 48 && offsetof(CurveSample, distortion) == 52 &&
                           sizeof(GPUEmitter) == 224 + CURVE_SAMPLES * sizeof(CurveSample) && offsetof(GPUEmitter, shape) == 12 &&
                           offsetof(GPUEmitter, direction) == 16 && offsetof(GPUEmitter, extents) == 32 && offsetof(GPUEmitter, velocity) == 48 &&
                           offsetof(GPUEmitter, lifetime) == 64 && offsetof(GPUEmitter, rotation) == 80 && offsetof(GPUEmitter, color) == 96 &&
@@ -259,10 +274,12 @@ namespace renderer
             struct MaterialDefinition
             {
                 char name[64] = {}, texture[MAXSTRLEN] = {}, thicknessmap[MAXSTRLEN] = {}, normalmap[MAXSTRLEN] = {};
-                Texture *tex = NULL, *thicknesstex = NULL, *normaltex = NULL;
+                char distortiontexture[MAXSTRLEN] = {};
+                Texture *tex = NULL, *thicknesstex = NULL, *normaltex = NULL, *distortiontex = NULL;
                 GPUMaterial gpu = { { 1, 1, 1 }, 1, 0, 0, 0, 0, BLEND_ALPHA, BILLBOARD_CAMERA, 1, 1, 0, 0, {},
                                     LIGHT_UNLIT, 3, 0, 0, 1, 0.2f, 0.8f, 0, { 1, 1, 1 }, 1, {}, 1, 1, 1, {},
-                                    0, 0, 0, 0, { 0.18f, 1.5f, 0.5f, 0 }, { 0, 4, 1, 0 }, { 0, 1 }, { 0.4f, 1 }, 1.8f, 0, 0.2f, 0 };
+                                    0, 0, 0, 0, { 0.18f, 1.5f, 0.5f, 0 }, { 0, 4, 1, 0 }, { 0, 1 }, { 0.4f, 1 }, 1.8f, 0, 0.2f, 0,
+                                    0, DISTORT_NONE, 0, 0, 8, 1.5f, 1.2f, 2, { 0, 1 }, 1.33f, 1, 0.25f, 4, 2.5f, 0, 0.1f, 0.85f, 0.18f, 0 };
             };
 
             struct EmitterDefinition
@@ -335,7 +352,7 @@ namespace renderer
                 GLint poolcapacity, spawnside, requestcount, requestedparticles, prepareside, maxdispatchgroups, simulateside, deltatime, scatterSide;
                 GLint sortcamera, sortdirection, camerafrustum, legacylimit, fewlimit, viewprojection, right, up, ldrscale, batch, camera, fogcolor;
                 GLint fogdensity;
-                GLint sortbatches, sortstage;
+                GLint sortbatches, distortionbatches, sortstage;
                 GLint depthprojection, lightingmode, lightingquality, viewport, suncolor;
                 GLint radialfog, depthscale, depthformat, multisample, soft, brightness;
                 GLint transparency, sceneviewscale, oitdepth;
@@ -345,6 +362,7 @@ namespace renderer
             {
                 GLuint kernels[NUM_KERNELS], drawprogram, debugprogram, shadowprogram, shadowdebugprogram, shadowmaskprogram;
                 GLuint depthreduceprogram, fardepthprogram, compositionprogram[4];
+                GLuint distortiondraw, distortionreconstruct, distortionresolve[2];
                 ShaderUniforms uniforms;
                 GLint deformationdraw, deformationshadow, deformationcull, deformationsimulate, drawdeformationwind, shadowdeformationwind;
                 GLint drawshadowmasks, shadowmasksavailable;
@@ -387,6 +405,7 @@ namespace renderer
             void releasetextures(Definitions &registry);
             void listmaterials();
             int batchmaterial(int batch, const Definitions &definitions);
+            int visiblebatchmaterial(int batch, const Definitions &definitions);
 
             // Emission queue, lifetime curves and persistent instances
             struct EmissionStats
@@ -473,13 +492,21 @@ namespace renderer
             {
                 ParticleTextureBinding texture = { GL_TEXTURE14, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 };
                 int quality;
-                explicit DeformationBinding(bool used);
+                bool available = false;
+                explicit DeformationBinding(bool used, bool forceNoise = false);
                 ~DeformationBinding();
                 void upload(GLint location) const;
                 void uploadwind(GLint location) const;
             };
 
             int deformationquality();
+            bool distortionenabled();
+            bool distortionbatch(int batch, const Definitions &definitions);
+            uint32_t trackdistortionowner(physent *owner, int fade);
+            void cleanupdistortion();
+            void reportdistortion();
+            void requestdistortionstats();
+            GLuint sharedparticledepthranges(int width, int height);
 
             bool createvao();
             void releasevao();
@@ -534,7 +561,8 @@ namespace renderer
             enum TimingPass
             {
                 SHADOW_TIMING, LIGHTING_TIMING, FILTER_TIMING, DEPTH_REDUCTION_TIMING, TRANSPARENT_TIMING, OIT_TIMING,
-                RECONSTRUCTION_TIMING, COMPOSITION_TIMING, TOTAL_TRANSPARENCY_TIMING, NUM_TIMINGS
+                RECONSTRUCTION_TIMING, COMPOSITION_TIMING, TOTAL_TRANSPARENCY_TIMING,
+                DISTORTION_ACCUM_TIMING, DISTORTION_RECONSTRUCTION_TIMING, DISTORTION_RESOLVE_TIMING, NUM_TIMINGS
             };
 
             void report();

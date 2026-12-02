@@ -41,8 +41,8 @@ namespace renderer
             { "text_icon", "dynamic text and item icons", 0 },
             { "meter", "mutable progress and untextured meter geometry", 0 },
             { "meter_vs", "mutable progress and two-color meter geometry", 0 },
-            { "haze_noise", "scene refraction and soft depth", 0 },
-            { "haze_muzzle_flash", "scene refraction and tracked muzzle position", 0 },
+            { "haze_noise", NULL, 0 },
+            { "haze_muzzle_flash", NULL, 0x03 },
             { "impact_spark", "surface collision and clipped spark geometry", 0 },
             { "impact_chip", "surface collision, bouncing fragment mesh and per-surface textures", 0 },
             { "impact_plume", "surface collision, expansion and wall clipping", 0 },
@@ -53,16 +53,19 @@ namespace renderer
 
         static unsigned long long legacyoverflow = 0;
 
-        bool emitlegacy(int type, const vec &origin, const vec &direction, int fade, int color, float size, int gravity, int age, int icon)
+        bool emitlegacy(int type, const vec &origin, const vec &direction, int fade, int color, float size, int gravity, int age, int icon,
+                        physent *owner)
         {
             if(!initialized() || type < 0 || type > PART_LENS_FLARE) return false;
             const Definitions &definitions = currentdefinitions();
             int id = definitions.legacy[type];
             if(id < 0 || !std::isfinite(size)) return false;
+            const bool haze = type == PART_HAZE_NOISE || type == PART_HAZE_MUZZLE_FLASH;
+            if(haze && !distortionenabled()) return true;
             if(emissionqueuefull())
             {
                 ++legacyoverflow;
-                return false;
+                return haze;
             }
 
             const LegacyType &legacy = legacytypes[type];
@@ -74,10 +77,18 @@ namespace renderer
                 request.origin[i] = origin[i];
                 request.direction[i] = direction[i];
             }
-            bvec tint = bvec::hexcolor(color);
-            request.color[0] = tint.r / 255.0f;
-            request.color[1] = tint.g / 255.0f;
-            request.color[2] = tint.b / 255.0f;
+            if(haze)
+            {
+                float strength = clamp(color, 0, 100)*0.01f;
+                loopi(3) request.color[i] = strength;
+            }
+            else
+            {
+                bvec tint = bvec::hexcolor(color);
+                request.color[0] = tint.r / 255.0f;
+                request.color[1] = tint.g / 255.0f;
+                request.color[2] = tint.b / 255.0f;
+            }
             request.gravity = float(gravity);
             request.size = size;
             request.age = age * 0.001f;
@@ -86,6 +97,7 @@ namespace renderer
             request.flags = uint32_t(id | (type << 6) | (random << 13)) | LEGACY;
             request.padding[0] = uint32_t(lastmillis);
             if(legacy.randommask == 0x7F || legacy.randommask == (0x1F << 2)) request.flags |= ROTATE;
+            if(type == PART_HAZE_MUZZLE_FLASH && owner) request.padding[1] = trackdistortionowner(owner, fade);
             if(fade <= 5) request.flags |= INSTANT;
             request.count = 1;
             return emit(request);
@@ -127,7 +139,7 @@ namespace renderer
                 else if(definitions.legacy[i] < 0) conoutf(CON_INIT, "%s  missing GPU definition", legacytypes[i].name);
             }
             if(!initialized()) conoutf(CON_INIT, "[GPU Particles] GPU backend inactive. Legacy effects are rendered on the CPU.");
-            else conoutf(CON_INIT, "[GPU Particles] Queue overflow uses the CPU compatibility path for new legacy requests.");
+            else conoutf(CON_INIT, "[GPU Particles] Queue overflow drops migrated haze and routes other legacy requests to the CPU.");
         }
     }
 }

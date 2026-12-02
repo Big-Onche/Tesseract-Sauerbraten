@@ -5,7 +5,7 @@
 #include "../renderer/impactfx.h"
 #include "../renderer/particles/particles.h"
 
-Shader *particleshader = NULL, *particlenotextureshader = NULL, *particlesoftshader = NULL, *particletextshader = NULL, *particleHazeShader = NULL;
+Shader *particleshader = NULL, *particlenotextureshader = NULL, *particlesoftshader = NULL, *particletextshader = NULL;
 
 VARP(particlelayers, 0, 1, 1);
 FVARP(particlebright, 0, 2, 100);
@@ -705,7 +705,7 @@ struct varenderer : quadparticlerenderer
         p->size = size;
         p->owner = NULL;
         p->flags = 0x80 | (rndmask ? rnd(0x80) & rndmask : 0);
-        p->color = (p->flags & PT_HAZE) ? bvec::hexcolor(heatHaze::strengthToColor(color)) : bvec::hexcolor(color);
+        p->color = bvec::hexcolor(color);
         lastupdate = -1;
         return p;
     }
@@ -822,33 +822,6 @@ struct softquadrenderer : quadrenderer
     }
 };
 
-struct hazeRenderer : quadrenderer
-{
-    hazeRenderer(const char *texname, int type)
-        : quadrenderer(texname, type|PT_SHADER)
-    {
-    }
-
-    void render()
-    {
-        if(!heatHaze::shouldRender()) return;
-        if(particleHazeShader && heatHaze::bindSceneTexture())
-        {
-            particleHazeShader->set();
-            heatHaze::setShaderParams((type&PT_SCROLL) != 0, (type&PT_FADE) != 0);
-            quadrenderer::render();
-            return;
-        }
-        else if(particleshader)
-        {
-            particleshader->set();
-            LOCALPARAMF(colorscale, ldrscale, ldrscale, ldrscale, 1);
-        }
-        else return;
-        quadrenderer::render();
-    }
-};
-
 static partrenderer *parts[] =
 {
     new quadrenderer("<grey>packages/stain/blood.png", PT_PART|PT_FLIP|PT_MOD|PT_RND4, STAIN_BLOOD),            // blood spats (note: rgb is inverted)
@@ -876,14 +849,16 @@ static partrenderer *parts[] =
     &texticons,                                                                                                 // text icons
     &meters,                                                                                                    // meter
     &metervs,                                                                                                   // meter vs.
-    new hazeRenderer("sauerract/particle/haze.png", PT_HAZE|PT_PART|PT_FEW|PT_SOFT|PT_LERP|PT_SCROLL|PT_FADE),  // heat haze (noise)
-    new hazeRenderer("sauerract/particle/muzzlehaze.jpg", PT_HAZE|PT_PART|PT_FEW|PT_FLIP|PT_TRACK|PT_LERP),     // heat haze (muzzle flash)
+    NULL, // PART_HAZE_NOISE is rendered by GPU distortion.
+    NULL, // PART_HAZE_MUZZLE_FLASH is rendered by GPU distortion.
     &renderer::impactfx::getParticleRenderer(renderer::impactfx::ParticleRenderer::Sparks),
     &renderer::impactfx::getParticleRenderer(renderer::impactfx::ParticleRenderer::Fragments),
     &renderer::impactfx::getParticleRenderer(renderer::impactfx::ParticleRenderer::Smoke),
     &renderer::impactfx::getParticleRenderer(renderer::impactfx::ParticleRenderer::TintedSmoke),
     &flares                                                                                                     // lens flares - must be done last
 };
+
+static_assert(sizeof(parts)/sizeof(parts[0]) == PART_LENS_FLARE + 1, "Missing particle renderer slot");
 
 VARFP(maxparticles, 10, 4000, 10000, initparticles());
 VARFP(fewparticles, 10, 100, 10000, initparticles());
@@ -895,10 +870,10 @@ void initparticles()
     if(!particlenotextureshader) particlenotextureshader = lookupshaderbyname("particlenotexture");
     if(!particlesoftshader) particlesoftshader = lookupshaderbyname("particlesoft");
     if(!particletextshader) particletextshader = lookupshaderbyname("particletext");
-    if(!particleHazeShader) particleHazeShader = lookupshaderbyname("particleHaze");
-    loopi(sizeof(parts)/sizeof(parts[0])) parts[i]->init(parts[i]->type&PT_FEW ? min(fewparticles, maxparticles) : maxparticles);
+    loopi(sizeof(parts)/sizeof(parts[0])) if(parts[i]) parts[i]->init(parts[i]->type&PT_FEW ? min(fewparticles, maxparticles) : maxparticles);
     loopi(sizeof(parts)/sizeof(parts[0]))
     {
+        if(!parts[i]) continue;
         loadprogress = float(i+1)/(sizeof(parts)/sizeof(parts[0]));
         parts[i]->preload();
     }
@@ -908,7 +883,7 @@ void initparticles()
 void clearparticlebatches()
 {
     renderer::impactfx::clear();
-    loopi(sizeof(parts)/sizeof(parts[0])) parts[i]->reset();
+    loopi(sizeof(parts)/sizeof(parts[0])) if(parts[i]) parts[i]->reset();
 }
 
 void clearparticles()
@@ -919,12 +894,13 @@ void clearparticles()
 
 void cleanupparticles()
 {
-    loopi(sizeof(parts)/sizeof(parts[0])) parts[i]->cleanup();
+    loopi(sizeof(parts)/sizeof(parts[0])) if(parts[i]) parts[i]->cleanup();
 }
 
 void removetrackedparticles(physent *owner)
 {
-    loopi(sizeof(parts)/sizeof(parts[0])) parts[i]->resettracked(owner);
+    renderer::particles::removedistortionowner(owner);
+    loopi(sizeof(parts)/sizeof(parts[0])) if(parts[i]) parts[i]->resettracked(owner);
 }
 
 VARN(debugparticles, dbgparts, 0, 0, 1);
@@ -936,7 +912,7 @@ void debugparticles()
     pushhudmatrix();
     hudmatrix.ortho(0, FONTH*n*2*vieww/float(viewh), FONTH*n*2, 0, -1, 1); // squeeze into top-left corner
     flushhudmatrix();
-    loopi(n) draw_text(parts[i]->info, FONTH, (i+n/2)*FONTH);
+    loopi(n) if(parts[i]) draw_text(parts[i]->info, FONTH, (i+n/2)*FONTH);
     pophudmatrix();
 }
 
@@ -945,7 +921,7 @@ void renderparticles(int layer)
     canstep = layer != PL_UNDER;
 
     //want to debug BEFORE the lastpass render (that would delete particles)
-    if(dbgparts && (layer == PL_ALL || layer == PL_UNDER)) loopi(sizeof(parts)/sizeof(parts[0])) parts[i]->debuginfo();
+    if(dbgparts && (layer == PL_ALL || layer == PL_UNDER)) loopi(sizeof(parts)/sizeof(parts[0])) if(parts[i]) parts[i]->debuginfo();
 
     bool rendered = false;
     uint lastflags = PT_LERP|PT_SHADER,
@@ -953,11 +929,11 @@ void renderparticles(int layer)
          excludemask = layer == PL_ALL ? ~0 : (layer != PL_NOLAYER ? PT_NOLAYER : 0);
 
     int gpufirst = 0;
-    const bool rendergpu = layer != PL_NOLAYER && renderer::particles::initialized() && !renderer::particles::begintransparencypass();
+    const bool rendergpu = layer != PL_NOLAYER && renderer::particles::initialized() && !renderer::particles::begintransparencypass(layer == PL_OVER);
     loopi(sizeof(parts)/sizeof(parts[0]))
     {
         partrenderer *p = parts[i];
-        if((p->type&PT_NOLAYER) == excludemask || !p->haswork()) continue;
+        if(!p || (p->type&PT_NOLAYER) == excludemask || !p->haswork()) continue;
         if(rendergpu)
         {
             int gpuend = i == PART_LENS_FLARE ? renderer::particles::END_BATCHES : i+1;
@@ -1025,19 +1001,25 @@ void renderparticles(int layer)
 
 static int addedparticles = 0;
 
-static inline particle *newparticle(const vec &o, const vec &d, int fade, int type, int color, float size, int gravity = 0, int icon = 0)
+static inline particle *newparticle(const vec &o, const vec &d, int fade, int type, int color, float size, int gravity = 0, int icon = 0,
+                                    physent *owner = NULL)
 {
     static particle dummy;
+    partrenderer *part = parts[type];
     if(seedemitter)
     {
-        parts[type]->seedemitter(*seedemitter, o, d, fade, size, gravity);
+        if(part) part->seedemitter(*seedemitter, o, d, fade, size, gravity);
+        else
+        {
+            seedemitter->maxfade = max(seedemitter->maxfade, fade);
+            seedemitter->extendbb(o, size*SQRT2);
+        }
         return &dummy;
     }
     if(fade + emitoffset < 0) return &dummy;
     addedparticles++;
-    if(renderer::particles::emitlegacy(type, o, d, fade, color, size, gravity, -emitoffset, icon)) return &dummy;
-    if(type == PART_HAZE_NOISE || type == PART_HAZE_MUZZLE_FLASH) color = heatHaze::strengthToColor(color);
-    return parts[type]->addpart(o, d, fade, color, size, gravity);
+    if(renderer::particles::emitlegacy(type, o, d, fade, color, size, gravity, -emitoffset, icon, owner)) return &dummy;
+    return part ? part->addpart(o, d, fade, color, size, gravity) : &dummy;
 }
 
 VARP(maxparticledistance, 256, 1024, 4096);
@@ -1045,7 +1027,9 @@ VARP(maxparticledistance, 256, 1024, 4096);
 static void splash(int type, int color, int radius, int num, int fade, const vec &p, float size, int gravity)
 {
     if(camera1->o.dist(p) > maxparticledistance && !seedemitter) return;
-    float collidez = parts[type]->type&PT_COLLIDE ? p.z - raycube(p, vec(0, 0, -1), COLLIDERADIUS, RAY_CLIPMAT) + (parts[type]->stain >= 0 ? COLLIDEERROR : 0) : -1;
+    const partrenderer *part = parts[type];
+    float collidez = part && (part->type&PT_COLLIDE) ?
+        p.z - raycube(p, vec(0, 0, -1), COLLIDERADIUS, RAY_CLIPMAT) + (part->stain >= 0 ? COLLIDEERROR : 0) : -1;
     int fmin = 1;
     int fmax = fade*3;
     loopi(num)
@@ -1161,7 +1145,7 @@ void particle_meter(const vec &s, float val, int type, int fade, int color, int 
 void particle_flare(const vec &p, const vec &dest, int fade, int type, int color, float size, physent *owner)
 {
     if(!canaddparticles()) return;
-    newparticle(p, dest, fade, type, color, size)->owner = owner;
+    newparticle(p, dest, fade, type, color, size, 0, 0, owner)->owner = owner;
 }
 
 void particle_fireball(const vec &dest, float maxsize, int type, int fade, int color, float size)
@@ -1170,6 +1154,7 @@ void particle_fireball(const vec &dest, float maxsize, int type, int fade, int c
     float growth = maxsize - size;
     if(fade < 0) fade = int(growth*20);
     newparticle(dest, vec(0, 0, 1), fade, type, color, size)->val = growth;
+    if(type == PART_EXPLOSION && !seedemitter && growth > 0) renderer::particles::emitdistortion("explosion_heat", dest, maxsize, -emitoffset);
 }
 
 //dir = 0..6 where 0=up
@@ -1201,7 +1186,8 @@ static void regularshape(int type, int radius, int color, int dir, int num, int 
 {
     if(!canemitparticles()) return;
 
-    int basetype = parts[type]->type&0xFF;
+    const partrenderer *part = parts[type];
+    int basetype = part ? part->type&0xFF : PT_PART;
     bool flare = (basetype == PT_TAPE) || (basetype == PT_LIGHTNING),
          inv = (dir&0x20)!=0, taper = (dir&0x40)!=0 && !seedemitter;
     dir &= 0x1F;
@@ -1289,8 +1275,9 @@ static void regularshape(int type, int radius, int color, int dir, int num, int 
         {
             vec d = vec(to).sub(from).rescale(vel); //velocity
             particle *n = newparticle(from, d, rnd(fade*3)+1, type, color, size, gravity);
-            if(parts[type]->type&PT_COLLIDE)
-                n->val = from.z - raycube(from, vec(0, 0, -1), parts[type]->stain >= 0 ? COLLIDERADIUS : max(from.z, 0.0f), RAY_CLIPMAT) + (parts[type]->stain >= 0 ? COLLIDEERROR : 0);
+            if(part && (part->type&PT_COLLIDE))
+                n->val = from.z - raycube(from, vec(0, 0, -1), part->stain >= 0 ? COLLIDERADIUS : max(from.z, 0.0f), RAY_CLIPMAT) +
+                    (part->stain >= 0 ? COLLIDEERROR : 0);
         }
     }
 }
@@ -1310,20 +1297,26 @@ static void regularflame(int type, const vec &p, float radius, float height, int
     }
 }
 
-static void regularflamehaze(const vec &p, float radius, float height)
+static void regularheatplume(const vec &p, float radius, float height)
 {
-    if(!heatHaze::shouldRender() || !canemitparticles()) return;
+    if(!canemitparticles()) return;
 
-    static const int hazeEmitInterval = 75;
-    int emitTime = lastmillis + emitoffset;
-    if(!seedemitter && emitTime/hazeEmitInterval == (emitTime-max(emitmillis, 1))/hazeEmitInterval) return;
+    const vec origin = vec(p).add(vec(0, 0, 2.0f*min(radius, height)));
+    const float scale = max(radius, height);
+    if(seedemitter)
+    {
+        // Cover the stock GPU plume's rise and expansion during map emitter replay.
+        const float extent = 10.0f*scale + 1.0f;
+        seedemitter->maxfade = max(seedemitter->maxfade, 1350);
+        seedemitter->extendbb(origin, extent);
+        seedemitter->extendbb(vec(origin).add(vec(0, 0, 24.0f)), extent);
+        return;
+    }
 
-    float flameSize = 2.0f*min(radius, height), hazeSize = 7.5f*max(radius, height);
-    vec origin(p.x + rndscale(radius*2.0f)-radius,
-               p.y + rndscale(radius*2.0f)-radius,
-               p.z + 3.0f*flameSize),
-        velocity(0, 0, 50.0f*min(1.0f, height));
-    newparticle(origin, velocity, 750+rnd(250), PART_HAZE_NOISE, 60, hazeSize, -20);
+    static const int interval = 75;
+    const int time = lastmillis + emitoffset;
+    if(time/interval != (time - max(emitmillis, 1))/interval)
+        renderer::particles::emitdistortion("fire_heat_plume", origin, scale, -emitoffset);
 }
 
 void regular_particle_flame(int type, const vec &p, float radius, float height, int color, int density, float scale, float speed, float fade, int gravity)
@@ -1341,7 +1334,7 @@ static void makeparticles(entity &e)
             float radius = e.attr2 ? float(e.attr2)/100.0f : 1.5f,
                   height = e.attr3 ? float(e.attr3)/100.0f : radius/3;
             regularflame(PART_FLAME, e.o, radius, height, e.attr4 ? colorfromattr(e.attr4) : 0x903020, 3, 2.0f);
-            regularflamehaze(e.o, radius, height);
+            regularheatplume(e.o, radius, height);
             regularflame(PART_SMOKE, vec(e.o.x, e.o.y, e.o.z + 4.0f*min(radius, height)), radius, height, 0x303020, 1, 4.0f, 100.0f, 2000.0f, -20);
             break;
         }
@@ -1395,7 +1388,7 @@ static void makeparticles(entity &e)
         {
             float radius = float(e.attr2)/100.0f, height = float(e.attr3)/100.0f;
             regularflame(PART_FLAME, e.o, radius, height, colorfromattr(e.attr4), 3, 2.0f);
-            regularflamehaze(e.o, radius, height);
+            regularheatplume(e.o, radius, height);
             break;
         }
         case 12: // smoke plume <radius> <height> <rgb>
@@ -1478,7 +1471,7 @@ void updateparticles()
 
     loopi(sizeof(parts)/sizeof(parts[0]))
     {
-        parts[i]->update();
+        if(parts[i]) parts[i]->update();
     }
 
     if(!editmode || showparticles)

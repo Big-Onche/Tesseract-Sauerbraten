@@ -22,14 +22,18 @@ namespace renderer
                 int material = batchmaterial(i, definitions);
                 if(material < 0) continue;
                 const GPUMaterial &m = definitions.materials[material].gpu;
-                if(m.blend == BLEND_ALPHA && lightingmode(m) >= LIGHT_DIFFUSE) sortbatches[i/32] |= 1u << (i%32);
+                if(!m.distortiononly && m.blend == BLEND_ALPHA && lightingmode(m) >= LIGHT_DIFFUSE) sortbatches[i/32] |= 1u << (i%32);
             }
+            uint32_t distortionbatches[3] = {};
+            if(distortionenabled()) loopi(END_BATCHES)
+                if(distortionbatch(i, definitions)) distortionbatches[i/32] |= 1u << (i%32);
             bindbuffer(EXTRA_BINDING, DRAW);
             bindbuffer(DEAD_BINDING, SORT_JOBS);
             glUseProgram_(programs.kernels[DRAW_COMMANDS]);
             glUniform1i_(programs.uniforms.legacylimit, maxparticles);
             glUniform1i_(programs.uniforms.fewlimit, min(maxparticles, fewparticles));
             glUniform3ui_(programs.uniforms.sortbatches, sortbatches[0], sortbatches[1], sortbatches[2]);
+            glUniform3ui_(programs.uniforms.distortionbatches, distortionbatches[0], distortionbatches[1], distortionbatches[2]);
             glDispatchCompute_(1, 1, 1);
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 

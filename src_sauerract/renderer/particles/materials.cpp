@@ -10,12 +10,13 @@ namespace renderer
         bool detail::materialproperty(MaterialDefinition &entry, const std::string &key, const Arguments &args)
         {
             GPUMaterial &m = entry.gpu;
-            if(key == "texture" || key == "thicknessmap" || key == "normalmap")
+            if(key == "texture" || key == "thicknessmap" || key == "normalmap" || key == "distortiontexture")
             {
                 if(args.size() != 1 || args[0].empty() || args[0].find_first_of("\r\n\t\f") != std::string::npos) return false;
                 if(key == "texture") copystring(entry.texture, args[0].c_str());
                 if(key == "thicknessmap") { copystring(entry.thicknessmap, args[0].c_str()); m.maps |= 1; }
                 if(key == "normalmap") { copystring(entry.normalmap, args[0].c_str()); m.maps |= 2; }
+                if(key == "distortiontexture") { copystring(entry.distortiontexture, args[0].c_str()); m.maps |= 4; }
                 return true;
             }
             if(key == "lighting") return namedvalue(args, m.lighting, { "unlit", "emissive", "diffuse", "scattering" });
@@ -45,6 +46,23 @@ namespace renderer
             if(key == "erosion") return args.size() == 1 && integer(args[0], m.erosion, 0, 1);
             if(key == "erosionsoftness") return numbers(args, &m.erosionsoftness, 1, 0.01f, 1);
             if(key == "emissivevariation") return numbers(args, &m.emissivevariation, 1, 0, 1);
+            if(key == "distortion") return args.size() == 1 && integer(args[0], m.distortion, 0, 1);
+            if(key == "distortiononly") return args.size() == 1 && integer(args[0], m.distortiononly, 0, 1);
+            if(key == "distortionmode") return namedvalue(args, m.distortionmode, { "none", "heat", "normal", "radial", "generic" });
+            if(key == "distortionstrength") return numbers(args, &m.distortionstrength, 1, 0, 128);
+            if(key == "distortionscale") return numbers(args, &m.distortionscale, 1, 0.01f, 64);
+            if(key == "distortionspeed") return numbers(args, &m.distortionspeed, 1, 0, 32);
+            if(key == "distortiondirection") return numbers(args, m.distortiondirection, 2, -1, 1);
+            if(key == "distortionsecondary") return numbers(args, &m.distortionsecondary, 1, 0, 1);
+            if(key == "distortionsecondaryscale") return numbers(args, &m.distortionsecondaryscale, 1, 0.01f, 64);
+            if(key == "distortionsecondaryspeed") return numbers(args, &m.distortionsecondaryspeed, 1, 0, 32);
+            if(key == "distortionfalloff") return numbers(args, &m.distortionfalloff, 1, 0.01f, 16);
+            if(key == "refractionior") return numbers(args, &m.refractionior, 1, 1, 4);
+            if(key == "refractionthickness") return numbers(args, &m.refractionthickness, 1, 0, 16);
+            if(key == "distortioninnerradius") return numbers(args, &m.distortioninner, 1, 0, 1);
+            if(key == "distortionouterradius") return numbers(args, &m.distortionouter, 1, 0, 1);
+            if(key == "distortionringwidth") return numbers(args, &m.distortionringwidth, 1, 0.001f, 1);
+            if(key == "distortionirregularity") return numbers(args, &m.distortionirregularity, 1, 0, 0.5f);
             const char *opticalflags[] = { "selfattenuation", "selfshadow", "castshadow", "receiveshadow" };
             loopi(4) if(key == opticalflags[i])
             {
@@ -87,13 +105,14 @@ namespace renderer
                 releaseparticletexture(entry.tex);
                 releaseparticletexture(entry.thicknesstex);
                 releaseparticletexture(entry.normaltex);
-                entry.tex = entry.thicknesstex = entry.normaltex = NULL;
+                releaseparticletexture(entry.distortiontex);
+                entry.tex = entry.thicknesstex = entry.normaltex = entry.distortiontex = NULL;
             }
         }
 
         bool detail::retaintextures(Definitions &candidate)
         {
-            for(MaterialDefinition &entry : candidate.materials) entry.tex = entry.thicknesstex = entry.normaltex = NULL;
+            for(MaterialDefinition &entry : candidate.materials) entry.tex = entry.thicknesstex = entry.normaltex = entry.distortiontex = NULL;
             GLint binding = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
             bool success = true;
@@ -103,10 +122,13 @@ namespace renderer
                 entry.tex = retainparticletexture(entry.texture);
                 if(entry.thicknessmap[0]) entry.thicknesstex = retainparticletexture(entry.thicknessmap);
                 if(entry.normalmap[0]) entry.normaltex = retainparticletexture(entry.normalmap);
-                if(!entry.tex || (entry.thicknessmap[0] && !entry.thicknesstex) || (entry.normalmap[0] && !entry.normaltex))
+                if(entry.distortiontexture[0]) entry.distortiontex = retainparticletexture(entry.distortiontexture);
+                const char *missing = !entry.tex ? entry.texture : entry.thicknessmap[0] && !entry.thicknesstex ? entry.thicknessmap :
+                    entry.normalmap[0] && !entry.normaltex ? entry.normalmap : entry.distortiontexture[0] && !entry.distortiontex ?
+                    entry.distortiontexture : NULL;
+                if(missing)
                 {
-                    conoutf(CON_ERROR, "[GPU Particles] Material '%s' could not load texture '%s'", entry.name,
-                            !entry.tex ? entry.texture : (!entry.thicknesstex && entry.thicknessmap[0] ? entry.thicknessmap : entry.normalmap));
+                    conoutf(CON_ERROR, "[GPU Particles] Material '%s' could not load texture '%s'", entry.name, missing);
                     success = false;
                     break;
                 }
@@ -121,6 +143,13 @@ namespace renderer
             if(batch >= LEGACY_BATCHES) return batch - LEGACY_BATCHES;
             if(batch > PART_LENS_FLARE || definitions.legacy[batch] < 0) return -1;
             return definitions.emitters[definitions.legacy[batch]].material;
+        }
+
+        int detail::visiblebatchmaterial(int batch, const Definitions &definitions)
+        {
+            if(!drawable(batch)) return -1;
+            const int material = batchmaterial(batch, definitions);
+            return material >= 0 && !definitions.materials[material].gpu.distortiononly ? material : -1;
         }
 
         void detail::listmaterials()
