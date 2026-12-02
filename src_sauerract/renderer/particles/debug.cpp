@@ -141,6 +141,7 @@ namespace renderer
             const EmissionStats emissions = emissionstats();
             conoutf(CON_INIT, "[GPU Particles] Buffer memory %.2f MiB, requests queued %d, submitted %llu, CPU drops %llu, queue fallbacks %llu",
                     bytes/(1024.0*1024.0), emissions.queued, emissions.submitted, emissions.dropped, emissions.legacyoverflow);
+            reporttransparency();
         }
 
         static bool statsavailable()
@@ -272,7 +273,30 @@ namespace renderer
                 conoutf(CON_INIT, "[GPU Particles] Forward lighting GPU time %.3f ms", timings[LIGHTING_TIMING].milliseconds);
             if(timings[FILTER_TIMING].milliseconds >= 0)
                 conoutf(CON_INIT, "[GPU Particles] Optical filtering GPU time %.3f ms", timings[FILTER_TIMING].milliseconds);
-            for(bool &request : timingrequested) request = true;
+            timingrequested[SHADOW_TIMING] = timingrequested[LIGHTING_TIMING] = timingrequested[FILTER_TIMING] = true;
+        }
+
+        void detail::requestoitstats()
+        {
+            reporttransparency();
+            if(!initialized() || !hasTQ)
+            {
+                conoutf(CON_INIT, "[GPU Particles] Transparency GPU timestamps unavailable");
+                return;
+            }
+            const char *names[] =
+            {
+                "Scene depth preparation", "Transparent rendering", "Weighted accumulation",
+                "Resolve and upsampling", "HDR composition (includes resolve)", "Total transparency pass"
+            };
+            loopi(NUM_TIMINGS - DEPTH_REDUCTION_TIMING)
+            {
+                const int pass = DEPTH_REDUCTION_TIMING + i;
+                timings[pass].poll();
+                if(timings[pass].milliseconds >= 0)
+                    conoutf(CON_INIT, "[GPU Particles] %s GPU time %.3f ms", names[i], timings[pass].milliseconds);
+                timingrequested[pass] = true;
+            }
         }
 
         void drawshadowdebug()

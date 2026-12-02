@@ -709,6 +709,8 @@ extern PFNGLUNIFORM4UIVPROC glUniform4uiv_;
 extern PFNGLCOLORMASKIPROC glColorMaski_;
 extern PFNGLENABLEIPROC glEnablei_;
 extern PFNGLDISABLEIPROC glDisablei_;
+extern PFNGLISENABLEDIPROC glIsEnabledi_;
+extern PFNGLGETBOOLEANI_VPROC glGetBooleani_v_;
 
 // GL_NV_conditional_render
 extern PFNGLBEGINCONDITIONALRENDERPROC glBeginConditionalRender_;

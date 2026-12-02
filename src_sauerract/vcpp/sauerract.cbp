@@ -202,6 +202,7 @@
 		<Unit filename="../renderer/hmm.h" />
 		<Unit filename="../renderer/impactfx.cpp" />
 		<Unit filename="../renderer/impactfx.h" />
+		<Unit filename="../renderer/particles.h" />
 		<Unit filename="../renderer/particles/collisions.cpp" />
 		<Unit filename="../renderer/particles/commands.cpp" />
 		<Unit filename="../renderer/particles/debug.cpp" />
@@ -211,10 +212,11 @@
 		<Unit filename="../renderer/particles/lighting.cpp" />
 		<Unit filename="../renderer/particles/materials.cpp" />
 		<Unit filename="../renderer/particles/particles.cpp" />
-		<Unit filename="../renderer/particles/particles.h" />
 		<Unit filename="../renderer/particles/physics.cpp" />
 		<Unit filename="../renderer/particles/pool.cpp" />
 		<Unit filename="../renderer/particles/rendering.cpp" />
+		<Unit filename="../renderer/particles/transparency.cpp" />
+		<Unit filename="../renderer/particles/composition.cpp" />
 		<Unit filename="../renderer/particles/shaders.cpp" />
 		<Unit filename="../renderer/particles/shadows.cpp" />
 		<Unit filename="../renderer/particles/simulation.cpp" />

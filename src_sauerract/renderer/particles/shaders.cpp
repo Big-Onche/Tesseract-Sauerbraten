@@ -11,12 +11,13 @@ namespace renderer
         {
             "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "sort", "shadowcull", "shadowfilter",
             "vertex", "fragment", "collisiondebugvertex", "collisiondebugfragment", "lighting", "shadowvertex", "shadowfragment",
-            "shadowdebugvertex", "shadowdebugfragment", "shadowmaskvertex", "shadowmaskfragment"
+            "shadowdebugvertex", "shadowdebugfragment", "shadowmaskvertex", "shadowmaskfragment", "scenedepth", "depthreduce", "composition"
         };
 
         enum { SHARED_SOURCE = 0, FIRST_KERNEL_SOURCE, VERTEX_SOURCE = FIRST_KERNEL_SOURCE + NUM_KERNELS, FRAGMENT_SOURCE,
                DEBUG_VERTEX_SOURCE, DEBUG_FRAGMENT_SOURCE, LIGHTING_SOURCE, SHADOW_VERTEX_SOURCE, SHADOW_FRAGMENT_SOURCE,
-               SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, SHADOW_MASK_VERTEX_SOURCE, SHADOW_MASK_FRAGMENT_SOURCE, NUM_SOURCES };
+               SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, SHADOW_MASK_VERTEX_SOURCE, SHADOW_MASK_FRAGMENT_SOURCE,
+               SCENE_DEPTH_SOURCE, DEPTH_REDUCE_SOURCE, COMPOSITION_SOURCE, NUM_SOURCES };
         static_assert(sizeof(sourcenames) / sizeof(sourcenames[0]) == NUM_SOURCES, "Invalid particle shader stage list");
         static char *sources[NUM_SOURCES] = {};
 
@@ -41,7 +42,7 @@ namespace renderer
 
         bool detail::compileprograms()
         {
-            loopi(NUM_SOURCES) if(!sources[i] || !sources[i][0])
+            loopi(SCENE_DEPTH_SOURCE) if(!sources[i] || !sources[i][0])
             {
                 conoutf(CON_ERROR, "[GPU Particles] Missing shader stage %s", sourcenames[i]);
                 return false;
@@ -72,8 +73,8 @@ namespace renderer
             const char *particledefines = "#define PARTICLE_DEFORMATION_PASS\n#define PARTICLE_TEXTURE_SHADOWS\n";
             const char *vertex[] = { vertexversion, defines, particledefines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE],
                                      sources[VERTEX_SOURCE] };
-            const char *fragment[] = { vertexversion, defines, particledefines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE],
-                                       sources[FRAGMENT_SOURCE] };
+            const char *fragment[] = { vertexversion, defines, particledefines, "#define PARTICLE_TRANSPARENCY_PASS\n",
+                                       sources[SHARED_SOURCE], sources[LIGHTING_SOURCE], sources[FRAGMENT_SOURCE] };
             programs.drawprogram =
                 compilerawgraphicsprogram("gpuparticle_billboards", vertex, sizeof(vertex) / sizeof(vertex[0]),
                                           fragment, sizeof(fragment) / sizeof(fragment[0]));
@@ -102,6 +103,34 @@ namespace renderer
             const char *maskfragment[] = { vertexversion, sources[SHADOW_MASK_FRAGMENT_SOURCE] };
             programs.shadowmaskprogram = compilerawgraphicsprogram("gpuparticle_shadow_masks", maskvertex, 2, maskfragment, 2);
             if(!programs.shadowprogram || !programs.shadowdebugprogram || !programs.shadowmaskprogram) return false;
+            programs.uniforms.transparency = glGetUniformLocation_(programs.drawprogram, "particleTransparency");
+            programs.uniforms.sceneviewscale = glGetUniformLocation_(programs.drawprogram, "particleSceneViewScale");
+            programs.uniforms.oitdepth = glGetUniformLocation_(programs.drawprogram, "particleOitDepth");
+            if(programs.uniforms.transparency >= 0 && programs.uniforms.sceneviewscale >= 0 && programs.uniforms.oitdepth >= 0 &&
+               sources[SCENE_DEPTH_SOURCE] && sources[DEPTH_REDUCE_SOURCE] && sources[COMPOSITION_SOURCE])
+            {
+                const char *reduction[] = { vertexversion, sources[SCENE_DEPTH_SOURCE], sources[DEPTH_REDUCE_SOURCE] };
+                programs.depthreduceprogram = compilerawgraphicsprogram("gpuparticle_depth_reduce", maskvertex, 2, reduction, 3);
+                const char *fardepth[] = { vertexversion, "#define PARTICLE_FILL_FAR_DEPTH\n", sources[SCENE_DEPTH_SOURCE],
+                                           sources[DEPTH_REDUCE_SOURCE] };
+                programs.fardepthprogram = compilerawgraphicsprogram("gpuparticle_far_depth", maskvertex, 2, fardepth, 4);
+                if(programs.fardepthprogram && glGetUniformLocation_(programs.fardepthprogram, "particleThreshold") < 0)
+                {
+                    glDeleteProgram_(programs.fardepthprogram);
+                    programs.fardepthprogram = 0;
+                }
+                static const char * const names[] =
+                {
+                    "gpuparticle_compose", "gpuparticle_compose_ms", "gpuparticle_compose_scaled", "gpuparticle_compose_scaled_ms"
+                };
+                loopi(4)
+                {
+                    const char *composition[] = { vertexversion, i & PARTICLE_COMPOSE_MS ? "#define PARTICLE_COMPOSE_MS\n" : "",
+                                                  i & PARTICLE_COMPOSE_REDUCED ? "#define PARTICLE_COMPOSE_REDUCED\n" : "",
+                                                  sources[SCENE_DEPTH_SOURCE], sources[COMPOSITION_SOURCE] };
+                    programs.compositionprogram[i] = compilerawgraphicsprogram(names[i], maskvertex, 2, composition, 5);
+                }
+            }
 
             const struct
             {
@@ -183,6 +212,14 @@ namespace renderer
             if(programs.shadowprogram) glDeleteProgram_(programs.shadowprogram);
             if(programs.shadowdebugprogram) glDeleteProgram_(programs.shadowdebugprogram);
             if(programs.shadowmaskprogram) glDeleteProgram_(programs.shadowmaskprogram);
+            if(programs.depthreduceprogram) glDeleteProgram_(programs.depthreduceprogram);
+            if(programs.fardepthprogram) glDeleteProgram_(programs.fardepthprogram);
+            programs.depthreduceprogram = programs.fardepthprogram = 0;
+            for(GLuint &program : programs.compositionprogram)
+            {
+                if(program) glDeleteProgram_(program);
+                program = 0;
+            }
             programs.shadowprogram = programs.shadowdebugprogram = programs.shadowmaskprogram = 0;
             programs.drawprogram = programs.debugprogram = 0;
         }

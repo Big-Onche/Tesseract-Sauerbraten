@@ -89,6 +89,7 @@ namespace renderer
 
         // Performance statistics
         ICOMMAND(gpuparticlesstats, "", (), requeststats());
+        ICOMMAND(gpuparticlesoitstats, "", (), requestoitstats());
         ICOMMAND(gpuparticlecollisionstats, "", (), requestcollisionstats());
         ICOMMAND(gpuparticleshadowstats, "", (), requestshadowstats());
 

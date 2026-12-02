@@ -49,6 +49,7 @@ namespace renderer
         void detail::releasebackend()
         {
             releasestatsfence();
+            cleanuptransparency();
             releasepool();
             releaseprograms();
             releaseshadows();

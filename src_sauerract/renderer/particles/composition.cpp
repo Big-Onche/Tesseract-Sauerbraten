@@ -1,0 +1,119 @@
+#include "../../engine/engine.h"
+#include "particles.h"
+
+namespace renderer
+{
+    namespace particles
+    {
+        vec detail::particledepthscale()
+        {
+            if(!gdepthformat) return vec(eyematrix.d.z, eyematrix.c.w, eyematrix.d.w);
+            return vec(-float(farplane), -farplane/255.0f, -farplane/(255.0f*255.0f));
+        }
+
+        void detail::uploadparticlescenedepth(GLuint program)
+        {
+            const vec scale = particledepthscale();
+            glUniform1i_(glGetUniformLocation_(program, "particleDepthFormat"), gdepthformat);
+            glUniform3f_(glGetUniformLocation_(program, "particleDepthScale"), scale.x, scale.y, scale.z);
+            glUniform1f_(glGetUniformLocation_(program, "particleFar"), float(max(farplane, 1)));
+        }
+
+        void detail::reduceparticledepth(int width, int height)
+        {
+            ParticleTextureBinding scene = msaalight ?
+                ParticleTextureBinding{ GL_TEXTURE6, GL_TEXTURE_2D_MULTISAMPLE, GL_TEXTURE_BINDING_2D_MULTISAMPLE, 0 } :
+                ParticleTextureBinding{ GL_TEXTURE5, GL_TEXTURE_RECTANGLE, GL_TEXTURE_BINDING_RECTANGLE, 0 };
+            scene.save();
+            glBindTexture(scene.target, msaalight ? msdepthtex : gdepthtex);
+
+            GLuint program = shaderprograms().depthreduceprogram;
+            glUseProgram_(program);
+            uploadparticlescenedepth(program);
+            glUniform2i_(glGetUniformLocation_(program, "particleFullSize"), vieww, viewh);
+            glUniform2i_(glGetUniformLocation_(program, "particleLowSize"), width, height);
+            glUniform1i_(glGetUniformLocation_(program, "particleSceneSamples"), msaalight ? msaasamples : 0);
+            glUniform4f_(glGetUniformLocation_(program, "particleDepthProjection"), projmatrix.c.z, projmatrix.d.z, projmatrix.c.w, projmatrix.d.w);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            scene.restore();
+        }
+
+        void detail::fillparticlefardepth(GLuint ranges)
+        {
+            ParticleTextureBinding depthrange = { GL_TEXTURE12, GL_TEXTURE_RECTANGLE, GL_TEXTURE_BINDING_RECTANGLE, 0 };
+            depthrange.save();
+            glBindTexture(depthrange.target, ranges);
+
+            GLuint program = shaderprograms().fardepthprogram;
+            glUseProgram_(program);
+            glUniform4f_(glGetUniformLocation_(program, "particleDepthProjection"), projmatrix.c.z, projmatrix.d.z, projmatrix.c.w, projmatrix.d.w);
+            glUniform1f_(glGetUniformLocation_(program, "particleThreshold"), gpuparticlesdepththreshold);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            depthrange.restore();
+        }
+
+        void detail::composeparticles(const ParticleTransparency &pass, const GLuint *textures, const GLuint *fartextures, GLuint ranges,
+                                      GLuint scenedepth)
+        {
+            ParticleTextureBinding scene = msaalight ?
+                ParticleTextureBinding{ GL_TEXTURE6, GL_TEXTURE_2D_MULTISAMPLE, GL_TEXTURE_BINDING_2D_MULTISAMPLE, 0 } :
+                ParticleTextureBinding{ GL_TEXTURE5, GL_TEXTURE_RECTANGLE, GL_TEXTURE_BINDING_RECTANGLE, 0 };
+            ParticleTextureBinding depthrange = { GL_TEXTURE12, GL_TEXTURE_RECTANGLE, GL_TEXTURE_BINDING_RECTANGLE, 0 };
+            scene.save();
+            glBindTexture(scene.target, scenedepth);
+            depthrange.save();
+            glBindTexture(depthrange.target, ranges);
+
+            ParticleTextureBinding rect[NUM_ATTACHMENTS], secondary[NUM_ATTACHMENTS];
+            loopi(NUM_ATTACHMENTS)
+            {
+                rect[i] = { GLenum(GL_TEXTURE0 + i), GL_TEXTURE_RECTANGLE, GL_TEXTURE_BINDING_RECTANGLE, 0 };
+                rect[i].save();
+                glBindTexture(rect[i].target, pass.multisample ? 0 : textures[i]);
+                if(pass.reduced)
+                {
+                    secondary[i] = { GLenum(GL_TEXTURE7 + i), GL_TEXTURE_RECTANGLE, GL_TEXTURE_BINDING_RECTANGLE, 0 };
+                    secondary[i].save();
+                    glBindTexture(secondary[i].target, fartextures ? fartextures[i] : 0);
+                }
+                else if(pass.multisample)
+                {
+                    secondary[i] = { GLenum(GL_TEXTURE7 + i), GL_TEXTURE_2D_MULTISAMPLE, GL_TEXTURE_BINDING_2D_MULTISAMPLE, 0 };
+                    secondary[i].save();
+                    glBindTexture(secondary[i].target, textures[i]);
+                }
+            }
+
+            const int variant = (msaalight ? PARTICLE_COMPOSE_MS : 0) | (pass.reduced ? PARTICLE_COMPOSE_REDUCED : 0);
+            GLuint program = shaderprograms().compositionprogram[variant];
+            glUseProgram_(program);
+            uploadparticlescenedepth(program);
+            glUniform2i_(glGetUniformLocation_(program, "particleFullSize"), vieww, viewh);
+            glUniform2i_(glGetUniformLocation_(program, "particleLowSize"), pass.width, pass.height);
+            glUniform1i_(glGetUniformLocation_(program, "particleReduced"), pass.reduced);
+            glUniform1i_(glGetUniformLocation_(program, "particleWeighted"), pass.mode == PARTICLE_WEIGHTED);
+            glUniform1i_(glGetUniformLocation_(program, "particleHasEmission"), pass.emission);
+            glUniform1i_(glGetUniformLocation_(program, "particleHasModulation"), pass.filter);
+            glUniform1i_(glGetUniformLocation_(program, "particleHasFarLayer"), fartextures != NULL);
+            glUniform1i_(glGetUniformLocation_(program, "particleQuality"), gpuparticlesdepthaware ? gpuparticlesupsamplingquality : 0);
+            glUniform1i_(glGetUniformLocation_(program, "particleDebug"), gpuparticlesoitdebug);
+            glUniform1f_(glGetUniformLocation_(program, "particleThreshold"), gpuparticlesdepththreshold);
+            glUniform1f_(glGetUniformLocation_(program, "particleDebugScale"), max(ldrscale, 1e-6f));
+
+            // The resolve, reconstruction and HDR blend share one draw and one GPU interval.
+            const bool reconstructing = pass.reduced && begintiming(RECONSTRUCTION_TIMING);
+            const bool composing = begintiming(COMPOSITION_TIMING);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            endtiming(COMPOSITION_TIMING, composing);
+            endtiming(RECONSTRUCTION_TIMING, reconstructing);
+
+            loopi(NUM_ATTACHMENTS)
+            {
+                rect[i].restore();
+                if(pass.reduced || pass.multisample) secondary[i].restore();
+            }
+            depthrange.restore();
+            scene.restore();
+        }
+    }
+}

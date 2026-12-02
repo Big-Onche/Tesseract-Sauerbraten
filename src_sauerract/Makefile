@@ -138,6 +138,8 @@ CLIENT_OBJS= \
 	renderer/particles/collisions.o \
 	renderer/particles/sorting.o \
 	renderer/particles/rendering.o \
+	renderer/particles/transparency.o \
+	renderer/particles/composition.o \
 	renderer/particles/lighting.o \
 	renderer/particles/shadows.o \
 	renderer/particles/commands.o \

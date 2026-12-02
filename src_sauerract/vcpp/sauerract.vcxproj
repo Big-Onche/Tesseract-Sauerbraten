@@ -815,6 +815,12 @@
     <ClCompile Include="..\renderer\particles\rendering.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="..\renderer\particles\transparency.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\particles\composition.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\renderer\particles\lighting.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

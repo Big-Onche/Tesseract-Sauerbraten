@@ -953,7 +953,7 @@ void renderparticles(int layer)
          excludemask = layer == PL_ALL ? ~0 : (layer != PL_NOLAYER ? PT_NOLAYER : 0);
 
     int gpufirst = 0;
-    const bool rendergpu = layer != PL_NOLAYER && renderer::particles::initialized();
+    const bool rendergpu = layer != PL_NOLAYER && renderer::particles::initialized() && !renderer::particles::begintransparencypass();
     loopi(sizeof(parts)/sizeof(parts[0]))
     {
         partrenderer *p = parts[i];

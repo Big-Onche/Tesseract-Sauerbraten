@@ -57,6 +57,8 @@ namespace renderer
         void update(float seconds);
         void pollstats();
         void render(int first, int end);
+        bool begintransparencypass();
+        void cleanuptransparency();
         void drawcollisiondebug();
         void beginmapdefinitions();
         void endmapdefinitions();
@@ -70,6 +72,8 @@ namespace renderer
         void onshadersloaded();
 
         extern int gpuparticles;
+        extern int gpuparticlesdepthaware, gpuparticlesupsamplingquality, gpuparticlesoitdebug;
+        extern float gpuparticlesdepththreshold;
         extern int gpuparticlesmax;
         extern int gpuparticlesdebug;
         extern int gpuphysics;
@@ -128,7 +132,7 @@ namespace renderer
             enum { COLLISION_OFF, COLLISION_SCREEN, COLLISION_WORLD, COLLISION_HYBRID, COLLISION_UNSET };
             // The low 20 bits hold the emitter ID, draw batch and legacy atlas/rotation bits.
             enum : uint32_t { LEGACY = 1u << 20, INSTANT = 1u << 21, ROTATE = 1u << 23 };
-            static_assert(END_BATCHES == LEGACY_BATCHES + MAX_MATERIALS && PART_LENS_FLARE < LEGACY_BATCHES &&
+            static_assert(END_BATCHES == LEGACY_BATCHES + MAX_MATERIALS && int(PART_LENS_FLARE) < LEGACY_BATCHES &&
                           MAX_EMITTERS <= 64 && END_BATCHES <= 128, "Invalid particle flag or batch layout");
 
             struct alignas(16) CollisionEvent
@@ -334,11 +338,13 @@ namespace renderer
                 GLint sortbatches, sortstage;
                 GLint depthprojection, lightingmode, lightingquality, viewport, suncolor;
                 GLint radialfog, depthscale, depthformat, multisample, soft, brightness;
+                GLint transparency, sceneviewscale, oitdepth;
                 GLint collisionview, collisionworld, collisionviewport, collisiondepthscale, collisiondepthmode, debugview, debugscale;
             };
             struct ShaderPrograms
             {
                 GLuint kernels[NUM_KERNELS], drawprogram, debugprogram, shadowprogram, shadowdebugprogram, shadowmaskprogram;
+                GLuint depthreduceprogram, fardepthprogram, compositionprogram[4];
                 ShaderUniforms uniforms;
                 GLint deformationdraw, deformationshadow, deformationcull, deformationsimulate, drawdeformationwind, shadowdeformationwind;
                 GLint drawshadowmasks, shadowmasksavailable;
@@ -478,6 +484,27 @@ namespace renderer
             bool createvao();
             void releasevao();
             GLuint particlevao();
+            enum ParticleAttachment { PARTICLE_COLOR, PARTICLE_REVEAL, PARTICLE_EMISSION, PARTICLE_DEPTH_MOMENT, PARTICLE_FILTER, NUM_ATTACHMENTS };
+            enum ParticleTransparencyMode { PARTICLE_DIRECT, PARTICLE_CONVENTIONAL, PARTICLE_WEIGHTED };
+            enum ParticleCompositionVariant { PARTICLE_COMPOSE_SINGLE, PARTICLE_COMPOSE_MS = 1, PARTICLE_COMPOSE_REDUCED = 2 };
+            struct ParticleTransparency
+            {
+                ParticleTransparencyMode mode = PARTICLE_DIRECT;
+                GLuint depth = 0;
+                int width = 0, height = 0;
+                bool reduced = false, multisample = false, emission = false, filter = false, farDepth = false;
+            };
+            void renderbatches(int first, int end, const ParticleTransparency &pass);
+            bool rendertransparency(int first, int end);
+            bool preparetransparency();
+            void reporttransparency();
+            void requestoitstats();
+            vec particledepthscale();
+            void uploadparticlescenedepth(GLuint program);
+            void reduceparticledepth(int width, int height);
+            void fillparticlefardepth(GLuint ranges);
+            void composeparticles(const ParticleTransparency &pass, const GLuint *textures, const GLuint *fartextures, GLuint ranges,
+                                  GLuint scenedepth);
             int lightingmode(const GPUMaterial &material);
             void releaselighting();
             void bindlighttiles();
@@ -504,7 +531,11 @@ namespace renderer
             float shadowdebuglayer();
 
             // Diagnostic counters, fences and GPU timers
-            enum TimingPass { SHADOW_TIMING, LIGHTING_TIMING, FILTER_TIMING, NUM_TIMINGS };
+            enum TimingPass
+            {
+                SHADOW_TIMING, LIGHTING_TIMING, FILTER_TIMING, DEPTH_REDUCTION_TIMING, TRANSPARENT_TIMING, OIT_TIMING,
+                RECONSTRUCTION_TIMING, COMPOSITION_TIMING, TOTAL_TRANSPARENCY_TIMING, NUM_TIMINGS
+            };
 
             void report();
             void initstats();

@@ -218,6 +218,8 @@ PFNGLCLEARBUFFERFIPROC        glClearBufferfi_        = NULL;
 PFNGLCOLORMASKIPROC glColorMaski_ = NULL;
 PFNGLENABLEIPROC    glEnablei_    = NULL;
 PFNGLDISABLEIPROC   glDisablei_   = NULL;
+PFNGLISENABLEDIPROC glIsEnabledi_ = NULL;
+PFNGLGETBOOLEANI_VPROC glGetBooleani_v_ = NULL;
 
 // GL_NV_conditional_render
 PFNGLBEGINCONDITIONALRENDERPROC glBeginConditionalRender_ = NULL;
@@ -708,6 +710,8 @@ void gl_checkextensions()
         glColorMaski_ = (PFNGLCOLORMASKIPROC)getprocaddress("glColorMaski");
         glEnablei_ =    (PFNGLENABLEIPROC)   getprocaddress("glEnablei");
         glDisablei_ =   (PFNGLENABLEIPROC)   getprocaddress("glDisablei");
+        glIsEnabledi_ = (PFNGLISENABLEDIPROC)getprocaddress("glIsEnabledi");
+        glGetBooleani_v_ = (PFNGLGETBOOLEANI_VPROC)getprocaddress("glGetBooleani_v");
         hasDB2 = true;
 
         glBeginConditionalRender_ = (PFNGLBEGINCONDITIONALRENDERPROC)getprocaddress("glBeginConditionalRender");
@@ -767,6 +771,8 @@ void gl_checkextensions()
             glColorMaski_ = (PFNGLCOLORMASKIPROC)getprocaddress("glColorMaskIndexedEXT");
             glEnablei_ =    (PFNGLENABLEIPROC)   getprocaddress("glEnableIndexedEXT");
             glDisablei_ =   (PFNGLENABLEIPROC)   getprocaddress("glDisableIndexedEXT");
+            glIsEnabledi_ = (PFNGLISENABLEDIPROC)getprocaddress("glIsEnabledIndexedEXT");
+            glGetBooleani_v_ = (PFNGLGETBOOLEANI_VPROC)getprocaddress("glGetBooleanIndexedvEXT");
             hasDB2 = true;
             if(dbgexts) conoutf(CON_INIT, "Using GL_EXT_draw_buffers2 extension.");
         }

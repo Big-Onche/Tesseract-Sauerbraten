@@ -85,9 +85,17 @@ namespace renderer
 
         void render(int first, int end)
         {
+            if(!rendertransparency(first, end)) renderbatches(first, end, ParticleTransparency());
+        }
+
+        void detail::renderbatches(int first, int end, const ParticleTransparency &pass)
+        {
             if(!initialized() || !hassubmission()) return;
             while(first < end && !drawable(first)) ++first;
             if(first == end) return;
+            const bool direct = pass.mode == PARTICLE_DIRECT;
+            const bool total = direct && begintiming(TOTAL_TRANSPARENCY_TIMING);
+            const bool transparent = direct && begintiming(TRANSPARENT_TIMING);
 
             const Definitions &definitions = currentdefinitions();
             const auto &buffers = buffernames();
@@ -109,11 +117,13 @@ namespace renderer
             glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousvao);
             glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &drawbinding);
             glGetIntegerv(GL_ACTIVE_TEXTURE, &textureunit);
-            GLenum depthunit = msaalight ? GL_TEXTURE3 : GL_TEXTURE2;
-            GLenum depthtarget = msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+            bool multisample = direct ? msaalight != 0 : pass.multisample;
+            GLuint depth = direct ? (msaalight ? msdepthtex : gdepthtex) : pass.depth;
+            GLenum depthunit = multisample ? GL_TEXTURE3 : GL_TEXTURE2;
+            GLenum depthtarget = multisample ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
             glActiveTexture_(depthunit);
-            glGetIntegerv(msaalight ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE, &depthbinding);
-            glBindTexture(depthtarget, msaalight ? msdepthtex : gdepthtex);
+            glGetIntegerv(multisample ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE, &depthbinding);
+            glBindTexture(depthtarget, depth);
             glActiveTexture_(GL_TEXTURE0);
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &texturebinding);
             ParticleTextureBinding lightingtextures[] =
@@ -141,19 +151,22 @@ namespace renderer
             DeformationBinding deformation(deformed);
             GLboolean depthwrite = GL_TRUE;
             glGetBooleanv(GL_DEPTH_WRITEMASK, &depthwrite);
-            bool cull = glIsEnabled(GL_CULL_FACE), blend = glIsEnabled(GL_BLEND);
+            bool cull = glIsEnabled(GL_CULL_FACE), blend = direct && glIsEnabled(GL_BLEND);
             GLint srcrgb = 0, dstrgb = 0, srcalpha = 0, dstalpha = 0, eqrgb = 0, eqalpha = 0;
-            glGetIntegerv(GL_BLEND_SRC_RGB, &srcrgb);
-            glGetIntegerv(GL_BLEND_DST_RGB, &dstrgb);
-            glGetIntegerv(GL_BLEND_SRC_ALPHA, &srcalpha);
-            glGetIntegerv(GL_BLEND_DST_ALPHA, &dstalpha);
-            glGetIntegerv(GL_BLEND_EQUATION_RGB, &eqrgb);
-            glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &eqalpha);
+            if(direct)
+            {
+                glGetIntegerv(GL_BLEND_SRC_RGB, &srcrgb);
+                glGetIntegerv(GL_BLEND_DST_RGB, &dstrgb);
+                glGetIntegerv(GL_BLEND_SRC_ALPHA, &srcalpha);
+                glGetIntegerv(GL_BLEND_DST_ALPHA, &dstalpha);
+                glGetIntegerv(GL_BLEND_EQUATION_RGB, &eqrgb);
+                glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &eqalpha);
+                glEnablei_(GL_BLEND, 0);
+                glBlendEquationSeparatei_(0, GL_FUNC_ADD, GL_FUNC_ADD);
+            }
 
             glDepthMask(GL_FALSE);
             glDisable(GL_CULL_FACE);
-            glEnablei_(GL_BLEND, 0);
-            glBlendEquationSeparatei_(0, GL_FUNC_ADD, GL_FUNC_ADD);
             glUseProgram_(programs.drawprogram);
             deformation.upload(programs.deformationdraw);
             deformation.uploadwind(programs.drawdeformationwind);
@@ -170,11 +183,15 @@ namespace renderer
             glUniform4f_(programs.uniforms.radialfog, curradialfog.x, curradialfog.y, curradialfog.z, curradialfog.w);
             vec2 depthprojection = projmatrix.lineardepthscale();
             glUniform2f_(programs.uniforms.depthprojection, depthprojection.x, depthprojection.y);
-            if(!gdepthformat) glUniform3f_(programs.uniforms.depthscale, eyematrix.d.z, eyematrix.c.w, eyematrix.d.w);
-            else glUniform3f_(programs.uniforms.depthscale, -float(farplane), -farplane/255.0f, -farplane/(255.0f*255.0f));
-            glUniform1i_(programs.uniforms.depthformat, gdepthformat);
-            glUniform1i_(programs.uniforms.multisample, msaalight);
-            glUniform1i_(programs.uniforms.soft, softparticles && (msaalight ? msdepthtex : gdepthtex));
+            const vec depthscale = particledepthscale();
+            glUniform3f_(programs.uniforms.depthscale, depthscale.x, depthscale.y, depthscale.z);
+            glUniform1i_(programs.uniforms.depthformat, pass.reduced ? (pass.farDepth ? -2 : -1) : gdepthformat);
+            glUniform1i_(programs.uniforms.multisample, multisample);
+            glUniform1i_(programs.uniforms.soft, softparticles && depth);
+            glUniform1i_(programs.uniforms.transparency, pass.mode);
+            glUniform2f_(programs.uniforms.sceneviewscale, pass.reduced ? float(vieww)/pass.width : 1.0f,
+                         pass.reduced ? float(viewh)/pass.height : 1.0f);
+            glUniform2f_(programs.uniforms.oitdepth, 1.0f/clamp(farplane/16.0f, 64.0f, 512.0f), 1.0f/max(farplane, 1));
             int atlasstate[3] = {};
             if(forward)
             {
@@ -211,11 +228,18 @@ namespace renderer
                 }
                 int mode = drawtex ? LIGHT_UNLIT : lightingmode(entry.gpu);
                 bool premultiplied = mode != LIGHT_UNLIT;
-                if(int(entry.gpu.blend) != lastblend || premultiplied != lastpremultiplied)
+                if(pass.mode != PARTICLE_WEIGHTED && (int(entry.gpu.blend) != lastblend || premultiplied != lastpremultiplied))
                 {
                     lastblend = entry.gpu.blend;
                     lastpremultiplied = premultiplied;
-                    if(lastblend == BLEND_MULTIPLY) glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+                    if(!direct)
+                    {
+                        if(lastblend == BLEND_MULTIPLY) glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE);
+                        else if(lastblend == BLEND_ADDITIVE) glBlendFuncSeparatei_(0, GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+                        else glBlendFuncSeparatei_(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                    }
+                    else if(lastblend == BLEND_MULTIPLY)
+                        glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
                     else
                     {
                         GLenum destination = lastblend == BLEND_ALPHA ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
@@ -244,9 +268,12 @@ namespace renderer
             }
             endtiming(LIGHTING_TIMING, timed);
 
-            glBlendFuncSeparatei_(0, srcrgb, dstrgb, srcalpha, dstalpha);
-            glBlendEquationSeparatei_(0, eqrgb, eqalpha);
-            if(!blend) glDisablei_(GL_BLEND, 0);
+            if(direct)
+            {
+                glBlendFuncSeparatei_(0, srcrgb, dstrgb, srcalpha, dstalpha);
+                glBlendEquationSeparatei_(0, eqrgb, eqalpha);
+                if(!blend) glDisablei_(GL_BLEND, 0);
+            }
             if(cull) glEnable(GL_CULL_FACE);
             glDepthMask(depthwrite);
             glBindVertexArray_(GLuint(previousvao));
@@ -260,6 +287,8 @@ namespace renderer
             glActiveTexture_(depthunit);
             glBindTexture(depthtarget, GLuint(depthbinding));
             glActiveTexture_(GLenum(textureunit));
+            endtiming(TRANSPARENT_TIMING, transparent);
+            endtiming(TOTAL_TRANSPARENCY_TIMING, total);
         }
     }
 }

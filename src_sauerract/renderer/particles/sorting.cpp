@@ -14,8 +14,9 @@ namespace renderer
             const Definitions &definitions = currentdefinitions();
             const auto &buffers = buffernames();
             const ShaderPrograms &programs = shaderprograms();
+            const bool weighted = preparetransparency();
             uint32_t sortbatches[3] = {};
-            if(gpuparticleslighting && gpuparticleslightingquality) loopi(END_BATCHES)
+            if(!weighted && gpuparticleslighting && gpuparticleslightingquality) loopi(END_BATCHES)
             {
                 if(!drawable(i)) continue;
                 int material = batchmaterial(i, definitions);
