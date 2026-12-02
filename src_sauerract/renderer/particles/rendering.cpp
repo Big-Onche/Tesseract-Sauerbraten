@@ -73,7 +73,7 @@ namespace renderer
 
         void detail::DeformationBinding::upload(GLint location) const
         {
-            glUniform4f_(location, float(quality), gpuparticlesdeformationscale, particlesimulationtime(), 0);
+            glUniform4f_(location, float(quality), gpuparticlesdeformationscale, particlesimulationtime(), gpuparticlesdeformationnoisescale);
         }
 
         void detail::DeformationBinding::uploadwind(GLint location) const

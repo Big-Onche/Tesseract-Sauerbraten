@@ -34,6 +34,7 @@ namespace renderer
         VARP(gpuparticlesdeformation, 0, 1, 1);
         VARP(gpuparticlesdeformationquality, 0, 2, 3);
         FVARP(gpuparticlesdeformationscale, 0, 1, 4);
+        FVARP(gpuparticlesdeformationnoisescale, 0.125f, 1, 8);
         ICOMMAND(gpuparticletexturemaskavailable, "", (), intret(1));
 
         // Dynamic lighting

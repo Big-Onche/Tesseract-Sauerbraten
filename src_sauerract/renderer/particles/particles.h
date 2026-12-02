@@ -100,7 +100,7 @@ namespace renderer
         extern float gpuparticlewindstrength;
         extern float gpuparticlewindturbulence;
         extern int gpuparticlesdeformation, gpuparticlesdeformationquality;
-        extern float gpuparticlesdeformationscale;
+        extern float gpuparticlesdeformationscale, gpuparticlesdeformationnoisescale;
 
         namespace detail
         {
