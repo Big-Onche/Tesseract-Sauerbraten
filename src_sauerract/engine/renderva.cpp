@@ -2,6 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/particles.h"
 
 static inline void drawtris(GLsizei numindices, const GLvoid *indices, uint minvert, uint maxvert)
 {
@@ -371,9 +372,14 @@ void flipqueries()
     queryframes[flipquery].flip();
 }
 
+bool useocclusionqueries()
+{
+    return !nvidia_oqread_bug || !renderer::particles::initialized();
+}
+
 occludequery *newquery(void *owner)
 {
-    return queryframes[flipquery].newquery(owner);
+    return useocclusionqueries() ? queryframes[flipquery].newquery(owner) : NULL;
 }
 
 void resetqueries()
@@ -407,17 +413,19 @@ void endquery(occludequery *query)
 
 bool checkquery(occludequery *query, bool nowait)
 {
+    if(!useocclusionqueries()) return false;
     if(query->fragments < 0)
     {
         if(nowait || !oqwait)
         {
-            GLint avail;
+            GLint avail = GL_FALSE;
             glGetQueryObjectiv_(query->id, GL_QUERY_RESULT_AVAILABLE, &avail);
             if(!avail) return false;
         }
 
-        GLuint fragments;
+        GLuint fragments = ~GLuint(0);
         glGetQueryObjectuiv_(query->id, GL_QUERY_RESULT, &fragments);
+        if(fragments == ~GLuint(0)) return false;
         query->fragments = querytarget() == GL_SAMPLES_PASSED || !fragments ? int(fragments) : oqfrags;
     }
     return query->fragments < oqfrags;
@@ -563,7 +571,7 @@ static inline void rendermapmodel(extentity &e)
 void rendermapmodels()
 {
     static int skipoq = 0;
-    bool doquery = !drawtex && oqfrags && oqmm;
+    bool doquery = !drawtex && oqfrags && oqmm && useocclusionqueries();
     const vector<extentity *> &ents = entities::getents();
     findvisiblemms(ents, doquery);
 
@@ -1906,7 +1914,7 @@ VAR(oqgeom, 0, 1, 1);
 
 void rendergeom()
 {
-    bool doOQ = oqfrags && oqgeom && !drawtex, multipassing = false;
+    bool doOQ = oqfrags && oqgeom && !drawtex && useocclusionqueries(), multipassing = false;
     renderstate cur;
 
     int blends = 0;

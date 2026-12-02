@@ -128,6 +128,7 @@ extern bool hasVAO, hasTR, hasTSW, hasPBO, hasFBO, hasAFBO, hasDS, hasTF, hasCBF
 extern bool hasFBB, hasFBMS, hasTMS, hasMSS, hasFBMSBS, hasUBO, hasMBR, hasDB2, hasDBB, hasTG, hasTQ, hasPF, hasTRG, hasTI, hasHFV;
 extern bool hasHFP, hasDBT, hasDC, hasDBGO, hasEGPU4, hasGPU4, hasGPU5, hasBFE, hasEAL, hasCR, hasOQ2, hasES2, hasES3, hasCB, hasCI;
 extern bool hasTS, hasCompute, hasSSBO, hasBindlessTexture;
+extern bool nvidia_oqread_bug;
 extern int glversion, glslversion, glcompat, glcomputeversion;
 extern int maxdrawbufs, maxdualdrawbufs;
 
@@ -464,6 +465,7 @@ extern int isvisiblebb(const ivec &bo, const ivec &br);
 extern bool bboccluded(const ivec &bo, const ivec &br);
 
 extern int deferquery;
+extern bool useocclusionqueries();
 extern void flipqueries();
 extern occludequery *newquery(void *owner);
 extern void startquery(occludequery *query);

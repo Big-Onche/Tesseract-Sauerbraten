@@ -262,14 +262,18 @@ namespace renderer
         enum { INITIALIZE, SPAWN, PREPARE, SIMULATE, DRAW_COMMANDS, SCATTER, SORT, SHADOW_CULL, SHADOW_FILTER, NUM_KERNELS };
         static const char * const sourcenames[] = { "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "sort",
                                                    "shadowcull", "shadowfilter", "vertex", "fragment", "collisiondebugvertex", "collisiondebugfragment",
-                                                   "lighting", "shadowvertex", "shadowfragment", "shadowdebugvertex", "shadowdebugfragment" };
+                                                   "lighting", "shadowvertex", "shadowfragment", "shadowdebugvertex", "shadowdebugfragment",
+                                                   "shadowmaskvertex", "shadowmaskfragment" };
         enum { SHARED_SOURCE = 0, FIRST_KERNEL_SOURCE, VERTEX_SOURCE = FIRST_KERNEL_SOURCE + NUM_KERNELS, FRAGMENT_SOURCE,
                DEBUG_VERTEX_SOURCE, DEBUG_FRAGMENT_SOURCE, LIGHTING_SOURCE, SHADOW_VERTEX_SOURCE, SHADOW_FRAGMENT_SOURCE,
-               SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, NUM_SOURCES };
+               SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, SHADOW_MASK_VERTEX_SOURCE, SHADOW_MASK_FRAGMENT_SOURCE, NUM_SOURCES };
         static_assert(sizeof(sourcenames) / sizeof(sourcenames[0]) == NUM_SOURCES, "Invalid particle shader stage list");
         static char *sources[NUM_SOURCES] = {};
         static GLuint buffers[NUM_BUFFERS] = {}, kernels[NUM_KERNELS] = {}, drawprogram = 0, debugprogram = 0, vao = 0, collisionqueries[2] = {};
         static GLuint shadowprogram = 0, shadowdebugprogram = 0, shadowtexture = 0, shadowfbo = 0, lighttexture = 0;
+        static GLuint shadowmaskprogram = 0, shadowmasktexture = 0, shadowmaskfbo = 0;
+        static bool shadowmasksdirty = true;
+        static constexpr int SHADOW_MASK_RESOLUTION = 128;
         static void cleanupshadowmap();
         static struct
         {
@@ -409,6 +413,7 @@ namespace renderer
         VAR(gpuparticleshadowdebug, 0, 0, 16);
         VAR(gpuparticleshadowdebugprojection, 0, 0, MAX_SUN_SHADOWS + MAX_LOCAL_PROJECTIONS - 1);
         ICOMMAND(gpuparticleopticalavailable, "", (), intret(glcomputeversion && hasSSBO && hasAFBO && hasTF && glFramebufferTexture3D_));
+        ICOMMAND(gpuparticletexturemaskavailable, "", (), intret(1));
         FVARP(gpuparticlegravityx, -10000, 0, 10000);
         FVARP(gpuparticlegravityy, -10000, 0, 10000);
         FVARP(gpuparticlegravityz, -10000, -9.81f, 10000);
@@ -507,7 +512,11 @@ namespace renderer
             if(debugprogram) glDeleteProgram_(debugprogram);
             if(shadowprogram) glDeleteProgram_(shadowprogram);
             if(shadowdebugprogram) glDeleteProgram_(shadowdebugprogram);
-            shadowprogram = shadowdebugprogram = 0;
+            if(shadowmaskprogram) glDeleteProgram_(shadowmaskprogram);
+            if(shadowmasktexture) glDeleteTextures(1, &shadowmasktexture);
+            if(shadowmaskfbo) glDeleteFramebuffers_(1, &shadowmaskfbo);
+            shadowprogram = shadowdebugprogram = shadowmaskprogram = shadowmasktexture = shadowmaskfbo = 0;
+            shadowmasksdirty = true;
             cleanupshadowmap();
             if(lighttexture) glDeleteTextures(1, &lighttexture);
             lighttexture = 0;
@@ -724,7 +733,7 @@ namespace renderer
             formatstring(defines, "#define GPU_PARTICLE_WORKGROUP_SIZE %d\n#define BATCH_COUNT %d\n#define DEPTH_BINS %d\n"
                                   "#define CURVE_SAMPLES %d\n#define LEGACY_STREAK %du\n#define LEGACY_ICON %du\n#define LEGACY_ICON_GREY %du\n"
                                   "#define LEGACY_BATCHES %d\n#define LEGACY_FEW_MASK %uu\n#define COLLISION_EVENT_CAPACITY %d\n"
-                                  "#define SORT_TILE %d\n#define SORT_FINAL_STAGE %d\n",
+                                  "#define SORT_TILE %d\n#define SORT_FINAL_STAGE %d\n#define PARTICLE_TEXTURE_SHADOWS\n",
                          workgroupsize, END_BATCHES, DEPTH_BINS, CURVE_SAMPLES, PART_STREAK, PART_HUD_ICON, PART_HUD_ICON_GREY, LEGACY_BATCHES,
                          (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY),
                          MAX_COLLISION_EVENTS, SORT_TILE, SORT_FINAL_STAGE);
@@ -763,7 +772,10 @@ namespace renderer
             const char *shadowdebugvertex[] = { vertexversion, sources[SHADOW_DEBUG_VERTEX_SOURCE] };
             const char *shadowdebugfragment[] = { vertexversion, sources[SHADOW_DEBUG_FRAGMENT_SOURCE] };
             shadowdebugprogram = compilerawgraphicsprogram("gpuparticle_optical_debug", shadowdebugvertex, 2, shadowdebugfragment, 2);
-            if(!shadowprogram || !shadowdebugprogram) return false;
+            const char *maskvertex[] = { vertexversion, sources[SHADOW_MASK_VERTEX_SOURCE] };
+            const char *maskfragment[] = { vertexversion, sources[SHADOW_MASK_FRAGMENT_SOURCE] };
+            shadowmaskprogram = compilerawgraphicsprogram("gpuparticle_shadow_masks", maskvertex, 2, maskfragment, 2);
+            if(!shadowprogram || !shadowdebugprogram || !shadowmaskprogram) return false;
 
             const struct
             {
@@ -1376,6 +1388,7 @@ namespace renderer
             }
             releasetextures(definitions);
             definitions = candidate;
+            shadowmasksdirty = true;
             texturesretained = shadersready;
             return true;
         }
@@ -2348,11 +2361,98 @@ namespace renderer
             else glBindImageTexture_(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, SHADOW_FORMAT);
         }
 
+        static bool prepareshadowmasks()
+        {
+            if(!shadowmasksdirty) return shadowmasktexture != 0;
+            if(!glFramebufferTexture3D_ || !hasTRG) return false;
+            shadowmasksdirty = false;
+
+            ProgramBindings previous(0);
+            GLint oldfbo = 0, oldvao = 0, active = 0, old3d = 0, old2d[2], viewport[4];
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldfbo);
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldvao);
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            glGetIntegerv(GL_VIEWPORT, viewport);
+            loopi(2)
+            {
+                glActiveTexture_(GL_TEXTURE0 + i);
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &old2d[i]);
+            }
+            glActiveTexture_(GL_TEXTURE0);
+            glGetIntegerv(GL_TEXTURE_BINDING_3D, &old3d);
+            if(!shadowmasktexture)
+            {
+                glGenTextures(1, &shadowmasktexture);
+                glBindTexture(GL_TEXTURE_3D, shadowmasktexture);
+                glTexImage3D_(GL_TEXTURE_3D, 0, GL_R8, SHADOW_MASK_RESOLUTION, SHADOW_MASK_RESOLUTION, MAX_MATERIALS, 0, GL_RED,
+                              GL_UNSIGNED_BYTE, NULL);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+                glBindTexture(GL_TEXTURE_3D, old3d);
+            }
+            if(!shadowmaskfbo) glGenFramebuffers_(1, &shadowmaskfbo);
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, shadowmaskfbo);
+            glFramebufferTexture3D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_3D, shadowmasktexture, 0, 0);
+            bool ready = glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+            if(ready)
+            {
+                const GLenum disabled[] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_CULL_FACE };
+                bool enabled[sizeof(disabled)/sizeof(disabled[0])];
+                loopi(sizeof(disabled)/sizeof(disabled[0]))
+                {
+                    enabled[i] = glIsEnabled(disabled[i]);
+                    if(enabled[i]) glDisable(disabled[i]);
+                }
+                GLint blend = 0;
+                glGetIntegeri_v_(GL_BLEND, 0, &blend);
+                if(blend) glDisablei_(GL_BLEND, 0);
+                glViewport(0, 0, SHADOW_MASK_RESOLUTION, SHADOW_MASK_RESOLUTION);
+                glBindVertexArray_(vao);
+                glUseProgram_(shadowmaskprogram);
+                GLint mode = glGetUniformLocation_(shadowmaskprogram, "particleMaskMode");
+                loopi(MAX_MATERIALS)
+                {
+                    const MaterialDefinition &entry = definitions.materials[i];
+                    if(!(entry.gpu.opticalflags & 4) || !entry.tex || !entry.tex->id) continue;
+                    glFramebufferTexture3D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_3D, shadowmasktexture, 0, i);
+                    glActiveTexture_(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_2D, entry.tex->id);
+                    glActiveTexture_(GL_TEXTURE1);
+                    glBindTexture(GL_TEXTURE_2D, entry.thicknesstex ? entry.thicknesstex->id : 0);
+                    int flags = entry.gpu.lighting == LIGHT_SCATTERING || entry.gpu.blend == BLEND_ADDITIVE ? 1 : 0;
+                    if(entry.thicknesstex) flags |= 2;
+                    glUniform1i_(mode, flags);
+                    glDrawArrays(GL_TRIANGLES, 0, 3);
+                }
+                glBindVertexArray_(oldvao);
+                glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+                if(blend) glEnablei_(GL_BLEND, 0);
+                loopi(sizeof(disabled)/sizeof(disabled[0])) if(enabled[i]) glEnable(disabled[i]);
+            }
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, oldfbo);
+            loopi(2)
+            {
+                glActiveTexture_(GL_TEXTURE0 + i);
+                glBindTexture(GL_TEXTURE_2D, old2d[i]);
+            }
+            glActiveTexture_(active);
+            if(!ready)
+            {
+                glDeleteTextures(1, &shadowmasktexture);
+                shadowmasktexture = 0;
+                conoutf(CON_WARN, "[GPU Particles] Could not create the particle shadow mask atlas.");
+            }
+            return ready;
+        }
+
         static void rendershadowmap()
         {
             int suns = 0;
             loopi(MAX_SUN_SHADOWS) if(sunshadows[i].valid) ++suns;
-            if(!suns && !localprojections) return;
+            if((!suns && !localprojections) || !prepareshadowmasks()) return;
             int slices = gpuparticleshadowquality <= 1 ? 2 : gpuparticleshadowslices;
 
             GLint oldfbo = 0, active = 0, oldtexture = 0;
@@ -2374,6 +2474,10 @@ namespace renderer
             glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, gpuparticleshadowfilter ? GL_LINEAR : GL_NEAREST);
             glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, gpuparticleshadowfilter ? GL_LINEAR : GL_NEAREST);
             glBindTexture(GL_TEXTURE_3D, 0);
+            GLint oldmasks = 0;
+            glActiveTexture_(GL_TEXTURE13);
+            glGetIntegerv(GL_TEXTURE_BINDING_3D, &oldmasks);
+            glBindTexture(GL_TEXTURE_3D, shadowmasktexture);
             glActiveTexture_(active);
 
             ProgramBindings previous(NUM_BINDINGS);
@@ -2486,6 +2590,8 @@ namespace renderer
             glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, olddraw);
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, olddispatch);
             glBindVertexArray_(oldvao);
+            glActiveTexture_(GL_TEXTURE13);
+            glBindTexture(GL_TEXTURE_3D, oldmasks);
             glActiveTexture_(GL_TEXTURE15);
             glBindTexture(GL_TEXTURE_3D, oldtexture);
             glActiveTexture_(active);
@@ -2695,6 +2801,7 @@ namespace renderer
                 { GL_TEXTURE10, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
                 { GL_TEXTURE11, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
                 { GL_TEXTURE12, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE13, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
                 { GL_TEXTURE15, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 }
             };
             if(forward)
@@ -2744,6 +2851,8 @@ namespace renderer
                 bool rectangle = false;
                 bindlightingresources(cascades, hints, filter, rectangle, atlasstate);
                 bindshadowmap();
+                glActiveTexture_(GL_TEXTURE13);
+                glBindTexture(GL_TEXTURE_3D, shadowactive ? shadowmasktexture : 0);
                 glActiveTexture_(GL_TEXTURE0);
                 uploadlightingglobals(cascades, hints);
                 glUniform2f_(uniforms.viewport, vieww, viewh);
