@@ -21,7 +21,6 @@ bool hasBindlessTexture = false;
 bool hasSSBO = false;
 int glcomputeversion = 0;
 bool mesa = false, intel = false, amd = false, nvidia = false;
-bool nvidia_oqread_bug = false;
 
 int hasstencil = 0;
 
@@ -442,13 +441,6 @@ void gl_checkextensions()
     const char *version = (const char *)glGetString(GL_VERSION);
     conoutf(CON_INIT, "Renderer: %s (%s)", renderer, vendor);
     conoutf(CON_INIT, "Driver: %s", version);
-
-#ifdef _WIN32
-    // Release crash dumps from this driver abort while retrieving occlusion results with GPU particles active.
-    const char *driver = strstr(version, "NVIDIA ");
-    int major = 0, minor = 0;
-    nvidia_oqread_bug = driver && sscanf(driver, "NVIDIA %d.%d", &major, &minor) == 2 && major == 572 && minor == 16;
-#endif
 
 #ifdef __APPLE__
     // extern int mac_osversion();

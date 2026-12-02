@@ -3487,7 +3487,7 @@ void collectlights()
     lightorder.sort(sortlights);
 
     bool queried = false;
-    if(!drawtex && smquery && oqfrags && oqlights && useocclusionqueries()) loopv(lightorder)
+    if(!drawtex && smquery && oqfrags && oqlights) loopv(lightorder)
     {
         int idx = lightorder[i];
         lightinfo &l = lights[idx];
