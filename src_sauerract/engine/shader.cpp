@@ -1,7 +1,7 @@
 // shader.cpp: OpenGL GLSL shader management
 
 #include "engine.h"
-#include "../renderer/particles.h"
+#include "../renderer/particles/particles.h"
 
 Shader *Shader::lastshader = NULL;
 

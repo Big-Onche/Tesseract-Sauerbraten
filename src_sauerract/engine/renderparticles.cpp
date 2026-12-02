@@ -3,7 +3,7 @@
 #include "engine.h"
 #include "particlerenderer.h"
 #include "../renderer/impactfx.h"
-#include "../renderer/particles.h"
+#include "../renderer/particles/particles.h"
 
 Shader *particleshader = NULL, *particlenotextureshader = NULL, *particlesoftshader = NULL, *particletextshader = NULL, *particleHazeShader = NULL;
 

@@ -2,7 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
-#include "../renderer/particles.h"
+#include "../renderer/particles/particles.h"
 
 #ifdef SDL_VIDEO_DRIVER_X11
 #include "SDL_syswm.h"

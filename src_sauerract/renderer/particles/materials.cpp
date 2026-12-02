@@ -1,0 +1,118 @@
+#include "../../engine/engine.h"
+#include "particles.h"
+
+namespace renderer
+{
+    namespace particles
+    {
+        using namespace detail;
+
+        bool detail::materialproperty(MaterialDefinition &entry, const std::string &key, const Arguments &args)
+        {
+            GPUMaterial &m = entry.gpu;
+            if(key == "texture" || key == "thicknessmap" || key == "normalmap")
+            {
+                if(args.size() != 1 || args[0].empty() || args[0].find_first_of("\r\n\t\f") != std::string::npos) return false;
+                if(key == "texture") copystring(entry.texture, args[0].c_str());
+                if(key == "thicknessmap") { copystring(entry.thicknessmap, args[0].c_str()); m.maps |= 1; }
+                if(key == "normalmap") { copystring(entry.normalmap, args[0].c_str()); m.maps |= 2; }
+                return true;
+            }
+            if(key == "lighting") return namedvalue(args, m.lighting, { "unlit", "emissive", "diffuse", "scattering" });
+            if(key == "lightingquality") return args.size() == 1 && integer(args[0], m.lightquality, 0, 3);
+            if(key == "density") return numbers(args, &m.density, 1, 0, 100);
+            if(key == "absorption") return numbers(args, &m.absorption, 1, 0, 100);
+            if(key == "scattering") return numbers(args, &m.scattering, 1, 0, 100);
+            if(key == "anisotropy") return numbers(args, &m.anisotropy, 1, -0.95f, 0.95f);
+            if(key == "opticalthickness") return numbers(args, &m.thickness, 1, 0, 100);
+            if(key == "scatteringcolor") return numbers(args, m.scatteringcolor, 3, 0, 1);
+            if(key == "emission") return numbers(args, m.emission, 3, 0, 100);
+            if(key == "ambientinfluence") return numbers(args, &m.ambientinfluence, 1, 0, 10);
+            if(key == "directlightinfluence") return numbers(args, &m.directinfluence, 1, 0, 10);
+            if(key == "shadowdensity") return numbers(args, &m.shadowdensity, 1, 0, 10);
+            const char *opticalflags[] = { "selfattenuation", "selfshadow", "castshadow", "receiveshadow" };
+            loopi(4) if(key == opticalflags[i])
+            {
+                uint32_t enabled;
+                if(args.size() != 1 || !integer(args[0], enabled, 0, 1)) return false;
+                m.opticalflags = (m.opticalflags & ~(1u << i)) | (enabled << i);
+                return true;
+            }
+            if(key == "blend") return namedvalue(args, m.blend, { "alpha", "additive", "multiply" });
+            if(key == "billboard") return namedvalue(args, m.billboard, { "camera", "velocity", "directional", "stretched", "segment", "trail" });
+            if(key == "color") return numbers(args, m.color, 3, 0, 100);
+            if(key == "opacity") return numbers(args, &m.opacity, 1, 0, 1);
+            if(key == "emissive") return numbers(args, &m.emissive, 1, 0, 100);
+            if(key == "softparticle")
+            {
+                uint32_t enabled;
+                if(args.size() != 1 || !integer(args[0], enabled, 0, 1)) return false;
+                m.padding[0] = float(enabled);
+                return true;
+            }
+            if(key == "softdistance") return numbers(args, &m.softdistance, 1, 0.001f, 10000);
+            if(key == "stretch") return numbers(args, &m.stretch, 1, 0, 100);
+            if(key == "spritesheet") return args.size() == 2 && integer(args[0], m.columns, 1, 64) && integer(args[1], m.rows, 1, 64);
+            if(key == "animationrate") return numbers(args, &m.animationrate, 1, 0, 1000);
+            if(key == "alphacutoff") return numbers(args, &m.alphacutoff, 1, 0, 1);
+            if(key == "legacybrightness")
+            {
+                uint32_t enabled;
+                if(args.size() != 1 || !integer(args[0], enabled, 0, 1)) return false;
+                m.legacybrightness = float(enabled);
+                return true;
+            }
+            return false;
+        }
+
+        void detail::releasetextures(Definitions &registry)
+        {
+            for(MaterialDefinition &entry : registry.materials)
+            {
+                releaseparticletexture(entry.tex);
+                releaseparticletexture(entry.thicknesstex);
+                releaseparticletexture(entry.normaltex);
+                entry.tex = entry.thicknesstex = entry.normaltex = NULL;
+            }
+        }
+
+        bool detail::retaintextures(Definitions &candidate)
+        {
+            for(MaterialDefinition &entry : candidate.materials) entry.tex = entry.thicknesstex = entry.normaltex = NULL;
+            GLint binding = 0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+            bool success = true;
+            for(MaterialDefinition &entry : candidate.materials)
+            {
+                if(!entry.name[0]) continue;
+                entry.tex = retainparticletexture(entry.texture);
+                if(entry.thicknessmap[0]) entry.thicknesstex = retainparticletexture(entry.thicknessmap);
+                if(entry.normalmap[0]) entry.normaltex = retainparticletexture(entry.normalmap);
+                if(!entry.tex || (entry.thicknessmap[0] && !entry.thicknesstex) || (entry.normalmap[0] && !entry.normaltex))
+                {
+                    conoutf(CON_ERROR, "[GPU Particles] Material '%s' could not load texture '%s'", entry.name,
+                            !entry.tex ? entry.texture : (!entry.thicknesstex && entry.thicknessmap[0] ? entry.thicknessmap : entry.normalmap));
+                    success = false;
+                    break;
+                }
+            }
+            glBindTexture(GL_TEXTURE_2D, GLuint(binding));
+            if(!success) releasetextures(candidate);
+            return success;
+        }
+
+        int detail::batchmaterial(int batch, const Definitions &definitions)
+        {
+            if(batch >= LEGACY_BATCHES) return batch - LEGACY_BATCHES;
+            if(batch > PART_LENS_FLARE || definitions.legacy[batch] < 0) return -1;
+            return definitions.emitters[definitions.legacy[batch]].material;
+        }
+
+        void detail::listmaterials()
+        {
+            const Definitions &definitions = currentdefinitions();
+            loopi(MAX_MATERIALS) if(definitions.materials[i].name[0])
+                conoutf(CON_INIT, "%d  %s  %s", i, definitions.materials[i].name, definitions.materials[i].texture);
+        }
+    }
+}

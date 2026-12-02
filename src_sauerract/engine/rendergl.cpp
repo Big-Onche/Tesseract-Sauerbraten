@@ -2,7 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
-#include "../renderer/particles.h"
+#include "../renderer/particles/particles.h"
 #include "../renderer/reflections.h"
 #include "../renderer/volumetrics.h"
 

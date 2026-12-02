@@ -126,7 +126,22 @@ CLIENT_OBJS= \
 	renderer/impactfx.o \
 	renderer/bvh.o \
 	renderer/cortao.o \
-	renderer/particles.o \
+	renderer/particles/particles.o \
+	renderer/particles/pool.o \
+	renderer/particles/shaders.o \
+	renderer/particles/materials.o \
+	renderer/particles/emitters.o \
+	renderer/particles/definitions.o \
+	renderer/particles/legacy.o \
+	renderer/particles/simulation.o \
+	renderer/particles/physics.o \
+	renderer/particles/collisions.o \
+	renderer/particles/sorting.o \
+	renderer/particles/rendering.o \
+	renderer/particles/lighting.o \
+	renderer/particles/shadows.o \
+	renderer/particles/commands.o \
+	renderer/particles/debug.o \
 	renderer/pbr.o \
 	renderer/reflections.o \
 	renderer/renderer.o \
@@ -516,7 +531,8 @@ game/weapon.o: renderer/impactfx.h
 renderer/impactfx.o: renderer/impactfx.h engine/particlerenderer.h engine/engine.h shared/cube.h shared/tools.h shared/geom.h
 renderer/impactfx.o: shared/ents.h shared/command.h shared/glexts.h shared/glemu.h shared/iengine.h shared/igame.h
 renderer/impactfx.o: engine/world.h engine/octa.h engine/light.h engine/texture.h engine/bih.h engine/model.h
-engine/main.o engine/rendergl.o engine/shader.o engine/world.o renderer/particles.o: renderer/particles.h
+engine/main.o engine/rendergl.o engine/renderlights.o engine/renderparticles.o engine/shader.o engine/world.o engine/worldio.o \
+renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): renderer/particles/particles.h renderer/bvh.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h
 shared/cube.h.gch: shared/command.h shared/glexts.h shared/glemu.h

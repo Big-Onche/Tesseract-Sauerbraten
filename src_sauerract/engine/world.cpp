@@ -1,7 +1,7 @@
 // world.cpp: core map management stuff
 
 #include "engine.h"
-#include "../renderer/particles.h"
+#include "../renderer/particles/particles.h"
 #include "../renderer/skylight.h"
 
 VARR(mapversion, 1, MAPVERSION, 0);

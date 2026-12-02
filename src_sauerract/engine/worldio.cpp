@@ -3,7 +3,7 @@
 #include "engine.h"
 #include "acoustics.h"
 #include "../renderer/hmm.h"
-#include "../renderer/particles.h"
+#include "../renderer/particles/particles.h"
 #include "geometryprofile.h"
 
 static const char *const mapversioncompatvar = "__sauerract_mapversion";

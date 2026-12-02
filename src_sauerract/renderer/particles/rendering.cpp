@@ -1,0 +1,215 @@
+#include "../../engine/engine.h"
+#include "particles.h"
+
+extern float particlebright;
+extern int softparticles;
+
+namespace renderer
+{
+    namespace particles
+    {
+        using namespace detail;
+
+        static GLuint vao = 0;
+
+        bool detail::createvao()
+        {
+            glGenVertexArrays_(1, &vao);
+            return checkerror("Creating the billboard VAO") && vao;
+        }
+
+        void detail::releasevao()
+        {
+            if(vao) glDeleteVertexArrays_(1, &vao);
+            vao = 0;
+        }
+
+        GLuint detail::particlevao()
+        {
+            return vao;
+        }
+
+        void detail::ParticleTextureBinding::save()
+        {
+            glActiveTexture_(unit);
+            glGetIntegerv(binding, &previous);
+        }
+
+        void detail::ParticleTextureBinding::restore() const
+        {
+            glActiveTexture_(unit);
+            glBindTexture(target, previous);
+        }
+
+        void render(int first, int end)
+        {
+            if(!initialized() || !hassubmission()) return;
+            while(first < end && !drawable(first)) ++first;
+            if(first == end) return;
+
+            const Definitions &definitions = currentdefinitions();
+            const auto &buffers = buffernames();
+            const ShaderPrograms &programs = shaderprograms();
+
+            bool forward = false, illuminated = false;
+            if(!drawtex) for(int batch = first; batch < end; ++batch) if(drawable(batch))
+            {
+                int material = batchmaterial(batch, definitions);
+                if(material < 0) continue;
+                int mode = lightingmode(definitions.materials[material].gpu);
+                forward |= mode >= LIGHT_DIFFUSE;
+                illuminated |= mode != LIGHT_UNLIT;
+            }
+            ProgramBindings previous(NUM_BINDINGS);
+            GLint previousvao = 0, drawbinding = 0, textureunit = 0, texturebinding = 0, depthbinding = 0;
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousvao);
+            glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &drawbinding);
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &textureunit);
+            GLenum depthunit = msaalight ? GL_TEXTURE3 : GL_TEXTURE2;
+            GLenum depthtarget = msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+            glActiveTexture_(depthunit);
+            glGetIntegerv(msaalight ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE, &depthbinding);
+            glBindTexture(depthtarget, msaalight ? msdepthtex : gdepthtex);
+            glActiveTexture_(GL_TEXTURE0);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &texturebinding);
+            ParticleTextureBinding lightingtextures[] =
+            {
+                { GL_TEXTURE1, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
+                { GL_TEXTURE4, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
+                { GL_TEXTURE5, GL_TEXTURE_RECTANGLE, GL_TEXTURE_BINDING_RECTANGLE, 0 },
+                { GL_TEXTURE6, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE7, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE8, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE9, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE10, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
+                { GL_TEXTURE11, GL_TEXTURE_2D, GL_TEXTURE_BINDING_2D, 0 },
+                { GL_TEXTURE12, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 },
+                { GL_TEXTURE15, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 }
+            };
+            if(forward)
+            {
+                for(ParticleTextureBinding &binding : lightingtextures) binding.save();
+                bindlighttiles();
+                glActiveTexture_(GL_TEXTURE0);
+            }
+
+            GLboolean depthwrite = GL_TRUE;
+            glGetBooleanv(GL_DEPTH_WRITEMASK, &depthwrite);
+            bool cull = glIsEnabled(GL_CULL_FACE), blend = glIsEnabled(GL_BLEND);
+            GLint srcrgb = 0, dstrgb = 0, srcalpha = 0, dstalpha = 0, eqrgb = 0, eqalpha = 0;
+            glGetIntegerv(GL_BLEND_SRC_RGB, &srcrgb);
+            glGetIntegerv(GL_BLEND_DST_RGB, &dstrgb);
+            glGetIntegerv(GL_BLEND_SRC_ALPHA, &srcalpha);
+            glGetIntegerv(GL_BLEND_DST_ALPHA, &dstalpha);
+            glGetIntegerv(GL_BLEND_EQUATION_RGB, &eqrgb);
+            glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &eqalpha);
+
+            glDepthMask(GL_FALSE);
+            glDisable(GL_CULL_FACE);
+            glEnablei_(GL_BLEND, 0);
+            glBlendEquationSeparatei_(0, GL_FUNC_ADD, GL_FUNC_ADD);
+            glUseProgram_(programs.drawprogram);
+            glUniformMatrix4fv_(programs.uniforms.viewprojection, 1, GL_FALSE, camprojmatrix.a.v);
+            glUniform3f_(programs.uniforms.right, camright.x, camright.y, camright.z);
+            glUniform3f_(programs.uniforms.up, camup.x, camup.y, camup.z);
+            glUniform3f_(programs.uniforms.camera, camera1->o.x, camera1->o.y, camera1->o.z);
+            glUniform1f_(programs.uniforms.ldrscale, ldrscale);
+            glUniform1f_(programs.uniforms.brightness, particlebright);
+            glUniform3f_(programs.uniforms.fogcolor, curfogcolor.x, curfogcolor.y, curfogcolor.z);
+            glUniform2f_(programs.uniforms.fogdensity, curfogdensity.x, curfogdensity.y);
+            glUniform4f_(programs.uniforms.radialfog, curradialfog.x, curradialfog.y, curradialfog.z, curradialfog.w);
+            vec2 depthprojection = projmatrix.lineardepthscale();
+            glUniform2f_(programs.uniforms.depthprojection, depthprojection.x, depthprojection.y);
+            if(!gdepthformat) glUniform3f_(programs.uniforms.depthscale, eyematrix.d.z, eyematrix.c.w, eyematrix.d.w);
+            else glUniform3f_(programs.uniforms.depthscale, -float(farplane), -farplane/255.0f, -farplane/(255.0f*255.0f));
+            glUniform1i_(programs.uniforms.depthformat, gdepthformat);
+            glUniform1i_(programs.uniforms.multisample, msaalight);
+            glUniform1i_(programs.uniforms.soft, softparticles && (msaalight ? msdepthtex : gdepthtex));
+            int atlasstate[3] = {};
+            if(forward)
+            {
+                int cascades = 0, hints = 0, filter = 0;
+                bool rectangle = false;
+                bindlightingresources(cascades, hints, filter, rectangle, atlasstate);
+                bindshadowmap();
+                glActiveTexture_(GL_TEXTURE0);
+                uploadlightingglobals(cascades, hints, filter, rectangle);
+            }
+            glBindVertexArray_(vao);
+            glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, buffers[DRAW]);
+            bindbuffer(POOL_BINDING, POOL);
+            bindbuffer(DEST_BINDING, SORTED);
+            bindbuffer(DEAD_BINDING, DRAW);
+            bindbuffer(MATERIAL_BINDING, MATERIALS);
+            bindbuffer(EMITTER_BINDING, EMITTERS);
+
+            int lastblend = -1;
+            bool lastpremultiplied = false;
+            GLuint lasttexture = GLuint(texturebinding);
+            bool timed = illuminated && begintiming(LIGHTING_TIMING);
+            for(int batch = first; batch < end; ++batch)
+            {
+                if(!drawable(batch)) continue;
+                int material = batchmaterial(batch, definitions);
+                if(material < 0) continue;
+                const MaterialDefinition &entry = definitions.materials[material];
+                if(!entry.tex || !entry.tex->id) continue;
+                if(entry.tex->id != lasttexture)
+                {
+                    lasttexture = entry.tex->id;
+                    glBindTexture(GL_TEXTURE_2D, lasttexture);
+                }
+                int mode = drawtex ? LIGHT_UNLIT : lightingmode(entry.gpu);
+                bool premultiplied = mode != LIGHT_UNLIT;
+                if(int(entry.gpu.blend) != lastblend || premultiplied != lastpremultiplied)
+                {
+                    lastblend = entry.gpu.blend;
+                    lastpremultiplied = premultiplied;
+                    if(lastblend == BLEND_MULTIPLY) glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+                    else
+                    {
+                        GLenum destination = lastblend == BLEND_ALPHA ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
+                        GLenum source = premultiplied ? GL_ONE : GL_SRC_ALPHA;
+                        glBlendFuncSeparatei_(0, source, destination, source, destination);
+                    }
+                }
+                if(mode >= LIGHT_DIFFUSE)
+                {
+                    glUniform1i_(programs.uniforms.lightingquality, min(gpuparticleslightingquality, int(entry.gpu.lightquality)));
+                    if(entry.thicknesstex)
+                    {
+                        glActiveTexture_(GL_TEXTURE10);
+                        glBindTexture(GL_TEXTURE_2D, entry.thicknesstex->id);
+                    }
+                    if(entry.normaltex)
+                    {
+                        glActiveTexture_(GL_TEXTURE11);
+                        glBindTexture(GL_TEXTURE_2D, entry.normaltex->id);
+                    }
+                    glActiveTexture_(GL_TEXTURE0);
+                }
+                glUniform1i_(programs.uniforms.lightingmode, mode);
+                glUniform1i_(programs.uniforms.batch, batch);
+                glDrawArraysIndirect_(GL_TRIANGLES, reinterpret_cast<const void *>(size_t(batch) * sizeof(DrawCommand)));
+            }
+            endtiming(LIGHTING_TIMING, timed);
+
+            glBlendFuncSeparatei_(0, srcrgb, dstrgb, srcalpha, dstalpha);
+            glBlendEquationSeparatei_(0, eqrgb, eqalpha);
+            if(!blend) glDisablei_(GL_BLEND, 0);
+            if(cull) glEnable(GL_CULL_FACE);
+            glDepthMask(depthwrite);
+            glBindVertexArray_(GLuint(previousvao));
+            glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, GLuint(drawbinding));
+            glBindTexture(GL_TEXTURE_2D, GLuint(texturebinding));
+            if(forward)
+            {
+                restorelightingresources(atlasstate);
+                for(const ParticleTextureBinding &binding : lightingtextures) binding.restore();
+            }
+            glActiveTexture_(depthunit);
+            glBindTexture(depthtarget, GLuint(depthbinding));
+            glActiveTexture_(GLenum(textureunit));
+        }
+    }
+}

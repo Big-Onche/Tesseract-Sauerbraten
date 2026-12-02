@@ -1,0 +1,328 @@
+#include "../../engine/engine.h"
+#include "particles.h"
+
+extern int usetimers;
+
+namespace renderer
+{
+    namespace particles
+    {
+        using namespace detail;
+
+        static PFNGLFENCESYNCPROC fenceSync = NULL;
+        static PFNGLCLIENTWAITSYNCPROC clientWaitSync = NULL;
+        static PFNGLDELETESYNCPROC deleteSync = NULL;
+        static GLsync statsfence = NULL;
+        static PoolStats stats = {};
+        static bool collisionstatsrequested = false, collisionstatspending = false, collisiontimed = false;
+
+        static GLuint collisionqueries[2] = {};
+
+        struct ParticleTiming
+        {
+            GLuint queries[2] = {};
+            bool pending = false;
+            double milliseconds = -1;
+
+            void poll()
+            {
+                if(!pending) return;
+                GLint available = 0;
+                glGetQueryObjectiv_(queries[1], GL_QUERY_RESULT_AVAILABLE, &available);
+                if(!available) return;
+                GLuint64EXT first = 0, last = 0;
+                glGetQueryObjectui64v_(queries[0], GL_QUERY_RESULT, &first);
+                glGetQueryObjectui64v_(queries[1], GL_QUERY_RESULT, &last);
+                milliseconds = double(last >= first ? last - first : 0)*1e-6;
+                pending = false;
+            }
+
+            bool begin()
+            {
+                poll();
+                if(!hasTQ || pending || !glQueryCounter_ || !glGenQueries_ || !glDeleteQueries_ ||
+                   !glGetQueryObjectiv_ || !glGetQueryObjectui64v_) return false;
+                if(!queries[0]) glGenQueries_(2, queries);
+                if(!queries[0] || !queries[1]) return false;
+                glQueryCounter_(queries[0], GL_TIMESTAMP);
+                return true;
+            }
+
+            void end(bool enabled)
+            {
+                if(!enabled) return;
+                glQueryCounter_(queries[1], GL_TIMESTAMP);
+                pending = true;
+            }
+
+            void cleanup()
+            {
+                if(queries[0]) glDeleteQueries_(2, queries);
+                queries[0] = queries[1] = 0;
+                pending = false;
+                milliseconds = -1;
+            }
+        };
+
+        static ParticleTiming timings[NUM_TIMINGS];
+        static bool timingrequested[NUM_TIMINGS];
+
+        bool detail::begintiming(TimingPass pass)
+        {
+            bool timed = (usetimers || timingrequested[pass]) && timings[pass].begin();
+            if(timed) timingrequested[pass] = false;
+            return timed;
+        }
+
+        void detail::endtiming(TimingPass pass, bool timed)
+        {
+            timings[pass].end(timed);
+        }
+
+        void detail::initstats()
+        {
+            fenceSync = reinterpret_cast<PFNGLFENCESYNCPROC>(SDL_GL_GetProcAddress("glFenceSync"));
+            clientWaitSync = reinterpret_cast<PFNGLCLIENTWAITSYNCPROC>(SDL_GL_GetProcAddress("glClientWaitSync"));
+            deleteSync = reinterpret_cast<PFNGLDELETESYNCPROC>(SDL_GL_GetProcAddress("glDeleteSync"));
+        }
+
+        void detail::releasestatsfence()
+        {
+            if(statsfence)
+            {
+                deleteSync(statsfence);
+                statsfence = NULL;
+            }
+        }
+
+        void detail::releasequeries()
+        {
+            for(ParticleTiming &timing : timings) timing.cleanup();
+            for(bool &request : timingrequested) request = false;
+            if(collisionqueries[0]) glDeleteQueries_(2, collisionqueries);
+            collisionqueries[0] = collisionqueries[1] = 0;
+            collisionstatsrequested = collisionstatspending = collisiontimed = false;
+        }
+
+        void detail::report()
+        {
+            const Limits limits = querylimits();
+            conoutf(CON_INIT, "[GPU Particles] Requested: %s, active: %s",
+                    gpuparticles ? "GPU" : "legacy", initialized() ? "GPU with compatibility fallbacks" : "legacy");
+            conoutf(CON_INIT, "[GPU Particles] Compatible: %s, compute: %s, SSBO/32-bit atomics: %s, memory barrier: %s",
+                    limits.capacity >= MIN_CAPACITY ? "yes" : "no", glcomputeversion ? "yes" : "no", hasSSBO ? "yes" : "no",
+                    glMemoryBarrier_ ? "yes" : "no");
+            conoutf(CON_INIT, "[GPU Particles] SSBO bindings: %d, compute blocks: %d, vertex blocks: %d, max block: %lld bytes, max X groups: %d",
+                    limits.bindings, limits.computeblocks, limits.vertexblocks, static_cast<long long>(limits.blocksize), limits.groups);
+            if(initialized()) conoutf(CON_INIT, "[GPU Particles] Capacity %d (requested %d), stride %d bytes, workgroup %d",
+                                      poolcapacity(), gpuparticlesmax, int(sizeof(GPUParticle)), poolworkgroupsize());
+        }
+
+        template<class Definition, size_t N>
+        static int definitioncount(const Definition (&entries)[N])
+        {
+            int count = 0;
+            for(const Definition &entry : entries) count += entry.name[0] != '\0';
+            return count;
+        }
+
+        static void printstats()
+        {
+            const Definitions &definitions = currentdefinitions();
+            const int capacity = poolcapacity();
+            conoutf(CON_INIT, "[GPU Particles] Capacity %d, materials %d, emitters %d, instances %d",
+                    capacity, definitioncount(definitions.materials), definitioncount(definitions.emitters), instancecount());
+            if(!initialized()) return;
+            size_t sortbytes = ((capacity + SORT_TILE - 1)/SORT_TILE + END_BATCHES*DEPTH_BINS)*4*sizeof(uint32_t) +
+                (SORT_FINAL_STAGE + 1)*sizeof(DispatchCommand);
+            size_t bytes = size_t(capacity) * (sizeof(GPUParticle) + 7*sizeof(uint32_t)) + sortbytes + sizeof(PoolCounters) +
+                MAX_REQUESTS*sizeof(QueuedEmission) + sizeof(DispatchCommand) + END_BATCHES*sizeof(DrawCommand) +
+                MAX_MATERIALS*sizeof(GPUMaterial) + MAX_EMITTERS*sizeof(GPUEmitter) + sizeof(stats) + sizeof(GPUEnvironment);
+            const EmissionStats emissions = emissionstats();
+            conoutf(CON_INIT, "[GPU Particles] Buffer memory %.2f MiB, requests queued %d, submitted %llu, CPU drops %llu, queue fallbacks %llu",
+                    bytes/(1024.0*1024.0), emissions.queued, emissions.submitted, emissions.dropped, emissions.legacyoverflow);
+        }
+
+        static bool statsavailable()
+        {
+            return fenceSync && clientWaitSync && deleteSync && glCopyBufferSubData_ && glGetBufferSubData_;
+        }
+
+        static void snapshotstats(bool collision)
+        {
+            const auto &buffers = buffernames();
+            GLint readbinding = 0, writebinding = 0;
+            glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &readbinding);
+            glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING, &writebinding);
+            glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
+            glBindBuffer_(GL_COPY_READ_BUFFER, buffers[COUNTERS]);
+            glBindBuffer_(GL_COPY_WRITE_BUFFER, buffers[STATS]);
+            glCopyBufferSubData_(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(stats));
+            glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(readbinding));
+            glBindBuffer_(GL_COPY_WRITE_BUFFER, GLuint(writebinding));
+            collisionstatspending = collision;
+            statsfence = fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if(statsfence) glFlush();
+        }
+
+        void pollstats()
+        {
+            if(!statsfence) return;
+            GLenum status = clientWaitSync(statsfence, 0, 0);
+            if(status == GL_TIMEOUT_EXPIRED) return;
+            if(status != GL_WAIT_FAILED && collisionstatspending && collisiontimed)
+            {
+                GLint available = 0;
+                glGetQueryObjectiv_(collisionqueries[1], GL_QUERY_RESULT_AVAILABLE, &available);
+                if(!available) return;
+            }
+            deleteSync(statsfence);
+            statsfence = NULL;
+            if(status == GL_WAIT_FAILED)
+            {
+                conoutf(CON_WARN, "[GPU Particles] GPU stats fence failed");
+                return;
+            }
+            const auto &buffers = buffernames();
+            GLint binding = 0;
+            glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &binding);
+            glBindBuffer_(GL_COPY_READ_BUFFER, buffers[STATS]);
+            glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, sizeof(stats), &stats);
+            glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(binding));
+            if(collisionstatspending)
+            {
+                conoutf(CON_INIT, "[GPU Particles] Collision frame: %u queries, %u intersections, %u sleeping, %u events, %u event drops",
+                        stats.queries, stats.intersections, stats.sleeping, min(stats.events, uint32_t(MAX_COLLISION_EVENTS)), stats.droppedevents);
+                if(collisiontimed)
+                {
+                    GLuint64EXT begin = 0, end = 0;
+                    glGetQueryObjectui64v_(collisionqueries[0], GL_QUERY_RESULT, &begin);
+                    glGetQueryObjectui64v_(collisionqueries[1], GL_QUERY_RESULT, &end);
+                    conoutf(CON_INIT, "[GPU Particles] Simulation GPU time %.3f ms", double(end >= begin ? end - begin : 0) * 1e-6);
+                }
+                else conoutf(CON_INIT, "[GPU Particles] Simulation GPU time unavailable");
+            }
+            else conoutf(CON_INIT, "[GPU Particles] GPU snapshot: %u live, %u draw batches, %u pool drops",
+                          uint32_t(poolcapacity()) - stats.dead, stats.draws, stats.dropped);
+        }
+
+        void detail::requeststats()
+        {
+            printstats();
+            if(initialized() && !statsavailable()) conoutf(CON_WARN, "[GPU Particles] Asynchronous GPU statistics unavailable");
+            else if(initialized() && !statsfence) snapshotstats(false);
+        }
+
+        void detail::requestcollisionstats()
+        {
+            conoutf(CON_INIT, "[GPU Particles] Shared collision BVH %s, generation %u, node and triangle buffers %.2f MiB, events %d",
+                    worldcollisionsavailable() && worldbvh::ready() ? "ready" : "unavailable", worldbvh::generation(),
+                    worldbvh::collisionbytes() / (1024.0 * 1024.0), MAX_COLLISION_EVENTS);
+            if(!initialized() || !statsavailable()) conoutf(CON_WARN, "[GPU Particles] Asynchronous GPU statistics unavailable");
+            else collisionstatsrequested = true;
+        }
+
+        void detail::idlecollisionstats()
+        {
+            if(collisionstatsrequested && !statsfence)
+            {
+                conoutf(CON_INIT, "[GPU Particles] Collision frame idle. No simulation dispatched.");
+                collisionstatsrequested = false;
+            }
+        }
+
+        void detail::collectcollisionstats()
+        {
+            if(collisionstatsrequested && !statsfence)
+            {
+                snapshotstats(true);
+                collisionstatsrequested = false;
+            }
+        }
+
+        bool detail::begincollisiontiming()
+        {
+            bool sample = collisionstatsrequested && !statsfence;
+            bool timed = sample && hasTQ && glQueryCounter_ && glGetQueryObjectui64v_ && glGetQueryObjectiv_ && glGenQueries_ && glDeleteQueries_;
+            if(sample) collisiontimed = timed;
+            if(timed)
+            {
+                if(!collisionqueries[0]) glGenQueries_(2, collisionqueries);
+                glQueryCounter_(collisionqueries[0], GL_TIMESTAMP);
+            }
+            return timed;
+        }
+
+        void detail::endcollisiontiming(bool timed)
+        {
+            if(timed) glQueryCounter_(collisionqueries[1], GL_TIMESTAMP);
+        }
+
+        void detail::requestshadowstats()
+        {
+            const ShadowStats shadow = shadowstats();
+            conoutf(CON_INIT, "[GPU Particles] Optical shadow projections %d/%d, resolution %d, slices %d, texture %.2f MiB",
+                    shadow.activeprojections, shadow.maxprojections, shadow.resolution, shadow.slices, shadow.memory);
+            timings[SHADOW_TIMING].poll();
+            timings[LIGHTING_TIMING].poll();
+            timings[FILTER_TIMING].poll();
+            if(timings[SHADOW_TIMING].milliseconds >= 0)
+                conoutf(CON_INIT, "[GPU Particles] Optical shadow GPU time %.3f ms", timings[SHADOW_TIMING].milliseconds);
+            if(timings[LIGHTING_TIMING].milliseconds >= 0)
+                conoutf(CON_INIT, "[GPU Particles] Forward lighting GPU time %.3f ms", timings[LIGHTING_TIMING].milliseconds);
+            if(timings[FILTER_TIMING].milliseconds >= 0)
+                conoutf(CON_INIT, "[GPU Particles] Optical filtering GPU time %.3f ms", timings[FILTER_TIMING].milliseconds);
+            for(bool &request : timingrequested) request = true;
+        }
+
+        void drawshadowdebug()
+        {
+            if(!hasshadowmap() || !gpuparticleshadowdebug) return;
+            const ShaderPrograms &programs = shaderprograms();
+            ProgramBindings previous(0);
+            GLint oldvao = 0, active = 0;
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldvao);
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            ParticleTextureBinding optical = { GL_TEXTURE15, GL_TEXTURE_3D, GL_TEXTURE_BINDING_3D, 0 };
+            optical.save();
+            glBindTexture(GL_TEXTURE_3D, shadowdebugtexture());
+            const GLenum disabled[] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_BLEND, GL_CULL_FACE };
+            bool enabled[sizeof(disabled)/sizeof(disabled[0])];
+            loopi(sizeof(disabled)/sizeof(disabled[0]))
+            {
+                enabled[i] = glIsEnabled(disabled[i]);
+                if(enabled[i]) glDisable(disabled[i]);
+            }
+            glUseProgram_(programs.shadowdebugprogram);
+            float layer = shadowdebuglayer();
+            glUniform1f_(glGetUniformLocation_(programs.shadowdebugprogram, "shadowLayer"), layer);
+            glUniform1f_(glGetUniformLocation_(programs.shadowdebugprogram, "shadowDebugScale"), ldrscale);
+            glBindVertexArray_(particlevao());
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindVertexArray_(oldvao);
+            loopi(sizeof(disabled)/sizeof(disabled[0])) if(enabled[i]) glEnable(disabled[i]);
+            optical.restore();
+            glActiveTexture_(active);
+        }
+
+        void drawcollisiondebug()
+        {
+            if(!collisiondebugactive() || !gpuparticlecollisiondebug || drawtex) return;
+            const ShaderPrograms &programs = shaderprograms();
+            ProgramBindings previous(NUM_BINDINGS);
+            GLint previousvao = 0;
+            GLboolean depthwrite = GL_TRUE;
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousvao);
+            glGetBooleanv(GL_DEPTH_WRITEMASK, &depthwrite);
+            glDepthMask(GL_FALSE);
+            glUseProgram_(programs.debugprogram);
+            glUniformMatrix4fv_(programs.uniforms.debugview, 1, GL_FALSE, camprojmatrix.a.v);
+            glUniform1f_(programs.uniforms.debugscale, ldrscale);
+            bindbuffer(COUNTER_BINDING, COUNTERS);
+            glBindVertexArray_(particlevao());
+            glDrawArrays(GL_LINES, 0, MAX_COLLISION_EVENTS * 6);
+            glBindVertexArray_(GLuint(previousvao));
+            glDepthMask(depthwrite);
+        }
+    }
+}

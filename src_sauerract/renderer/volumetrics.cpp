@@ -10,7 +10,7 @@
 
 #include "engine.h"
 #include "volumetrics.h"
-#include "particles.h"
+#include "particles/particles.h"
 #include "skylight.h"
 
 namespace renderer

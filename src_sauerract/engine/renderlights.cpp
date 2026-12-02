@@ -1,6 +1,6 @@
 #include "engine.h"
 #include "../renderer/hmm.h"
-#include "../renderer/particles.h"
+#include "../renderer/particles/particles.h"
 #include "../renderer/bvh.h"
 #include "../renderer/cortao.h"
 #include "../renderer/reflections.h"
