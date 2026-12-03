@@ -142,6 +142,13 @@ namespace renderer
         void prepareframe();
         void update(vtxarray *va, const vec &position);
         bool active(const vtxarray *va);
+        struct stainvertex
+        {
+            vec base, offset;
+        };
+        using stainvisitor = void (*)(const stainvertex *, void *);
+        uint64_t stainrevision();
+        void visitstaintriangles(const vec &bbmin, const vec &bbmax, bool transparent, stainvisitor visit, void *data);
         int drawinstances(const vtxarray *va, int first, int count, instancepass pass = INSTANCE_POSITION);
         const uint *authoredindices(const vtxarray &va, int element, int offset, uint &length);
         bool exportgeometry(const vtxarray &va, vector<::vertex> &vertices, vector<uint> &indices, vector<uint> &lengths);

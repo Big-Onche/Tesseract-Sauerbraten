@@ -391,6 +391,33 @@ namespace renderer
                 }
             };
 
+            struct stainreference
+            {
+                uint index;
+                int tileelement = -1;
+                bool reversed = false;
+            };
+
+            struct staintree
+            {
+                struct node
+                {
+                    vec lo, hi;
+                    uint first, count, right;
+                };
+
+                std::vector<node> nodes;
+                std::vector<stainreference> references;
+            };
+
+            struct stainmesh
+            {
+                staintree trees[2];
+                std::vector<stainvertex> vertices;
+                std::vector<uint> indices;
+                std::vector<instance> instances;
+            };
+
             struct regiongeometry
             {
                 vector<::vertex> vertices;
@@ -410,8 +437,10 @@ namespace renderer
                 std::atomic<bool> canceled{false}, finished{false};
                 std::vector<surfacebatch> batches;
                 regiongeometry mesh;
+                stainmesh stains;
                 std::unique_ptr<geometryprofile::measurements> profile;
                 uint voffset = 0;
+                int authoredverts = 0, opaqueelements = 0, blendelements = 0;
                 float seamfade = 0;
                 bool debugseams = false;
             };
@@ -422,6 +451,7 @@ namespace renderer
                 std::vector<cachedelement> elements;
                 std::vector<elementset> authored, draws;
                 std::vector<std::pair<::vertex, bool>> debugvertices;
+                stainmesh stains;
                 size_t seamcount = 0, correctedvertices = 0, insertedvertices = 0, seamtriangles = 0;
                 std::shared_ptr<regionjob> job;
                 GLuint buffers[3] = {};
@@ -438,6 +468,7 @@ namespace renderer
 
             static std::unordered_map<const vtxarray *, regioncache> regioncaches;
             static uint64_t shadowrevision = 0;
+            static int activeregions = 0;
             static std::vector<surfaceregistration> surfaces;
             static float builddisplacementmargin = 0;
             static std::unordered_map<vtxarray *, float> candidates;
@@ -2957,6 +2988,110 @@ namespace renderer
             mesh.ticks = SDL_GetPerformanceCounter() - started;
         }
 
+        static vec staintileposition(const instance &tile, const vec2 &uv)
+        {
+            return vec(tile.origin).add(vec(tile.tangent).mul(uv.x)).add(vec(tile.bitangent).mul(uv.y));
+        }
+
+        static void buildstainmesh(regionjob &job)
+        {
+            const regiongeometry &mesh = job.mesh;
+            if(mesh.draws.empty() || job.canceled.load(std::memory_order_relaxed)) return;
+            struct primitive
+            {
+                vec lo, hi;
+                stainreference reference;
+            };
+            const int split = job.opaqueelements + job.blendelements;
+            int offset = 0;
+            loopi(2)
+            {
+                staintree &tree = job.stains.trees[i];
+                std::vector<primitive> primitives;
+                int first = i ? split : 0, end = i ? int(mesh.draws.size()) : job.opaqueelements;
+                if(i) for(int j = job.opaqueelements; j < split; ++j) offset += mesh.draws[j].length;
+                for(int j = first; j < end; ++j)
+                {
+                    if(job.canceled.load(std::memory_order_relaxed)) return;
+                    int limit = offset + mesh.draws[j].length;
+                    for(; offset < limit; offset += 3)
+                    {
+                        vec lo = mesh.vertices[mesh.indices[offset] - job.voffset].basepos, hi = lo;
+                        loopk(2)
+                        {
+                            const vec &pos = mesh.vertices[mesh.indices[offset + k + 1] - job.voffset].basepos;
+                            lo.min(pos);
+                            hi.max(pos);
+                        }
+                        primitives.push_back({ lo, hi, { uint(offset) } });
+                    }
+                    const cachedelement &element = mesh.elements[j];
+                    for(const instancegroup &group : element.groups)
+                    {
+                        const sourcemesh::uvnode &bounds = element.source->geometry.uvnodes.front();
+                        for(uint k = group.first; k < group.first + group.count; ++k)
+                        {
+                            const instance &tile = mesh.instances[k];
+                            vec2 low = vec2(tile.tile).add(bounds.lo), high = vec2(tile.tile).add(bounds.hi);
+                            vec lo = staintileposition(tile, low), hi = lo;
+                            for(const vec2 &uv : { vec2(low.x, high.y), vec2(high.x, low.y), high })
+                            {
+                                vec pos = staintileposition(tile, uv);
+                                lo.min(pos);
+                                hi.max(pos);
+                            }
+                            primitives.push_back({ lo, hi, { k, j, group.reversed } });
+                        }
+                    }
+                }
+                if(primitives.empty()) continue;
+
+                auto build = [&](auto &self, uint first, uint count) -> void
+                {
+                    if(job.canceled.load(std::memory_order_relaxed)) return;
+                    vec lo = primitives[first].lo, hi = primitives[first].hi, centerlo = vec(lo).add(hi), centerhi = centerlo;
+                    for(uint j = first + 1; j < first + count; ++j)
+                    {
+                        const primitive &p = primitives[j];
+                        lo.min(p.lo);
+                        hi.max(p.hi);
+                        vec center = vec(p.lo).add(p.hi);
+                        centerlo.min(center);
+                        centerhi.max(center);
+                    }
+                    uint node = uint(tree.nodes.size());
+                    tree.nodes.push_back({ lo, hi, first, count, 0 });
+                    if(count <= 8) return;
+
+                    vec spread = centerhi.sub(centerlo);
+                    int axis = spread.x >= spread.y ? 0 : 1;
+                    if(spread.z > spread[axis]) axis = 2;
+                    uint left = count/2;
+                    auto start = primitives.begin() + first;
+                    std::nth_element(start, start + left, start + count, [axis](const primitive &a, const primitive &b)
+                    {
+                        return a.lo[axis] + a.hi[axis] < b.lo[axis] + b.hi[axis];
+                    });
+                    self(self, first, left);
+                    tree.nodes[node].right = uint(tree.nodes.size());
+                    self(self, first + left, count - left);
+                };
+                build(build, 0, uint(primitives.size()));
+                if(job.canceled.load(std::memory_order_relaxed)) return;
+                tree.references.reserve(primitives.size());
+                for(const primitive &p : primitives) tree.references.push_back(p.reference);
+            }
+
+            job.stains.vertices.reserve(mesh.vertices.length() - job.authoredverts);
+            for(int i = job.authoredverts; i < mesh.vertices.length(); ++i)
+            {
+                const ::vertex &v = mesh.vertices[i];
+                job.stains.vertices.push_back({ v.basepos, vec(v.pos).sub(v.basepos) });
+            }
+            if(mesh.indices.length())
+                job.stains.indices.assign(mesh.indices.getbuf(), mesh.indices.getbuf() + mesh.indices.length());
+        }
+
         static int regionworker(void *)
         {
             SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
@@ -2973,7 +3108,11 @@ namespace renderer
                 pending.erase(pending.begin());
                 SDL_UnlockMutex(joblock);
 
-                if(!job->canceled.load(std::memory_order_relaxed)) buildregion(*job);
+                if(!job->canceled.load(std::memory_order_relaxed))
+                {
+                    buildregion(*job);
+                    buildstainmesh(*job);
+                }
                 job->finished.store(true, std::memory_order_release);
             }
         }
@@ -3018,6 +3157,7 @@ namespace renderer
             va->alphatris = va->alphabacktris + va->alphafronttris + va->refracttris;
             wtris += va->tris + va->alphatris - previous;
             cache.active = active;
+            activeregions += active ? 1 : -1;
             cache.shadowrevision = ++shadowrevision;
         }
 
@@ -3030,6 +3170,7 @@ namespace renderer
             cache.gpumemory = cache.uploaded = 0;
             cache.elements.clear();
             cache.draws.clear();
+            cache.stains = stainmesh();
             std::vector<std::pair<::vertex, bool>>().swap(cache.debugvertices);
             cache.instancecount = cache.boundaryindices = cache.partialtiles = cache.generationticks = 0;
             cache.correctedvertices = cache.insertedvertices = cache.seamtriangles = 0;
@@ -3060,6 +3201,9 @@ namespace renderer
         {
             // The worker must be able to finish cancellation after its VA and vslots have been destroyed.
             job.voffset = va.voffset;
+            job.authoredverts = va.verts;
+            job.opaqueelements = va.texs;
+            job.blendelements = va.blends;
             job.seamfade = hmmseamfade;
             job.debugseams = hmmdebug == 3;
             job.batches = cache.batches;
@@ -3177,6 +3321,8 @@ namespace renderer
                     cache.insertedvertices = mesh.insertedvertices;
                     cache.seamtriangles = mesh.seamtriangles;
                     for(const auto &point : mesh.debugvertices) cache.debugvertices.emplace_back(mesh.vertices[point.first], point.second);
+                    cache.stains = std::move(job.stains);
+                    cache.stains.instances = std::move(mesh.instances);
                     cache.generationticks = mesh.ticks;
                     resident.push_back(va);
                 }
@@ -3243,6 +3389,97 @@ namespace renderer
         {
             auto found = regioncaches.find(va);
             return found != regioncaches.end() && found->second.active;
+        }
+
+        uint64_t stainrevision()
+        {
+            return activeregions && hmmscale > 0 ? shadowrevision : 0;
+        }
+
+        static bool stainbounds(const vec &lo, const vec &hi, const vec &bbmin, const vec &bbmax)
+        {
+            return lo.x <= bbmax.x && hi.x >= bbmin.x && lo.y <= bbmax.y && hi.y >= bbmin.y && lo.z <= bbmax.z && hi.z >= bbmin.z;
+        }
+
+        static void visitstaintile(const sourcemesh &mesh, const instance &tile, bool reversed, uint nodeindex,
+                                   const vec2 &lo, const vec2 &hi, stainvisitor visit, void *data)
+        {
+            const sourcemesh::uvnode &node = mesh.uvnodes[nodeindex];
+            if(node.lo.x > hi.x || node.hi.x < lo.x || node.lo.y > hi.y || node.hi.y < lo.y) return;
+            if(node.right)
+            {
+                visitstaintile(mesh, tile, reversed, nodeindex + 1, lo, hi, visit, data);
+                visitstaintile(mesh, tile, reversed, node.right, lo, hi, visit, data);
+                return;
+            }
+            for(uint i = node.first; i < node.first + node.count; ++i)
+            {
+                const uint *indices = &mesh.indices[mesh.uvtriangles[i]*3];
+                stainvertex triangle[3];
+                loopk(3)
+                {
+                    const sourcemesh::vertex &v = mesh.vertices[indices[k]];
+                    vec2 uv = vec2(tile.tile).add(v.repeat).add(v.phase);
+                    vec base = staintileposition(tile, uv);
+                    triangle[k] = { base, vec(tile.normal).mul(v.height*tile.origin.w + tile.tangent.w) };
+                }
+                if(reversed) swap(triangle[1], triangle[2]);
+                visit(triangle, data);
+            }
+        }
+
+        void visitstaintriangles(const vec &bbmin, const vec &bbmax, bool transparent, stainvisitor visit, void *data)
+        {
+            const vec center = vec(bbmin).add(bbmax).mul(0.5f), radius = vec(bbmax).sub(center);
+            for(const vtxarray *va : resident)
+            {
+                const regioncache &cache = regioncaches.at(va);
+                if(!cache.active || !stainbounds(vec(cache.authoredmin), vec(cache.authoredmaxbounds), bbmin, bbmax)) continue;
+
+                const stainmesh &mesh = cache.stains;
+                const staintree &tree = mesh.trees[transparent ? 1 : 0];
+                if(tree.nodes.empty()) continue;
+                auto query = [&](auto &self, uint index) -> void
+                {
+                    const staintree::node &node = tree.nodes[index];
+                    if(!stainbounds(node.lo, node.hi, bbmin, bbmax)) return;
+                    if(node.right)
+                    {
+                        self(self, index + 1);
+                        self(self, node.right);
+                        return;
+                    }
+                    for(uint j = node.first; j < node.first + node.count; ++j)
+                    {
+                        const stainreference &ref = tree.references[j];
+                        if(ref.tileelement < 0)
+                        {
+                            stainvertex triangle[3];
+                            loopk(3)
+                            {
+                                uint vertex = mesh.indices[ref.index + k] - va->voffset;
+                                triangle[k] = vertex < uint(va->verts) ?
+                                    stainvertex{ va->vdata[vertex + va->voffset].pos, vec(0, 0, 0) } : mesh.vertices[vertex - va->verts];
+                            }
+                            visit(triangle, data);
+                            continue;
+                        }
+
+                        const instance &tile = mesh.instances[ref.index];
+                        const sourcemesh &source = cache.elements[ref.tileelement].source->geometry;
+                        vec u(tile.tangent), v(tile.bitangent), n;
+                        n.cross(u, v);
+                        float area = n.squaredlen();
+                        if(area <= 0) continue;
+                        vec uaxis = vec().cross(v, n).div(area), vaxis = vec().cross(n, u).div(area);
+                        vec relative = vec(center).sub(vec(tile.origin));
+                        vec2 uv(uaxis.dot(relative) - tile.tile.x, vaxis.dot(relative) - tile.tile.y);
+                        vec2 extent(uaxis.absdot(radius), vaxis.absdot(radius));
+                        visitstaintile(source, tile, ref.reversed, 0, vec2(uv).sub(extent), vec2(uv).add(extent), visit, data);
+                    }
+                };
+                query(query, 0);
+            }
         }
 
         const uint *authoredindices(const vtxarray &va, int element, int offset, uint &length)

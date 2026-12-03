@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/hmm.h"
 
 struct stainvert
 {
@@ -22,7 +23,8 @@ enum
     SF_INVMOD     = 1<<2,
     SF_OVERBRIGHT = 1<<3,
     SF_GLOW       = 1<<4,
-    SF_SATURATE   = 1<<5
+    SF_SATURATE   = 1<<5,
+    SF_HMM        = 1<<6
 };
 
 VARFP(maxstaintris, 1, 2048, 16384, initstains());
@@ -67,14 +69,172 @@ struct stainpommaterial
     }
 };
 
+struct stainprojection
+{
+    static constexpr float planetolerance = 1.0f/32.0f;
+
+    struct face
+    {
+        renderer::hmm::stainvertex vertices[3];
+        vec positions[3];
+    };
+
+    struct point
+    {
+        vec weights;
+        vec2 tc;
+        int receiver;
+    };
+
+    std::vector<face> faces;
+    std::vector<point> points;
+    size_t firstvertex = 0;
+    bool ready = false;
+
+    struct clip
+    {
+        stainprojection &mesh;
+        const stainvert *triangle;
+        vec normal, uaxis, vaxis, bbmin, bbmax;
+        bool displaced = false;
+
+        static void receive(const renderer::hmm::stainvertex *receiver, void *data)
+        {
+            static_cast<clip *>(data)->add(receiver);
+        }
+
+        void add(const renderer::hmm::stainvertex *receiver)
+        {
+            vec lo(receiver[0].base), hi(lo);
+            loopk(2) { lo.min(receiver[k + 1].base); hi.max(receiver[k + 1].base); }
+            if(lo.x > bbmax.x || lo.y > bbmax.y || lo.z > bbmax.z || hi.x < bbmin.x || hi.y < bbmin.y || hi.z < bbmin.z) return;
+            if(vec().cross(receiver[0].base, receiver[1].base, receiver[2].base).dot(normal) <= 0) return;
+
+            vec weights[3];
+            loopk(3)
+            {
+                vec relative = vec(receiver[k].base).sub(triangle[0].pos);
+                if(fabsf(normal.dot(relative)) > planetolerance) return;
+                float u = uaxis.dot(relative), v = vaxis.dot(relative);
+                weights[k] = vec(1.0f - u - v, u, v);
+            }
+
+            // Clip in the authored plane and retain the weights on the actual receiver triangle.
+            vec polygon[2][6] = { { vec(1, 0, 0), vec(0, 1, 0), vec(0, 0, 1) } };
+            int count = 3;
+            loopk(3)
+            {
+                vec plane(weights[0][k], weights[1][k], weights[2][k]);
+                count = polyclip(polygon[k&1], count, plane, 0.0f, FLT_MAX, polygon[(k + 1)&1]);
+                if(count < 3) return;
+            }
+
+            int index = int(mesh.faces.size());
+            size_t start = mesh.points.size();
+            const vec *result = polygon[1];
+            for(int k = 1; k + 1 < count; ++k)
+            {
+                if(vec().cross(result[0], result[k], result[k + 1]).squaredlen() <= 1e-16f) continue;
+                int corners[] = { 0, k, k + 1 };
+                for(int corner : corners)
+                {
+                    const vec &w = result[corner];
+                    vec uvweights = vec(weights[0]).mul(w.x).add(vec(weights[1]).mul(w.y)).add(vec(weights[2]).mul(w.z));
+                    vec2 uv = vec2(triangle[1].tc).sub(triangle[0].tc).mul(uvweights.y)
+                        .add(vec2(triangle[2].tc).sub(triangle[0].tc).mul(uvweights.z)).add(triangle[0].tc);
+                    mesh.points.push_back({ w, uv, index });
+                }
+            }
+            if(mesh.points.size() > start)
+            {
+                mesh.faces.push_back({ { receiver[0], receiver[1], receiver[2] }, { receiver[0].base, receiver[1].base, receiver[2].base } });
+                displaced |= !receiver[0].offset.iszero() || !receiver[1].offset.iszero() || !receiver[2].offset.iszero();
+            }
+        }
+    };
+
+    void clear()
+    {
+        faces.clear();
+        points.clear();
+        ready = false;
+    }
+
+    void build(const stainvert *triangle, bool transparent)
+    {
+        vec u = vec(triangle[1].pos).sub(triangle[0].pos), v = vec(triangle[2].pos).sub(triangle[0].pos), n;
+        n.cross(u, v);
+        float area = n.squaredlen();
+        if(area > 1e-12f)
+        {
+            clip footprint = { *this, triangle, vec(n).div(sqrtf(area)), vec().cross(v, n).div(area), vec().cross(n, u).div(area),
+                               vec(triangle[0].pos).min(triangle[1].pos).min(triangle[2].pos).sub(planetolerance),
+                               vec(triangle[0].pos).max(triangle[1].pos).max(triangle[2].pos).add(planetolerance) };
+            renderer::hmm::visitstaintriangles(footprint.bbmin, footprint.bbmax, transparent, clip::receive, &footprint);
+            if(!footprint.displaced) clear();
+        }
+        ready = true;
+    }
+
+    bool updatepositions()
+    {
+        // The world shader fades each mesh vertex before rasterization. Match that order for clipped stains.
+        const float range = min(hmmfadedistance, hmmdistance), invrange = range > 0 ? 1.0f/range : 0.0f;
+        bool changed = false;
+        for(face &f : faces) loopk(3)
+        {
+            const renderer::hmm::stainvertex &v = f.vertices[k];
+            if(v.offset.iszero()) continue;
+            float distance = camera1->o.dist(v.base);
+            float fade = invrange > 0.0f ? clamp((hmmdistance - distance)*invrange, 0.0f, 1.0f) : (distance <= hmmdistance ? 1.0f : 0.0f);
+            vec position = vec(v.offset).mul(fade*hmmscale).add(v.base);
+            if(position != f.positions[k])
+            {
+                f.positions[k] = position;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    size_t vertexcount() const
+    {
+        return points.empty() ? 3 : points.size();
+    }
+
+    void write(stainvert *vertices, const stainvert *triangle) const
+    {
+        if(points.empty())
+        {
+            memcpy(vertices, triangle, 3*sizeof(stainvert));
+            return;
+        }
+        for(const point &p : points)
+        {
+            const vec *receiver = faces[p.receiver].positions;
+            vec position = vec(receiver[1]).sub(receiver[0]).mul(p.weights.y)
+                .add(vec(receiver[2]).sub(receiver[0]).mul(p.weights.z)).add(receiver[0]);
+            *vertices++ = { position, triangle[0].color, p.tc };
+        }
+    }
+};
+
 struct stainbuffer
 {
     stainvert *verts;
     int maxverts, startvert, endvert, lastvert, availverts;
     GLuint vbo;
     bool dirty;
+    uint64_t projectionrevision;
+    std::vector<stainprojection> projections;
+    std::vector<stainvert> projectedverts;
+    size_t projectioncapacity = 0;
+    vec projectioncamera;
+    float projectiondistance, projectionfade, projectionscale;
 
-    stainbuffer() : verts(NULL), maxverts(0), startvert(0), endvert(0), lastvert(0), availverts(0), vbo(0), dirty(false)
+    stainbuffer()
+        : verts(NULL), maxverts(0), startvert(0), endvert(0), lastvert(0), availverts(0), vbo(0), dirty(false),
+          projectionrevision(0), projectioncamera(0, 0, 0), projectiondistance(0), projectionfade(0), projectionscale(0)
     {}
 
     ~stainbuffer()
@@ -82,8 +242,17 @@ struct stainbuffer
         DELETEA(verts);
     }
 
+    void clearprojection()
+    {
+        std::vector<stainprojection>().swap(projections);
+        std::vector<stainvert>().swap(projectedverts);
+        projectionrevision = 0;
+        projectioncapacity = 0;
+    }
+
     void init(int tris)
     {
+        clearprojection();
         if(verts)
         {
             DELETEA(verts);
@@ -100,10 +269,12 @@ struct stainbuffer
     void cleanup()
     {
         if(vbo) { glDeleteBuffers_(1, &vbo); vbo = 0; }
+        clearprojection();
     }
 
     void clear()
     {
+        if(projectionrevision) clearprojection();
         startvert = endvert = lastvert = 0;
         availverts = max(maxverts - 3, 0);
         dirty = true;
@@ -115,6 +286,7 @@ struct stainbuffer
         startvert = d.endvert;
         if(startvert==endvert) startvert = endvert = lastvert = 0;
         availverts += removed;
+        dirty = true;
         return removed;
     }
 
@@ -149,16 +321,117 @@ struct stainbuffer
         dirty = true;
     }
 
-    void render()
+    void uploadprojection(size_t first, size_t end)
+    {
+        if(first < end)
+            glBufferSubData_(GL_ARRAY_BUFFER, first*sizeof(stainvert), (end - first)*sizeof(stainvert), projectedverts.data() + first);
+    }
+
+    void appendprojection(size_t first)
+    {
+        if(first == projectedverts.size()) return;
+        size_t bytes = (projectedverts.size() - first)*sizeof(stainvert);
+        // The previous draw ended before this range, so appending does not need to wait for it.
+        if(glMapBufferRange_)
+        {
+            void *tail = glMapBufferRange_(GL_ARRAY_BUFFER, first*sizeof(stainvert), bytes, GL_MAP_WRITE_BIT|GL_MAP_UNSYNCHRONIZED_BIT);
+            if(tail)
+            {
+                memcpy(tail, projectedverts.data() + first, bytes);
+                if(glUnmapBuffer_(GL_ARRAY_BUFFER)) return;
+                glBufferData_(GL_ARRAY_BUFFER, projectioncapacity*sizeof(stainvert), NULL, GL_STREAM_DRAW);
+                first = 0;
+            }
+        }
+        uploadprojection(first, projectedverts.size());
+    }
+
+    void updateprojection(uint64_t revision, bool transparent)
+    {
+        const bool rebuild = projectionrevision != revision;
+        if(rebuild)
+        {
+            projections.clear();
+            projections.resize(maxverts/3);
+            projectedverts.clear();
+            dirty = true;
+        }
+        const bool fadestale = projectioncamera != camera1->o || projectiondistance != hmmdistance ||
+                               projectionfade != hmmfadedistance || projectionscale != hmmscale;
+        if(!fadestale && !dirty) return;
+
+        // Expiration advances the draw base. Compact only after a substantial prefix has expired.
+        const stainprojection &first = projections[startvert/3];
+        size_t prefix = first.ready ? first.firstvertex : projectedverts.size();
+        bool compact = prefix && (prefix == projectedverts.size() || (prefix >= size_t(maxverts) && prefix >= projectedverts.size()/2));
+        if(compact)
+        {
+            projectedverts.erase(projectedverts.begin(), projectedverts.begin() + prefix);
+            for(int i = startvert; i != endvert; i = (i + 3)%maxverts)
+            {
+                stainprojection &projection = projections[i/3];
+                if(projection.ready) projection.firstvertex -= prefix;
+            }
+        }
+
+        const size_t appended = projectedverts.size();
+        size_t changedstart = appended, changedend = 0;
+        for(int i = startvert; i != endvert; i = (i + 3)%maxverts)
+        {
+            stainprojection &projection = projections[i/3];
+            if(!projection.ready)
+            {
+                projection.build(&verts[i], transparent);
+                projection.updatepositions();
+                projection.firstvertex = projectedverts.size();
+                projectedverts.resize(projectedverts.size() + projection.vertexcount());
+                projection.write(projectedverts.data() + projection.firstvertex, &verts[i]);
+            }
+            else
+            {
+                bool moved = fadestale && projection.updatepositions();
+                if(!moved && verts[i].color == projectedverts[projection.firstvertex].color) continue;
+                projection.write(projectedverts.data() + projection.firstvertex, &verts[i]);
+                changedstart = min(changedstart, projection.firstvertex);
+                changedend = max(changedend, projection.firstvertex + projection.vertexcount());
+            }
+        }
+        projectioncamera = camera1->o;
+        projectiondistance = hmmdistance;
+        projectionfade = hmmfadedistance;
+        projectionscale = hmmscale;
+
+        if(rebuild || compact || projectedverts.size() > projectioncapacity)
+        {
+            if(projectedverts.size() > projectioncapacity)
+                projectioncapacity = max(projectedverts.size(), max(size_t(maxverts), 2*projectioncapacity));
+            glBufferData_(GL_ARRAY_BUFFER, projectioncapacity*sizeof(stainvert), NULL, GL_STREAM_DRAW);
+            uploadprojection(0, projectedverts.size());
+        }
+        else
+        {
+            uploadprojection(changedstart, changedend);
+            appendprojection(appended);
+        }
+    }
+
+    void render(uint64_t revision = 0, bool transparent = false)
     {
         if(startvert == endvert) return;
 
         if(!vbo) { glGenBuffers_(1, &vbo); dirty = true; }
         gle::bindvbo(vbo);
 
-        int count = endvert < startvert ? maxverts - startvert : endvert - startvert;
-        if(dirty)
+        int first = 0, count = endvert < startvert ? maxverts - startvert : endvert - startvert;
+        if(revision)
         {
+            updateprojection(revision, transparent);
+            first = int(projections[startvert/3].firstvertex);
+            count = int(projectedverts.size()) - first;
+        }
+        else if(dirty || projectionrevision)
+        {
+            if(projectionrevision) clearprojection();
             glBufferData_(GL_ARRAY_BUFFER, maxverts*sizeof(stainvert), NULL, GL_STREAM_DRAW);
             glBufferSubData_(GL_ARRAY_BUFFER, 0, count*sizeof(stainvert), &verts[startvert]);
             if(endvert < startvert)
@@ -166,21 +439,23 @@ struct stainbuffer
                 glBufferSubData_(GL_ARRAY_BUFFER, count*sizeof(stainvert), endvert*sizeof(stainvert), verts);
                 count += endvert;
             }
-            dirty = false;
         }
         else if(endvert < startvert) count += endvert;
+        projectionrevision = revision;
+        dirty = false;
 
         const stainvert *ptr = 0;
         gle::vertexpointer(sizeof(stainvert), ptr->pos.v);
         gle::texcoord0pointer(sizeof(stainvert), ptr->tc.v);
         gle::colorpointer(sizeof(stainvert), ptr->color.v);
 
-        glDrawArrays(GL_TRIANGLES, 0, count);
+        glDrawArrays(GL_TRIANGLES, first, count);
         xtravertsva += count;
     }
 
     stainvert *addtri()
     {
+        if(!projections.empty()) projections[endvert/3].clear();
         stainvert *tri = &verts[endvert];
         availverts -= 3;
         endvert += 3;
@@ -409,7 +684,7 @@ struct stainrenderer
         loopi(NUMSTAINBUFS) verts[i].cleanup();
     }
 
-    bool renderpom(int sbuf)
+    bool renderpom(int sbuf, uint64_t revision)
     {
         if(!decalpom || !decalpomscale || !pom.available()) return false;
         Shader *shader = lookupshaderbyname("pomstain");
@@ -443,14 +718,15 @@ struct stainrenderer
         glActiveTexture_(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, pom.diffuse->id);
 
-        verts[sbuf].render();
+        verts[sbuf].render(revision, transparent);
         maskgbuffer(transparent ? "cg" : "c");
         return true;
     }
 
     void render(int sbuf)
     {
-        if(renderpom(sbuf)) return;
+        uint64_t revision = sbuf != STAINBUF_MAPMODEL && (flags&SF_HMM) ? renderer::hmm::stainrevision() : 0;
+        if(renderpom(sbuf, revision)) return;
 
         float colorscale = 1, alphascale = 1;
         if(flags&SF_OVERBRIGHT)
@@ -483,7 +759,7 @@ struct stainrenderer
 
         glBindTexture(GL_TEXTURE_2D, tex->id);
 
-        verts[sbuf].render();
+        verts[sbuf].render(revision, sbuf == STAINBUF_TRANSPARENT);
     }
 
     staininfo &newstain()
@@ -831,7 +1107,7 @@ stainrenderer stains[] =
 {
     stainrenderer("<grey>packages/stain/blood.png", SF_RND4|SF_ROTATE|SF_INVMOD),
     stainrenderer("<grey>packages/stain/scorch.png", SF_ROTATE, 500),
-    stainrenderer("<grey>packages/stain/bullet.png", SF_ROTATE|SF_OVERBRIGHT, 0, 1000, -1,
+    stainrenderer("<grey>packages/stain/bullet.png", SF_ROTATE|SF_OVERBRIGHT|SF_HMM, 0, 1000, -1,
                   "sauerract/packages/decals/bullet_hole", 235.0f/255.0f),
 };
 
