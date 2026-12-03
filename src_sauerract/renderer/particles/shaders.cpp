@@ -237,7 +237,8 @@ namespace renderer
                 { programs.drawprogram, "depthScale", programs.uniforms.depthscale },
                 { programs.drawprogram, "depthFormat", programs.uniforms.depthformat },
                 { programs.drawprogram, "multisampleDepth", programs.uniforms.multisample },
-                { programs.drawprogram, "particleSoft", programs.uniforms.soft }
+                { programs.drawprogram, "particleSoft", programs.uniforms.soft },
+                { programs.drawprogram, "particleAlphaThreshold", programs.uniforms.alphathreshold }
             };
             for(const auto &parameter : parameters)
             {

@@ -67,6 +67,9 @@ namespace renderer
         FVARP(gpuparticlesdeformationnoisescale, 0.125f, 1, 8);
         ICOMMAND(gpuparticletexturemaskavailable, "", (), intret(1));
 
+        // Early particle fragment rejection
+        FVARP(gpuparticlesalphathreshold, 0, 0.03f, 0.1f);
+
         // Dynamic lighting
         VARP(gpuparticleslighting, 0, 1, 1);
         VARP(gpuparticleslightingquality, 0, 2, 3);
@@ -75,8 +78,8 @@ namespace renderer
 
         // Optical shadows and transmittance
         VARFP(gpuparticleshadows, 0, 1, 1, { if(!gpuparticleshadows) cleanupshadowmap(); });
-        VARP(gpuparticleshadowres, 128, 512, 2048);
-        VARP(gpuparticleshadowslices, 2, 4, 16);
+        VARP(gpuparticleshadowres, 128, 256, 2048);
+        VARP(gpuparticleshadowslices, 2, 2, 16);
         VARP(gpuparticleshadowquality, 0, 2, 3);
         VARP(gpuparticleshadowmaxlights, 0, 4, MAX_LOCAL_SHADOWS);
         VARP(gpuparticleselfshadows, 0, 1, 1);

@@ -85,6 +85,7 @@ namespace renderer
         extern int gpuparticles;
         extern int gpuparticlesdepthaware, gpuparticlesupsamplingquality, gpuparticlesoitdebug;
         extern float gpuparticlesdepththreshold, gpuparticlesrenderscale;
+        extern float gpuparticlesalphathreshold;
         extern int gpuparticlesdistortion, gpuparticlesdistortionquality, gpuparticlesdistortiondepthaware, gpuparticlesdistortiondebug;
         extern float gpuparticlesdistortionstrength, gpuparticlesdistortionmaxoffset;
         extern int gpuparticlesmax;
@@ -382,7 +383,7 @@ namespace renderer
                 GLint sortbatches, distortionbatches, sortstage;
                 GLint depthprojection, lightingmode, lightingquality, viewport, suncolor;
                 GLint radialfog, depthscale, depthformat, multisample, soft, brightness;
-                GLint transparency, sceneviewscale, oitdepth;
+                GLint transparency, sceneviewscale, oitdepth, alphathreshold;
                 GLint collisionview, collisionworld, collisionviewport, collisiondepthscale, collisiondepthmode, debugview, debugscale;
             };
             struct ShaderPrograms

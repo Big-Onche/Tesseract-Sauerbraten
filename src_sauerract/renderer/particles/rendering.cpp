@@ -207,6 +207,7 @@ namespace renderer
             glUniform1i_(programs.uniforms.multisample, multisample);
             glUniform1i_(programs.uniforms.soft, softparticles && depth);
             glUniform1i_(programs.uniforms.transparency, pass.mode);
+            glUniform1f_(programs.uniforms.alphathreshold, gpuparticlesalphathreshold);
             glUniform2f_(programs.uniforms.sceneviewscale, pass.reduced ? float(vieww)/pass.width : 1.0f,
                          pass.reduced ? float(viewh)/pass.height : 1.0f);
             glUniform2f_(programs.uniforms.oitdepth, 1.0f/clamp(farplane/16.0f, 64.0f, 512.0f), 1.0f/max(farplane, 1));
