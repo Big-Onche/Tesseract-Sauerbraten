@@ -18,7 +18,7 @@ namespace renderer
         bool detail::distortionbatch(int batch, const Definitions &definitions)
         {
             const int material = batchmaterial(batch, definitions);
-            if(material < 0 || !drawable(batch)) return false;
+            if(material < 0 || !particledrawable(batch)) return false;
             const MaterialDefinition &entry = definitions.materials[material];
             return entry.gpu.distortion && entry.gpu.distortionmode != DISTORT_NONE && entry.gpu.distortionstrength > 0 &&
                 entry.tex && entry.tex->id;

@@ -285,7 +285,7 @@ struct listrenderer : partrenderer
         int blend, ts;
         calc(p, blend, ts, o, d, canstep);
         if(blend <= 0) return false;
-        renderpart(p, o, d, blend, ts);
+        renderpart(p, o, d, int(blend*p->opacity + 0.5f), ts);
         return p->fade > 5;
     }
 
@@ -739,6 +739,7 @@ struct varenderer : quadparticlerenderer
 
         // Keep authored lifetime fade for shader-driven particles (e.g. heat haze).
         if(!(type&PT_SHADER)) modifyblend<T>(o, blend);
+        blend = int(blend*p->opacity + 0.5f);
 
         if(regen)
         {
@@ -1002,7 +1003,7 @@ void renderparticles(int layer)
 static int addedparticles = 0;
 
 static inline particle *newparticle(const vec &o, const vec &d, int fade, int type, int color, float size, int gravity = 0, int icon = 0,
-                                    physent *owner = NULL)
+                                    physent *owner = NULL, bool trail = false, float opacity = 1.0f)
 {
     static particle dummy;
     partrenderer *part = parts[type];
@@ -1018,13 +1019,17 @@ static inline particle *newparticle(const vec &o, const vec &d, int fade, int ty
     }
     if(fade + emitoffset < 0) return &dummy;
     addedparticles++;
-    if(renderer::particles::emitlegacy(type, o, d, fade, color, size, gravity, -emitoffset, icon, owner)) return &dummy;
-    return part ? part->addpart(o, d, fade, color, size, gravity) : &dummy;
+    if(renderer::particles::emitlegacy(type, o, d, fade, color, size, gravity, -emitoffset, icon, owner, trail, opacity)) return &dummy;
+    particle *created = part ? part->addpart(o, d, fade, color, size, gravity) : NULL;
+    if(!created) return &dummy;
+    created->opacity = opacity;
+    return created;
 }
 
 VARP(maxparticledistance, 256, 1024, 4096);
 
-static void splash(int type, int color, int radius, int num, int fade, const vec &p, float size, int gravity)
+static void splash(int type, int color, int radius, int num, int fade, const vec &p, float size, int gravity, bool trail = false,
+                   float opacity = 1.0f)
 {
     if(camera1->o.dist(p) > maxparticledistance && !seedemitter) return;
     const partrenderer *part = parts[type];
@@ -1044,7 +1049,7 @@ static void splash(int type, int color, int radius, int num, int fade, const vec
         while(x*x+y*y+z*z>radius*radius);
     	vec tmp = vec((float)x, (float)y, (float)z);
         int f = (num < 10) ? (fmin + rnd(fmax)) : (fmax - (i*(fmax-fmin))/(num-1)); //help deallocater by using fade distribution rather than random
-        newparticle(p, tmp, f, type, color, size, gravity)->val = collidez;
+        newparticle(p, tmp, f, type, color, size, gravity, 0, NULL, trail, opacity)->val = collidez;
     }
 }
 
@@ -1071,10 +1076,10 @@ void regular_particle_splash(int type, int num, int fade, const vec &p, int colo
     regularsplash(type, color, radius, num, fade, p, size, gravity, delay);
 }
 
-void particle_splash(int type, int num, int fade, const vec &p, int color, float size, int radius, int gravity)
+void particle_splash(int type, int num, int fade, const vec &p, int color, float size, int radius, int gravity, bool trail, float opacity)
 {
     if(!canaddparticles()) return;
-    splash(type, color, radius, num, fade, p, size, gravity);
+    splash(type, color, radius, num, fade, p, size, gravity, trail, clamp(opacity, 0.0f, 1.0f));
 }
 
 VARP(maxtrail, 1, 500, 10000);

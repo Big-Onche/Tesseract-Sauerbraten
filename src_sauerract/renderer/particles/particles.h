@@ -55,7 +55,7 @@ namespace renderer
         };
 
         bool emitlegacy(int type, const vec &origin, const vec &direction, int fade, int color, float size, int gravity, int age, int icon,
-                        physent *owner = NULL);
+                        physent *owner, bool trail, float opacity);
         void update(float seconds);
         void pollstats();
         void render(int first, int end);
@@ -82,6 +82,11 @@ namespace renderer
         extern int gpuparticlesdistortion, gpuparticlesdistortionquality, gpuparticlesdistortiondepthaware, gpuparticlesdistortiondebug;
         extern float gpuparticlesdistortionstrength, gpuparticlesdistortionmaxoffset;
         extern int gpuparticlesmax;
+        extern int gpuparticletrails, gpuparticletrailsmax, gpuparticletrailsegments, gpuparticletrailsdebug;
+        extern int gpuparticletracers;
+        extern float gpuparticletracerspeedscale, gpuparticletracerstrength, gpuparticletracerchance;
+        bool emitspark(const char *name, const vec &origin, const vec &velocity, const vec &color, float size, float life, float drag,
+                       float restitution, float friction);
         extern int gpuparticlesdebug;
         extern int gpuphysics;
         extern int gpuphysicshz;
@@ -124,14 +129,16 @@ namespace renderer
             static_assert(offsetof(GPUParticle, generation) == 64 && offsetof(GPUParticle, contactrevision) == 76, "Invalid particle state offset");
 
             enum Buffer { POOL, ALIVE_A, ALIVE_B, DEAD, COUNTERS, REQUESTS, DISPATCH, KEYS, SORTED, DRAW, MATERIALS, EMITTERS, STATS, ENVIRONMENT,
-                          SHADOW_DRAW, SHADOW_CANDIDATES, SORT_JOBS, NUM_BUFFERS };
+                          SHADOW_DRAW, SHADOW_CANDIDATES, SORT_JOBS, TRAIL_HISTORY, TRAIL_DRAW, TRAIL_SORTED, NUM_BUFFERS };
             enum { POOL_BINDING, SOURCE_BINDING, DEST_BINDING, DEAD_BINDING, COUNTER_BINDING, EXTRA_BINDING, MATERIAL_BINDING, EMITTER_BINDING,
-                   NUM_BINDINGS, WORLD_BINDINGS = worldbvh::TRIANGLE_BINDING + 1, ENVIRONMENT_BINDING = 0 };
+                   NUM_BINDINGS, WORLD_BINDINGS = worldbvh::TRIANGLE_BINDING + 1,
+                   TRAIL_BINDING = WORLD_BINDINGS, TRAIL_BINDINGS = TRAIL_BINDING + 1, ENVIRONMENT_BINDING = 0 };
             enum { MIN_CAPACITY = 1024, MAX_WORKGROUP_SIZE = 256, MAX_REQUESTS = 8192, MAX_MATERIALS = 64, MAX_EMITTERS = 64,
                    MAX_INSTANCES = 256, LEGACY_BATCHES = 32, DEPTH_BINS = 16, CURVE_SAMPLES = 32, MAX_COLLISION_EVENTS = 2048,
                    SORT_TILE = 256, MAX_PARTICLE_CAPACITY = 4194304, SORT_MERGE_PASSES = 14, SORT_FINAL_STAGE = SORT_MERGE_PASSES + 1 };
             static_assert((SORT_TILE << SORT_MERGE_PASSES) == MAX_PARTICLE_CAPACITY && END_BATCHES == 96,
                           "Sort dispatch and batch mask must cover the particle pool");
+            constexpr int TRAIL_DEBUG_MILLIS = 450;
             enum { DISTORT_NONE, DISTORT_HEAT, DISTORT_NORMAL, DISTORT_RADIAL, DISTORT_GENERIC };
             enum { MAX_DISTORTION_OWNERS = 64 };
             enum { BLEND_ALPHA, BLEND_ADDITIVE, BLEND_MULTIPLY };
@@ -140,7 +147,7 @@ namespace renderer
             enum { SHAPE_POINT, SHAPE_SPHERE, SHAPE_BOX, SHAPE_CONE };
             enum { COLLISION_OFF, COLLISION_SCREEN, COLLISION_WORLD, COLLISION_HYBRID, COLLISION_UNSET };
             // The low 20 bits hold the emitter ID, draw batch and legacy atlas/rotation bits.
-            enum : uint32_t { LEGACY = 1u << 20, INSTANT = 1u << 21, ROTATE = 1u << 23 };
+            enum : uint32_t { LEGACY = 1u << 20, INSTANT = 1u << 21, ROTATE = 1u << 23, TRACER = 1u << 27, CUSTOM_MOTION = 1u << 31 };
             static_assert(END_BATCHES == LEGACY_BATCHES + MAX_MATERIALS && int(PART_LENS_FLARE) < LEGACY_BATCHES &&
                           MAX_EMITTERS <= 64 && END_BATCHES <= 128, "Invalid particle flag or batch layout");
 
@@ -157,6 +164,7 @@ namespace renderer
             {
                 uint32_t alive[2], dead, dropped, draws, queries, intersections, sleeping, events, droppedevents;
                 uint32_t distortiondraws, distortionparticles;
+                uint32_t trails, tracers, trailsamples, traildraws, traildrops, createdtrails, createdtracers, generatedtrailsegments;
             };
 
             struct alignas(16) PoolCounters
@@ -214,6 +222,12 @@ namespace renderer
                 float erosion, distortion, padding[2];
             };
 
+            struct alignas(16) TrailCurveSample
+            {
+                float color[3], width;
+                float alpha, emissive, padding[2];
+            };
+
             struct alignas(16) GPUEmitter
             {
                 float gravity[3];
@@ -231,7 +245,12 @@ namespace renderer
                 float collisionradius, restitution, friction, sleepvelocity;
                 uint32_t physics, collisionmode, maxbounces, maxcollisionsperstep;
                 uint32_t continuouscollision, killoncollision, stickoncollision, collisionevents;
+                uint32_t trail, trailsegments, trailmaterial, trailpadding;
+                float traillifetime, trailwidth, trailmaxlength, trailchance;
+                float trailinterval, traildistance, tracerspeed, tracerfadein;
+                float tracerfadeout, tracerchance, tracerwidth, tracerlength;
                 CurveSample curve[CURVE_SAMPLES];
+                TrailCurveSample trailcurve[CURVE_SAMPLES];
             };
 
             struct DispatchCommand
@@ -244,8 +263,8 @@ namespace renderer
                 uint32_t count, instancecount, first, baseinstance;
             };
 
-            static_assert(sizeof(CollisionEvent) == 80 && offsetof(CollisionEvent, outgoing) == 64 && sizeof(PoolStats) == 48 &&
-                          offsetof(PoolCounters, bins) == 48 && offsetof(PoolCounters, events) == 48 + 8 * END_BATCHES * DEPTH_BINS,
+            static_assert(sizeof(CollisionEvent) == 80 && offsetof(CollisionEvent, outgoing) == 64 && sizeof(PoolStats) == 80 &&
+                          offsetof(PoolCounters, bins) == 80 && offsetof(PoolCounters, events) == 80 + 8 * END_BATCHES * DEPTH_BINS,
                           "Invalid std430 counters or collision events layout");
             static_assert(sizeof(GPUEnvironment) == 80 && offsetof(GPUEnvironment, steps) == 48 && offsetof(GPUEnvironment, collisionmodes) == 64,
                           "Invalid std140 environment layout");
@@ -262,11 +281,12 @@ namespace renderer
                           "Invalid std430 material layout");
             static_assert(sizeof(CurveSample) == 64 && offsetof(CurveSample, alpha) == 16 && offsetof(CurveSample, density) == 32 &&
                           offsetof(CurveSample, erosion) == 48 && offsetof(CurveSample, distortion) == 52 &&
-                          sizeof(GPUEmitter) == 224 + CURVE_SAMPLES * sizeof(CurveSample) && offsetof(GPUEmitter, shape) == 12 &&
+                          sizeof(GPUEmitter) == 288 + CURVE_SAMPLES * (sizeof(CurveSample) + sizeof(TrailCurveSample)) &&
+                          offsetof(GPUEmitter, shape) == 12 &&
                           offsetof(GPUEmitter, direction) == 16 && offsetof(GPUEmitter, extents) == 32 && offsetof(GPUEmitter, velocity) == 48 &&
                           offsetof(GPUEmitter, lifetime) == 64 && offsetof(GPUEmitter, rotation) == 80 && offsetof(GPUEmitter, color) == 96 &&
                           offsetof(GPUEmitter, mass) == 112 && offsetof(GPUEmitter, physics) == 192 &&
-                          offsetof(GPUEmitter, curve) == 224, "Invalid std430 emitter layout");
+                          offsetof(GPUEmitter, curve) == 288, "Invalid std430 emitter layout");
             static_assert(sizeof(DispatchCommand) == 16 && offsetof(DispatchCommand, z) == 8, "Invalid indirect dispatch layout");
             static_assert(sizeof(DrawCommand) == 16 && offsetof(DrawCommand, instancecount) == 4 && offsetof(DrawCommand, baseinstance) == 12,
                           "Invalid indirect draw layout");
@@ -318,7 +338,7 @@ namespace renderer
                 {
                     GLint name;
                     GLint64EXT offset, size;
-                } previous[WORLD_BINDINGS] = {};
+                } previous[TRAIL_BINDINGS] = {};
                 GLint program = 0, generic = 0;
                 int count;
 
@@ -346,7 +366,8 @@ namespace renderer
             bool allocateshadowcandidates();
 
             // Shader programs and cached uniform locations
-            enum { INITIALIZE, SPAWN, PREPARE, SIMULATE, DRAW_COMMANDS, SCATTER, SORT, SHADOW_CULL, SHADOW_FILTER, NUM_KERNELS };
+            enum { INITIALIZE, SPAWN, PREPARE, SIMULATE, DRAW_COMMANDS, SCATTER, SORT, SHADOW_CULL, SHADOW_FILTER,
+                   TRAIL_RESET, TRAIL_COLLECT, TRAIL_PREFIX, TRAIL_SCATTER, NUM_KERNELS };
             struct ShaderUniforms
             {
                 GLint poolcapacity, spawnside, requestcount, requestedparticles, prepareside, maxdispatchgroups, simulateside, deltatime, scatterSide;
@@ -366,12 +387,25 @@ namespace renderer
                 ShaderUniforms uniforms;
                 GLint deformationdraw, deformationshadow, deformationcull, deformationsimulate, drawdeformationwind, shadowdeformationwind;
                 GLint drawshadowmasks, shadowmasksavailable;
+                GLint trailspawnclock, trailsimclock, trailreset, trailcollectdebug, trailcollectclock;
+                GLint traildrawclock, trailrender, traildebug, trailviewport;
             };
 
             const ShaderPrograms &shaderprograms();
             void registershadersource(char *name, char *source);
             bool compileprograms();
             void releaseprograms();
+            void configuretrails(const Limits &limits);
+            void disabletrails();
+            bool trailsavailable();
+            int trailcapacity();
+            GLsizeiptr trailbuffersize(Buffer buffer);
+            void resettrails();
+            void updatetrails();
+            int trailmaterial(const GPUEmitter &emitter, int fallback);
+            bool traildrawable(int batch);
+            void extendtraillifetime(int batch, double until);
+            void resettraillifetimes();
             void releaseshadersources();
 
             // Definition transactions and property parsing
@@ -449,6 +483,7 @@ namespace renderer
             void resetsimulation();
             void clearsubmission();
             bool hassubmission();
+            bool particledrawable(int batch);
             bool drawable(int batch);
             float particlesimulationtime();
             void sortbatches();
@@ -562,7 +597,7 @@ namespace renderer
             {
                 SHADOW_TIMING, LIGHTING_TIMING, FILTER_TIMING, DEPTH_REDUCTION_TIMING, TRANSPARENT_TIMING, OIT_TIMING,
                 RECONSTRUCTION_TIMING, COMPOSITION_TIMING, TOTAL_TRANSPARENCY_TIMING,
-                DISTORTION_ACCUM_TIMING, DISTORTION_RECONSTRUCTION_TIMING, DISTORTION_RESOLVE_TIMING, NUM_TIMINGS
+                DISTORTION_ACCUM_TIMING, DISTORTION_RECONSTRUCTION_TIMING, DISTORTION_RESOLVE_TIMING, TRAIL_TIMING, NUM_TIMINGS
             };
 
             void report();
@@ -572,6 +607,7 @@ namespace renderer
             void requeststats();
             void requestcollisionstats();
             void requestshadowstats();
+            void requesttrailstats();
             void idlecollisionstats();
             void collectcollisionstats();
             bool begincollisiontiming();

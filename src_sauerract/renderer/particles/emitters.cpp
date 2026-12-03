@@ -18,7 +18,7 @@ namespace renderer
         };
 
         static EmitterInstance instances[MAX_INSTANCES] = {};
-        static uint32_t nextinstance = 0, instanceseed = 0, nextburst = 0;
+        static uint32_t nextinstance = 0, instanceseed = 0, nextburst = 0, nexttracer = 0;
         static int numinstances = 0;
 
         static QueuedEmission requests[MAX_REQUESTS] = {};
@@ -51,7 +51,9 @@ namespace renderer
                 float weight = clamp((t-left[0]) / (right[0]-left[0]), 0.0f, 1.0f);
                 CurveSample &sample = emitter.curve[i];
                 float *channels[] = { sample.color, &sample.size, &sample.alpha, &sample.emissive, &sample.speed, &sample.density,
-                                      &sample.width, &sample.height, &sample.deformation, &sample.erosion, &sample.distortion };
+                                      &sample.width, &sample.height, &sample.deformation, &sample.erosion, &sample.distortion,
+                                      &emitter.trailcurve[i].width, &emitter.trailcurve[i].alpha, emitter.trailcurve[i].color,
+                                      &emitter.trailcurve[i].emissive };
                 loopj(width) channels[component][j] = left[j+1] + weight*(right[j+1]-left[j+1]);
             }
             return true;
@@ -105,6 +107,32 @@ namespace renderer
             if(key == "deformationoverlife") return bakecurve(args, e, 8, 1, 4);
             if(key == "erosionoverlife") return bakecurve(args, e, 9, 1, 1);
             if(key == "distortionoverlife") return bakecurve(args, e, 10, 1, 4);
+            if(key == "trail") return args.size() == 1 && integer(args[0], e.trail, 0, 1);
+            if(key == "trailsegments") return args.size() == 1 && integer(args[0], e.trailsegments, 2, 64);
+            if(key == "trailmaterial")
+            {
+                if(args.size() != 1) return false;
+                int id = finddefinition(registry.materials, args[0].c_str());
+                if(id < 0) return false;
+                e.trailmaterial = uint32_t(id);
+                return true;
+            }
+            if(key == "trailchance") return numbers(args, &e.trailchance, 1, 0, 1);
+            if(key == "traillifetime") return numbers(args, &e.traillifetime, 1, 0.001f, 4);
+            if(key == "trailwidth") return numbers(args, &e.trailwidth, 1, 0.001f, 64);
+            if(key == "trailmaxlength") return numbers(args, &e.trailmaxlength, 1, 0, 10000);
+            if(key == "trailsampleinterval") return numbers(args, &e.trailinterval, 1, 0.001f, 1);
+            if(key == "trailminsegmentdistance") return numbers(args, &e.traildistance, 1, 0.001f, 10000);
+            if(key == "tracerspeed") return numbers(args, &e.tracerspeed, 1, 0, 10000);
+            if(key == "tracerfadein") return numbers(args, &e.tracerfadein, 1, 0, 10000);
+            if(key == "tracerfadeout") return numbers(args, &e.tracerfadeout, 1, 0, 10000);
+            if(key == "tracerchance") return numbers(args, &e.tracerchance, 1, 0, 1);
+            if(key == "tracerwidth") return numbers(args, &e.tracerwidth, 1, 0.001f, 64);
+            if(key == "tracerlength") return numbers(args, &e.tracerlength, 1, 0.001f, 64);
+            if(key == "trailwidthoverlife") return bakecurve(args, e, 11, 1, 100);
+            if(key == "trailalphaoverlife") return bakecurve(args, e, 12, 1, 1);
+            if(key == "trailcoloroverlife") return bakecurve(args, e, 13, 3, 100);
+            if(key == "trailemissiveoverlife") return bakecurve(args, e, 14, 1, 100);
             return physicsproperty(e, collision, key, args);
         }
 
@@ -169,9 +197,24 @@ namespace renderer
                 {
                     const GPUEmitter &e = definitions.emitters[emitterid(request.flags)].gpu;
                     bool legacy = (request.flags & LEGACY) != 0;
-                    double until = time + (legacy ? request.lifetime : e.lifetime[1]) + 0.001;
-                    batchuntil[batch] = max(batchuntil[batch], until);
-                    if(!legacy && e.physics && e.collisionmode != COLLISION_OFF)
+                    bool tracer = (request.flags & TRACER) != 0;
+                    bool custom = (request.flags & CUSTOM_MOTION) != 0;
+                    double until = time + (legacy || tracer || custom ? request.lifetime : e.lifetime[1]) + 0.001;
+                    bool wantsTrail = !legacy || request.padding[2] != 0;
+                    request.padding[2] = 0;
+                    if((tracer || (wantsTrail && e.trail && e.trailchance > 0)) && trailsavailable())
+                    {
+                        int material = tracer ? int(request.material) : trailmaterial(e, request.material);
+                        request.padding[2] = material < 0 ? 0u : uint32_t(material + 1);
+                        if(material >= 0)
+                        {
+                            int trailbatch = LEGACY_BATCHES + material;
+                            float fade = gpuparticletrailsdebug ? max(e.traillifetime, TRAIL_DEBUG_MILLIS*0.001f) : e.traillifetime;
+                            extendtraillifetime(trailbatch, tracer ? until : until + fade);
+                        }
+                    }
+                    if(!tracer) batchuntil[batch] = max(batchuntil[batch], until);
+                    if(!legacy && !tracer && e.physics && e.collisionmode != COLLISION_OFF)
                         extendcollisionlifetime(e.collisionmode, until);
                 }
             }
@@ -179,6 +222,7 @@ namespace renderer
             glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, numrequests * sizeof(QueuedEmission), requests);
             glUseProgram_(programs.kernels[SPAWN]);
             glUniform1i_(programs.uniforms.spawnside, aliveside());
+            if(trailsavailable()) glUniform1f_(programs.trailspawnclock, float(time));
             glUniform1i_(programs.uniforms.requestcount, numrequests);
             glUniform1i_(programs.uniforms.requestedparticles, requestedparticles);
             glDispatchCompute_(groupcount(requestedparticles), 1, 1);
@@ -190,6 +234,71 @@ namespace renderer
         static uint32_t nextseed(uint32_t &state)
         {
             return (state = state * 1664525u + 1013904223u);
+        }
+
+        bool tracersenabled()
+        {
+            return initialized() && trailsavailable() && gpuparticletracers;
+        }
+
+        bool emittracer(const char *name, const vec &start, const vec &end, bool allrays)
+        {
+            if(!tracersenabled() || gpuparticletracerstrength <= 0 || !canaddparticles()) return false;
+            const Definitions &definitions = currentdefinitions();
+            int id = finddefinition(definitions.emitters, name);
+            if(id < 0) return false;
+            const EmitterDefinition &entry = definitions.emitters[id];
+            const GPUEmitter &e = entry.gpu;
+            float distance = start.dist(end), speed = e.tracerspeed*gpuparticletracerspeedscale;
+            if(speed <= 0) return false;
+            float lifetime = distance/speed;
+            const GPUMaterial &material = definitions.materials[entry.material].gpu;
+            if(!std::isfinite(lifetime) || distance <= 0.5f || material.lighting > LIGHT_EMISSIVE ||
+               material.distortiononly || material.blend == BLEND_MULTIPLY) return false;
+            uint32_t seed = nextseed(nexttracer);
+            float chance = gpuparticletracerchance*e.tracerchance;
+            if(chance <= 0 || (!allrays && !gpuparticletrailsdebug && float(seed >> 8u)*(1.0f/16777216.0f) >= chance)) return false;
+            QueuedEmission request = {};
+            loopi(3)
+            {
+                request.origin[i] = start[i];
+                request.direction[i] = end[i];
+            }
+            request.lifetime = lifetime;
+            request.size = gpuparticletracerstrength;
+            request.material = entry.material;
+            request.flags = TRACER | uint32_t(id) | ((LEGACY_BATCHES + request.material) << 6);
+            request.seed = seed;
+            request.count = 1;
+            return emit(request);
+        }
+
+        bool emitspark(const char *name, const vec &origin, const vec &velocity, const vec &color, float size, float life, float drag,
+                       float restitution, float friction)
+        {
+            if(!initialized() || !trailsavailable() || !gpuphysics || !gpuparticlecollisions || !worldcollisionsavailable() ||
+               !worldbvh::ready()) return false;
+            const Definitions &definitions = currentdefinitions();
+            int id = finddefinition(definitions.emitters, name);
+            if(id < 0 || !definitions.emitters[id].gpu.physics || definitions.emitters[id].gpu.collisionmode != COLLISION_WORLD)
+                return false;
+            QueuedEmission request = {};
+            loopi(3)
+            {
+                request.origin[i] = origin[i];
+                request.direction[i] = velocity[i];
+                request.color[i] = color[i];
+            }
+            request.angles[0] = restitution;
+            request.angles[1] = friction;
+            request.gravity = drag;
+            request.size = size;
+            request.lifetime = life;
+            request.material = definitions.emitters[id].material;
+            request.flags = CUSTOM_MOTION | uint32_t(id) | ((LEGACY_BATCHES + request.material) << 6);
+            request.seed = nextseed(nextburst);
+            request.count = 1;
+            return emit(request);
         }
 
         static int emitcustom(int id, const vec &position, const vec &angles, uint32_t seed, uint32_t count, uint32_t first = 0,
@@ -400,7 +509,7 @@ namespace renderer
         void detail::resetmapinstances()
         {
             numinstances = 0;
-            instanceseed = nextburst = 0;
+            instanceseed = nextburst = nexttracer = 0;
         }
 
         int detail::instancecount()

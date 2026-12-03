@@ -17,7 +17,7 @@ namespace renderer
         static PoolStats stats = {};
         static bool collisionstatsrequested = false, collisionstatspending = false, collisiontimed = false;
 
-        static bool distortionstatspending = false;
+        static bool distortionstatspending = false, trailstatspending = false;
         static GLuint collisionqueries[2] = {};
 
         struct ParticleTiming
@@ -104,6 +104,7 @@ namespace renderer
             if(collisionqueries[0]) glDeleteQueries_(2, collisionqueries);
             collisionqueries[0] = collisionqueries[1] = 0;
             collisionstatsrequested = collisionstatspending = collisiontimed = false;
+            trailstatspending = false;
         }
 
         void detail::report()
@@ -140,7 +141,8 @@ namespace renderer
                 (SORT_FINAL_STAGE + 1)*sizeof(DispatchCommand);
             size_t bytes = size_t(capacity) * (sizeof(GPUParticle) + 7*sizeof(uint32_t)) + sortbytes + sizeof(PoolCounters) +
                 MAX_REQUESTS*sizeof(QueuedEmission) + sizeof(DispatchCommand) + END_BATCHES*sizeof(DrawCommand) +
-                MAX_MATERIALS*sizeof(GPUMaterial) + MAX_EMITTERS*sizeof(GPUEmitter) + sizeof(stats) + sizeof(GPUEnvironment);
+                MAX_MATERIALS*sizeof(GPUMaterial) + MAX_EMITTERS*sizeof(GPUEmitter) + sizeof(stats) + sizeof(GPUEnvironment) +
+                trailbuffersize(TRAIL_HISTORY) + trailbuffersize(TRAIL_DRAW) + trailbuffersize(TRAIL_SORTED);
             const EmissionStats emissions = emissionstats();
             conoutf(CON_INIT, "[GPU Particles] Buffer memory %.2f MiB, requests queued %d, submitted %" PRIu64 ", CPU drops %" PRIu64
                     ", legacy queue overflows %" PRIu64,
@@ -155,7 +157,7 @@ namespace renderer
             return fenceSync && clientWaitSync && deleteSync && glCopyBufferSubData_ && glGetBufferSubData_;
         }
 
-        static void snapshotstats(bool collision, bool distortion = false)
+        static void snapshotstats(bool collision, bool distortion = false, bool trail = false)
         {
             const auto &buffers = buffernames();
             GLint readbinding = 0, writebinding = 0;
@@ -169,6 +171,7 @@ namespace renderer
             glBindBuffer_(GL_COPY_WRITE_BUFFER, GLuint(writebinding));
             collisionstatspending = collision;
             distortionstatspending = distortion;
+            trailstatspending = trail;
             statsfence = fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             if(statsfence) glFlush();
         }
@@ -213,8 +216,16 @@ namespace renderer
             else if(distortionstatspending)
                 conoutf(CON_INIT, "[GPU Particles] GPU snapshot: %u distortion batches, %u submitted distortion particles",
                         stats.distortiondraws, stats.distortionparticles);
-            else conoutf(CON_INIT, "[GPU Particles] GPU snapshot: %u live, %u draw batches, %u pool drops",
-                          uint32_t(poolcapacity()) - stats.dead, stats.draws, stats.dropped);
+            else if(!trailstatspending)
+                conoutf(CON_INIT, "[GPU Particles] GPU snapshot: %u live, %u draw batches, %u pool drops",
+                        uint32_t(poolcapacity()) - stats.dead, stats.draws, stats.dropped);
+            if(trailstatspending)
+            {
+                conoutf(CON_INIT, "[GPU Particles] %u trails, %u tracer heads, %u live samples, %u generated segments, %u trail allocation drops",
+                        stats.trails, stats.tracers, stats.trailsamples, stats.traildraws, stats.traildrops);
+                conoutf(CON_INIT, "[GPU Particles] Since reset: %u trail allocations, %u tracer sprites, %u generated segments",
+                        stats.createdtrails, stats.createdtracers, stats.generatedtrailsegments);
+            }
         }
 
         void detail::requeststats()
@@ -222,6 +233,27 @@ namespace renderer
             printstats();
             if(initialized() && !statsavailable()) conoutf(CON_WARN, "[GPU Particles] Asynchronous GPU statistics unavailable");
             else if(initialized() && !statsfence) snapshotstats(false);
+        }
+
+        void detail::requesttrailstats()
+        {
+            if(!initialized() || !trailsavailable())
+            {
+                conoutf(CON_INIT, "[GPU Particles] Trail pool inactive (GPU backend %s, trails %s)",
+                        initialized() ? "active" : "inactive", gpuparticletrails ? "requested" : "disabled");
+                return;
+            }
+            const GLsizeiptr bytes = trailbuffersize(TRAIL_HISTORY) + trailbuffersize(TRAIL_DRAW) + trailbuffersize(TRAIL_SORTED);
+            conoutf(CON_INIT, "[GPU Particles] Trail pool %d slots, up to %d segments each, %.2f MiB",
+                    trailcapacity(), gpuparticletrailsegments, bytes/(1024.0*1024.0));
+            ParticleTiming &timing = timings[TRAIL_TIMING];
+            timing.poll();
+            if(timing.milliseconds >= 0) conoutf(CON_INIT, "[GPU Particles] Trail drawing GPU time %.3f ms", timing.milliseconds);
+            else conoutf(CON_INIT, "[GPU Particles] Trail drawing GPU time pending or unavailable");
+            timingrequested[TRAIL_TIMING] = true;
+            if(!statsavailable()) conoutf(CON_WARN, "[GPU Particles] Asynchronous GPU statistics unavailable");
+            else if(!statsfence) snapshotstats(false, false, true);
+            else trailstatspending = true;
         }
 
         void detail::requestcollisionstats()

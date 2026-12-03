@@ -211,6 +211,20 @@ namespace renderer
             e.maxbounces = 65535;
             e.maxcollisionsperstep = 3;
             e.continuouscollision = 1;
+            e.trailmaterial = UINT32_MAX;
+            e.trailsegments = 8;
+            e.traillifetime = 0.065f;
+            e.trailwidth = 0.035f;
+            e.tracerwidth = 0.2f;
+            e.tracerlength = 36.0f;
+            e.trailchance = e.tracerchance = 1;
+            e.trailinterval = 0.008f;
+            e.traildistance = 0.02f;
+            for(int i = 0; i < CURVE_SAMPLES; ++i)
+            {
+                float fade = 1.0f - float(i)/(CURVE_SAMPLES - 1);
+                e.trailcurve[i] = { { 1, 1, 1 }, fade, fade, fade, {} };
+            }
             for(CurveSample &sample : e.curve) sample = { { 1, 1, 1 }, 1, 1, 1, 1, 0, 1, 1, 1, 1, -1, 1, {} };
 
             DefinitionReader reader{ definition.body.c_str() };

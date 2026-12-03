@@ -133,6 +133,7 @@ CLIENT_OBJS= \
 	renderer/particles/definitions.o \
 	renderer/particles/legacy.o \
 	renderer/particles/simulation.o \
+	renderer/particles/trails.o \
 	renderer/particles/physics.o \
 	renderer/particles/collisions.o \
 	renderer/particles/sorting.o \

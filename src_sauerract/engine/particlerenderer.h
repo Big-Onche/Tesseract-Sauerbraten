@@ -42,7 +42,7 @@ struct particle
     int gravity, fade, millis;
     bvec color;
     uchar flags;
-    float size;
+    float size, opacity;
     union
     {
         const char *text;

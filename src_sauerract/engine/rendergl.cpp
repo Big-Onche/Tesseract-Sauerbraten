@@ -1715,6 +1715,14 @@ matrix4 cammatrix, projmatrix, camprojmatrix, invcammatrix, invcamprojmatrix, in
 
 FVAR(nearplane, 0.01f, 0.54f, 2.0f);
 
+float avatarocclusiondepth()
+{
+    // Convert the avatar projection's depth limit back to world depth.
+    const float span = farplane - nearplane;
+    const float depth = 2.0f*nearplane*farplane/(2.0f*nearplane + (1.0f - avatardepth)*span);
+    return min(depth, 12.0f) + 0.05f;
+}
+
 vec calcavatarpos(const vec &pos, float dist)
 {
     vec eyepos;

@@ -468,6 +468,7 @@ namespace game
         int color = gun!=GUN_GL ? 0xFF8080 : 0x80FFFF;
         if((gun==GUN_RL || gun==GUN_GL) && explodebright < 1) color = vec::hexcolor(color).mul(explodebright).tohexcolor();
         particle_fireball(v, guns[gun].exprad, gun!=GUN_GL ? PART_EXPLOSION : PART_EXPLOSION_BLUE, gun!=GUN_GL ? -1 : int((guns[gun].exprad-4.0f)*15), color, 4.0f);
+        constexpr float explosionSmokeOpacity = 0.67f/3.0f;
         if(gun==GUN_RL)
         {
             if(improveddynlights)
@@ -480,7 +481,7 @@ namespace game
             if(improvedparticles)
             {
                 particle_splash(PART_SPARK, 10, 500, v, 0xFFFF44, 0.5f, 1500, 200);
-                particle_splash(PART_SMOKE, 4, 1500, v, 0x222222, 30.0f, 100, -100);
+                particle_splash(PART_SMOKE, 4, 1500, v, 0x222222, 30.0f, 100, -100, false, explosionSmokeOpacity);
             }
         }
         else if(gun==GUN_GL)
@@ -495,7 +496,7 @@ namespace game
             if(improvedparticles)
             {
                 particle_splash(PART_SPARK, 10, 500, v, 0x4444FF, 1.0f, 1500, 200);
-                particle_splash(PART_SMOKE, 4, 1500, v, 0x444444, 30.0f, 100, -100);
+                particle_splash(PART_SMOKE, 4, 1500, v, 0x444444, 30.0f, 100, -100, false, explosionSmokeOpacity);
             }
             particle_splash(PART_HAZE_NOISE, 1, 300, v, 75, 100.0f, 1, 0);
         }
@@ -679,6 +680,31 @@ namespace game
     VARP(muzzleflash, 0, 1, 1);
     VARP(muzzlelight, 0, 1, 1);
 
+    static void shottracer(const char *preset, const vec &from, const vec &end, const vec &muzzle, fpsent *d, bool allrays = false)
+    {
+        if(!renderer::particles::tracersenabled()) return;
+        vec start = muzzle;
+        if(d == hudplayer() && !isthirdperson())
+        {
+            // The HUD muzzle tag is projected onto an artificial distant plane. Keep its screen position at a usable world depth.
+            vec forward;
+            vecfromyawpitch(camera1->yaw, camera1->pitch, 1, 0, forward);
+            vec viewMuzzle = vec(muzzle).sub(camera1->o);
+            float muzzleDepth = viewMuzzle.dot(forward), hitDepth = vec(end).sub(camera1->o).dot(forward);
+            if(hitDepth <= 0.0f) return;
+            if(muzzleDepth <= 0.01f)
+            {
+                viewMuzzle = vec(forward).madd(camright, 0.34f).madd(camup, -0.36f);
+                muzzleDepth = 1.0f;
+            }
+            float startDepth = min(3.0f, 0.45f*hitDepth);
+            if(d->muzzle.x >= 0) startDepth = max(startDepth, avatarocclusiondepth());
+            if(startDepth >= hitDepth) return;
+            start = vec(camera1->o).madd(viewMuzzle, startDepth/muzzleDepth);
+        }
+        if(vec(end).sub(start).dot(vec(end).sub(from)) > 0) renderer::particles::emittracer(preset, start, end, allrays);
+    }
+
     void shoteffects(int gun, const vec &from, const vec &to, fpsent *d, bool local, int id, int prevaction)     // create visual effect from a shot
     {
         int sound = guns[gun].sound, pspeed = 25;
@@ -697,11 +723,16 @@ namespace game
                     particle_flare(d->muzzle, d->muzzle, 300, PART_HAZE_MUZZLE_FLASH, 0xFFFFFF, 3.75f, d);
                 }
 
+                if(renderer::particles::tracersenabled())
+                {
+                    const vec muzzle = hudgunorigin(gun, from, to, d);
+                    loopi(guns[gun].rays) shottracer("shotgun_tracer", from, rays[i], muzzle, d, true);
+                }
+
                 loopi(guns[gun].rays)
                 {
                     grass::addImpulse(rays[i], vec(rays[i]).sub(from), 18.0f, 0.8f, 450, grass::IMPULSE_BULLET, 0, 0.35f, 0.4f);
                     renderer::impactfx::emitBulletImpact(renderer::impactfx::Weapon::Shotgun, from, rays[i], improvedparticles);
-                    particle_flare(hudgunorigin(gun, from, rays[i], d), rays[i], 300, PART_STREAK, 0xFFC864, 0.28f);
                     if(!local) addstain(STAIN_BULLET_HOLE, rays[i], vec(from).sub(rays[i]).safenormalize(), 2.0f);
                     if(improveddynlights) lighttrail(hudgunorigin(gun, from, rays[i], d), rays[i], 30, 40, 20, vec(0.05, 0.03, 0.01f));
                 }
@@ -720,7 +751,7 @@ namespace game
                 grass::addImpulse(to, vec(to).sub(from), isCg ? 24.0f : 18.0f, isCg ? 1.0f : 0.8f, isCg ? 600 : 450, grass::IMPULSE_BULLET, 0, 0.35f, 0.4f);
                 renderer::impactfx::emitBulletImpact(isCg ? renderer::impactfx::Weapon::Chaingun : renderer::impactfx::Weapon::Pistol,
                                                      from, to, improvedparticles);
-                particle_flare(hudgunorigin(gun, from, to, d), to, 600, PART_STREAK, 0xFFC864, 0.28f);
+                shottracer(isCg ? "machinegun_tracer" : "pistol_tracer", from, to, hudgunorigin(gun, from, to, d), d);
                 if(muzzleflash && d->muzzle.x >= 0)
                 {
                     particle_flare(d->muzzle, d->muzzle, isCg ? 100 : 200, PART_MUZZLE_FLASH1, 0xFFFFFF, isCg ? 2.25f : 1.25f, d);
@@ -773,6 +804,7 @@ namespace game
             case GUN_RIFLE:
                 grass::addImpulse(to, vec(to).sub(from), 28.0f, 1.0f, 600, grass::IMPULSE_BULLET, 0, 0.35f, 0.4f);
                 renderer::impactfx::emitBulletImpact(renderer::impactfx::Weapon::Rifle, from, to, improvedparticles);
+                shottracer("rifle_tracer", from, to, hudgunorigin(gun, from, to, d), d);
                 particle_trail(PART_SMOKE, 500, hudgunorigin(gun, from, to, d), to, 0x404040, 0.6f, 20);
                 if(muzzleflash && d->muzzle.x >= 0)
                 {

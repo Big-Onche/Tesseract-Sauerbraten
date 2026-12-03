@@ -111,6 +111,7 @@ namespace renderer
             int sortjobs = (slots + SORT_TILE - 1)/SORT_TILE + END_BATCHES*DEPTH_BINS;
             sizes[SORT_JOBS] = (SORT_FINAL_STAGE + 1)*sizeof(DispatchCommand) + sortjobs*4*sizeof(uint32_t);
             sizes[STATS] = sizeof(PoolStats);
+            for(int i = TRAIL_HISTORY; i <= TRAIL_SORTED; ++i) sizes[i] = trailbuffersize(Buffer(i));
             GLint binding = 0;
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &binding);
             glGenBuffers_(NUM_BUFFERS, buffers);
@@ -216,6 +217,7 @@ namespace renderer
                 if(!checkerror("Initializing the particle pool")) return false;
             }
 
+            resettrails();
             alive = 0;
             clearemissions();
             resetsimulation();

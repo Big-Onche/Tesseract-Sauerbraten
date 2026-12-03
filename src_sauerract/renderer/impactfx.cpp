@@ -1,6 +1,7 @@
 #include "../engine/engine.h"
 #include "../engine/particlerenderer.h"
 #include "impactfx.h"
+#include "particles/particles.h"
 
 namespace renderer
 {
@@ -47,6 +48,13 @@ namespace renderer
                 if(strstr(name, "metal") || strstr(name, "steel") || strstr(name, "iron") || strstr(name, "copper") ||
                    strstr(name, "rust") || strstr(name, "alum")) return metal;
                 return stone;
+            }
+
+            vec sparkcolor(float heat)
+            {
+                const vec hot(255, 224, 142), orange(255, 144, 45), red(122, 31, 9);
+                heat = clamp(heat, 0.0f, 1.0f);
+                return heat > 0.5f ? vec(orange).lerp(hot, 2*heat - 1) : vec(red).lerp(orange, 2*heat);
             }
 
             struct bulletimpactparticle
@@ -455,11 +463,9 @@ namespace renderer
                         bvec color = bvec::hexcolor(p.color);
                         if(p.kind == IMPACT_SPARK)
                         {
-                            const vec white(255, 250, 197), orange(255, 119, 27), red(95, 9, 3);
-                            float heat = clamp(p.heat*(1-life), 0.0f, 1.0f);
-                            vec tint = heat > 0.5f ? vec(orange).lerp(white, 2*heat-1) : vec(red).lerp(orange, 2*heat);
+                            vec tint = sparkcolor(p.heat*(1 - life));
                             color = bvec(uchar(tint.x), uchar(tint.y), uchar(tint.z));
-                            opacity *= p.heat;
+                            opacity = 1.0f - life*life;
                         }
                         else if(p.kind >= IMPACT_SMOKE)
                         {
@@ -471,7 +477,7 @@ namespace renderer
                         if(T == PT_PART) rotatedparticlequad(p.pos, size, quad, p.rotation);
                         else if(vec().cross(vec(p.tail).sub(camera1->o), vec(p.tail).sub(p.pos)).squaredlen() < 1e-8f)
                             particlequad(p.pos, size, quad);
-                        else particletape(p.pos, p.tail, size, quad);
+                        else particletape(p.pos, p.tail, 4.0f*size, quad);
                         const bvec4 rgba(color.r, color.g, color.b, uchar(clamp(opacity, 0.0f, 1.0f)*255));
                         loopj(4)
                         {
@@ -492,7 +498,8 @@ namespace renderer
 
             struct ImpactRenderers
             {
-                bulletimpactrenderer<PT_TAPE> sparks{"packages/particles/flare.jpg", PT_TAPE|PT_BRIGHT, IMPACT_SPARK, IMPACT_SPARK};
+                bulletimpactrenderer<PT_TAPE> sparks{"<mad:2.0,-0.04><mix:0,0,0,0><mad:0,1>packages/particles/flare.jpg",
+                                                     PT_TAPE|PT_BRIGHT, IMPACT_SPARK, IMPACT_SPARK};
                 bulletfragmentrenderer fragments;
                 bulletimpactrenderer<PT_PART> smoke{"<grey>packages/particles/smoke.png", PT_PART|PT_LERP|PT_SOFT,
                                                     IMPACT_SMOKE, IMPACT_DUST, 0.8f};
@@ -634,6 +641,12 @@ namespace renderer
                         p.drag = spark ? bulletimpactrange(1.5f, 3.1f) : bulletimpactrange(8, 15);
                         p.lifetime = int(spark ? bulletimpactrange(170, 510) : bulletimpactrange(420, smoke ? 1100 : 850));
                         p.color = smoke ? (tinted ? smokecolor : GRAY_IMPACT_SMOKE) : material.dustcolor;
+                        if(spark)
+                        {
+                            vec color = sparkcolor(p.heat).div(255.0f);
+                            if(particles::emitspark("bullet_impact_sparks", p.pos, p.velocity, color, p.size, p.lifetime*0.001f, p.drag,
+                                                    material.restitution, material.friction)) bulletimpactparticles.drop();
+                        }
                     }
                 }
                 renderers.sparks.lastupdate = renderers.smoke.lastupdate = renderers.tintedSmoke.lastupdate = -1;
@@ -757,7 +770,7 @@ namespace renderer
             }
             if(emitImprovedImpact(from, end, strength, shotgun ? 1 : 2)) return;
 
-            particle_splash(PART_SPARK, shotgun ? 20 : 200, 250, end, 0xB49B4B, 0.24f);
+            particle_splash(PART_SPARK, shotgun ? 20 : 200, 250, end, 0xFFC36A, 0.24f, 150, 2, true);
             if(!legacySmoke) return;
             if(shotgun) particle_splash(PART_SMOKE, 2, 750, end, 0x554433, 4.0f, 30, -100);
             else if(weapon == Weapon::Rifle) particle_splash(PART_SMOKE, 4, 1000, end, 0x4A3A3A, 5.0f, 40, -100);

@@ -220,6 +220,7 @@
 		<Unit filename="../renderer/particles/shaders.cpp" />
 		<Unit filename="../renderer/particles/shadows.cpp" />
 		<Unit filename="../renderer/particles/simulation.cpp" />
+		<Unit filename="../renderer/particles/trails.cpp" />
 		<Unit filename="../renderer/particles/sorting.cpp" />
 		<Unit filename="../renderer/pbr.cpp" />
 		<Unit filename="../renderer/reflections.cpp" />

@@ -169,6 +169,19 @@ namespace renderer
             glDepthMask(GL_FALSE);
             glDisable(GL_CULL_FACE);
             glUseProgram_(programs.drawprogram);
+            bool trails = false;
+            for(int batch = first; batch < end && !trails; ++batch) trails = traildrawable(batch);
+            if(trailsavailable())
+            {
+                bindbuffer(SOURCE_BINDING, TRAIL_HISTORY);
+                glUniform1i_(programs.trailrender, 0);
+            }
+            if(trails)
+            {
+                glUniform1f_(programs.traildrawclock, particlesimulationtime());
+                glUniform1i_(programs.traildebug, gpuparticletrailsdebug);
+                glUniform2f_(programs.trailviewport, pass.reduced ? pass.width : vieww, pass.reduced ? pass.height : viewh);
+            }
             deformation.upload(programs.deformationdraw);
             deformation.uploadwind(programs.drawdeformationwind);
             glUniform1i_(programs.drawshadowmasks, deformation.quality && forward && hasshadowmap() && bindshadowmasks());
@@ -214,59 +227,72 @@ namespace renderer
             int lastblend = -1;
             bool lastpremultiplied = false;
             GLuint lasttexture = GLuint(texturebinding);
-            bool timed = illuminated && begintiming(LIGHTING_TIMING);
-            for(int batch = first; batch < end; ++batch)
+            for(int phase = 0; phase <= int(trails); ++phase)
             {
-                int material = visiblebatchmaterial(batch, definitions);
-                if(material < 0) continue;
-                const MaterialDefinition &entry = definitions.materials[material];
-                if(!entry.tex || !entry.tex->id) continue;
-                if(entry.tex->id != lasttexture)
+                if(phase)
                 {
-                    lasttexture = entry.tex->id;
-                    glBindTexture(GL_TEXTURE_2D, lasttexture);
+                    glUniform1i_(programs.trailrender, 1);
+                    glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, buffers[TRAIL_DRAW]);
+                    bindbuffer(DEAD_BINDING, TRAIL_DRAW);
+                    bindbuffer(DEST_BINDING, TRAIL_SORTED);
                 }
-                int mode = drawtex ? LIGHT_UNLIT : lightingmode(entry.gpu);
-                bool premultiplied = mode != LIGHT_UNLIT;
-                if(pass.mode != PARTICLE_WEIGHTED && (int(entry.gpu.blend) != lastblend || premultiplied != lastpremultiplied))
+                TimingPass timer = phase ? TRAIL_TIMING : LIGHTING_TIMING;
+                bool timed = (phase || illuminated) && begintiming(timer);
+                for(int batch = first; batch < end; ++batch)
                 {
-                    lastblend = entry.gpu.blend;
-                    lastpremultiplied = premultiplied;
-                    if(!direct)
+                    if(phase ? !traildrawable(batch) : !particledrawable(batch)) continue;
+                    int material = visiblebatchmaterial(batch, definitions);
+                    if(material < 0) continue;
+                    const MaterialDefinition &entry = definitions.materials[material];
+                    if(!entry.tex || !entry.tex->id ||
+                       (phase && (entry.gpu.lighting > LIGHT_EMISSIVE || entry.gpu.blend == BLEND_MULTIPLY))) continue;
+                    if(entry.tex->id != lasttexture)
                     {
-                        if(lastblend == BLEND_MULTIPLY) glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE);
-                        else if(lastblend == BLEND_ADDITIVE) glBlendFuncSeparatei_(0, GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
-                        else glBlendFuncSeparatei_(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                        lasttexture = entry.tex->id;
+                        glBindTexture(GL_TEXTURE_2D, lasttexture);
                     }
-                    else if(lastblend == BLEND_MULTIPLY)
-                        glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-                    else
+                    int mode = drawtex ? LIGHT_UNLIT : lightingmode(entry.gpu);
+                    bool premultiplied = mode != LIGHT_UNLIT;
+                    if(pass.mode != PARTICLE_WEIGHTED && (int(entry.gpu.blend) != lastblend || premultiplied != lastpremultiplied))
                     {
-                        GLenum destination = lastblend == BLEND_ALPHA ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
-                        GLenum source = premultiplied ? GL_ONE : GL_SRC_ALPHA;
-                        glBlendFuncSeparatei_(0, source, destination, source, destination);
+                        lastblend = entry.gpu.blend;
+                        lastpremultiplied = premultiplied;
+                        if(!direct)
+                        {
+                            if(lastblend == BLEND_MULTIPLY) glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE);
+                            else if(lastblend == BLEND_ADDITIVE) glBlendFuncSeparatei_(0, GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+                            else glBlendFuncSeparatei_(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                        }
+                        else if(lastblend == BLEND_MULTIPLY)
+                            glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+                        else
+                        {
+                            GLenum destination = lastblend == BLEND_ALPHA ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE;
+                            GLenum source = premultiplied ? GL_ONE : GL_SRC_ALPHA;
+                            glBlendFuncSeparatei_(0, source, destination, source, destination);
+                        }
                     }
+                    if(mode >= LIGHT_DIFFUSE)
+                    {
+                        glUniform1i_(programs.uniforms.lightingquality, min(gpuparticleslightingquality, int(entry.gpu.lightquality)));
+                        if(entry.thicknesstex)
+                        {
+                            glActiveTexture_(GL_TEXTURE10);
+                            glBindTexture(GL_TEXTURE_2D, entry.thicknesstex->id);
+                        }
+                        if(entry.normaltex)
+                        {
+                            glActiveTexture_(GL_TEXTURE11);
+                            glBindTexture(GL_TEXTURE_2D, entry.normaltex->id);
+                        }
+                        glActiveTexture_(GL_TEXTURE0);
+                    }
+                    glUniform1i_(programs.uniforms.lightingmode, mode);
+                    glUniform1i_(programs.uniforms.batch, batch);
+                    glDrawArraysIndirect_(GL_TRIANGLES, reinterpret_cast<const void *>(size_t(batch) * sizeof(DrawCommand)));
                 }
-                if(mode >= LIGHT_DIFFUSE)
-                {
-                    glUniform1i_(programs.uniforms.lightingquality, min(gpuparticleslightingquality, int(entry.gpu.lightquality)));
-                    if(entry.thicknesstex)
-                    {
-                        glActiveTexture_(GL_TEXTURE10);
-                        glBindTexture(GL_TEXTURE_2D, entry.thicknesstex->id);
-                    }
-                    if(entry.normaltex)
-                    {
-                        glActiveTexture_(GL_TEXTURE11);
-                        glBindTexture(GL_TEXTURE_2D, entry.normaltex->id);
-                    }
-                    glActiveTexture_(GL_TEXTURE0);
-                }
-                glUniform1i_(programs.uniforms.lightingmode, mode);
-                glUniform1i_(programs.uniforms.batch, batch);
-                glDrawArraysIndirect_(GL_TRIANGLES, reinterpret_cast<const void *>(size_t(batch) * sizeof(DrawCommand)));
+                endtiming(timer, timed);
             }
-            endtiming(LIGHTING_TIMING, timed);
 
             if(direct)
             {

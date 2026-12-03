@@ -10,6 +10,7 @@ namespace renderer
         static const char * const sourcenames[] =
         {
             "shared", "initialize", "emit", "prepare", "simulate", "drawcommands", "scatter", "sort", "shadowcull", "shadowfilter",
+            "trailreset", "trailcollect", "trailprefix", "trailscatter",
             "vertex", "fragment", "collisiondebugvertex", "collisiondebugfragment", "lighting", "shadowvertex", "shadowfragment",
             "shadowdebugvertex", "shadowdebugfragment", "shadowmaskvertex", "shadowmaskfragment", "scenedepth", "depthreduce", "composition",
             "distortionfragment", "distortionreconstruct", "distortionresolve"
@@ -44,8 +45,10 @@ namespace renderer
 
         bool detail::compileprograms()
         {
-            loopi(SCENE_DEPTH_SOURCE) if(!sources[i] || !sources[i][0])
+            loopi(SCENE_DEPTH_SOURCE)
             {
+                if(!trailsavailable() && i >= FIRST_KERNEL_SOURCE + TRAIL_RESET && i < VERTEX_SOURCE) continue;
+                if(sources[i] && sources[i][0]) continue;
                 conoutf(CON_ERROR, "[GPU Particles] Missing shader stage %s", sourcenames[i]);
                 return false;
             }
@@ -62,12 +65,18 @@ namespace renderer
                          (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY) |
                          (1u << PART_HAZE_NOISE) | (1u << PART_HAZE_MUZZLE_FLASH),
                          MAX_COLLISION_EVENTS, SORT_TILE, SORT_FINAL_STAGE, PART_HAZE_NOISE, PART_HAZE_MUZZLE_FLASH, MAX_DISTORTION_OWNERS);
+            char traildefines[160];
+            formatstring(traildefines, "#define PARTICLE_TRAIL_PASS\n#define TRAIL_SAMPLES %d\n#define TRAIL_BINDING %d\n"
+                                      "#define TRAIL_DEBUG_MILLIS %d\n", gpuparticletrailsegments + 1, TRAIL_BINDING, TRAIL_DEBUG_MILLIS);
             loopi(NUM_KERNELS)
             {
+                if(i >= TRAIL_RESET && !trailsavailable()) continue;
                 if(i == SHADOW_FILTER && !glBindImageTexture_) continue;
                 int source = FIRST_KERNEL_SOURCE + i;
                 const char *worlddefines = i == SIMULATE && worldcollisionsavailable() ? "#define WORLD_COLLISION 1\n" : "";
-                const char *parts[] = { computeversion, defines, worlddefines, sources[SHARED_SOURCE], sources[source] };
+                const char *trail = trailsavailable() && (i == SPAWN || i == SIMULATE || i >= TRAIL_RESET) ? traildefines : "";
+                const char *list = i >= TRAIL_RESET ? "#define PARTICLE_TRAIL_LIST\n" : "";
+                const char *parts[] = { computeversion, defines, worlddefines, trail, list, sources[SHARED_SOURCE], sources[source] };
                 programs.kernels[i] = compilecomputeprogram(sourcenames[source], parts, sizeof(parts) / sizeof(parts[0]));
                 if(!programs.kernels[i]) return false;
             }
@@ -75,14 +84,28 @@ namespace renderer
             const char *vertexversion = glcomputeversion >= 430 ? "#version 430\n" :
                 "#version 420\n#extension GL_ARB_shader_storage_buffer_object : require\n";
             const char *particledefines = "#define PARTICLE_DEFORMATION_PASS\n#define PARTICLE_TEXTURE_SHADOWS\n";
-            const char *vertex[] = { vertexversion, defines, particledefines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE],
-                                     sources[VERTEX_SOURCE] };
+            const char *vertex[] = { vertexversion, defines, particledefines, trailsavailable() ? traildefines : "",
+                                     trailsavailable() ? "#define PARTICLE_TRAIL_VERTEX\n" : "",
+                                     sources[SHARED_SOURCE], sources[LIGHTING_SOURCE], sources[VERTEX_SOURCE] };
             const char *fragment[] = { vertexversion, defines, particledefines, "#define PARTICLE_TRANSPARENCY_PASS\n",
+                                       trailsavailable() ? "#define PARTICLE_TRAIL_FRAGMENT\n" : "",
                                        sources[SHARED_SOURCE], sources[LIGHTING_SOURCE], sources[FRAGMENT_SOURCE] };
             programs.drawprogram =
                 compilerawgraphicsprogram("gpuparticle_billboards", vertex, sizeof(vertex) / sizeof(vertex[0]),
                                           fragment, sizeof(fragment) / sizeof(fragment[0]));
             if(!programs.drawprogram) return false;
+            if(trailsavailable())
+            {
+                programs.trailspawnclock = glGetUniformLocation_(programs.kernels[SPAWN], "trailClock");
+                programs.trailsimclock = glGetUniformLocation_(programs.kernels[SIMULATE], "trailClock");
+                programs.trailreset = glGetUniformLocation_(programs.kernels[TRAIL_RESET], "resetTrailPool");
+                programs.trailcollectdebug = glGetUniformLocation_(programs.kernels[TRAIL_COLLECT], "trailDebug");
+                programs.trailcollectclock = glGetUniformLocation_(programs.kernels[TRAIL_COLLECT], "trailClock");
+                programs.traildrawclock = glGetUniformLocation_(programs.drawprogram, "trailClock");
+                programs.trailrender = glGetUniformLocation_(programs.drawprogram, "trailRender");
+                programs.traildebug = glGetUniformLocation_(programs.drawprogram, "trailDebug");
+                programs.trailviewport = glGetUniformLocation_(programs.drawprogram, "trailViewport");
+            }
             GLint previousprogram = 0;
             glGetIntegerv(GL_CURRENT_PROGRAM, &previousprogram);
             glUseProgram_(programs.drawprogram);

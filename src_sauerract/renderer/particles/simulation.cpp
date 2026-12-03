@@ -17,6 +17,7 @@ namespace renderer
             submitted = false;
             lastupdate = lastmillis;
             simulationtime = 0;
+            resettraillifetimes();
             memset(batchuntil, 0, sizeof(batchuntil));
             memset(batchinstant, 0, sizeof(batchinstant));
         }
@@ -31,9 +32,14 @@ namespace renderer
             return submitted;
         }
 
-        bool detail::drawable(int batch)
+        bool detail::particledrawable(int batch)
         {
             return batchinstant[batch] || batchuntil[batch] > simulationtime;
+        }
+
+        bool detail::drawable(int batch)
+        {
+            return particledrawable(batch) || traildrawable(batch);
         }
 
         float detail::particlesimulationtime()
@@ -60,6 +66,7 @@ namespace renderer
             glUseProgram_(programs.kernels[SIMULATE]);
             glUniform1i_(programs.uniforms.simulateside, aliveside());
             glUniform1f_(programs.uniforms.deltatime, deltatime);
+            if(trailsavailable()) glUniform1f_(programs.trailsimclock, particlesimulationtime());
             glUniform4f_(programs.deformationsimulate, float(deformationquality()), 0, 0, 0);
             glUniform3f_(programs.uniforms.sortcamera, camera1->o.x, camera1->o.y, camera1->o.z);
             glUniform3f_(programs.uniforms.sortdirection, camdir.x, camdir.y, camdir.z);
@@ -119,7 +126,8 @@ namespace renderer
 
             const auto &buffers = buffernames();
             const int side = aliveside();
-            ProgramBindings previous(worldcollisionsavailable() ? WORLD_BINDINGS : NUM_BINDINGS);
+            ProgramBindings previous(trailsavailable() ? TRAIL_BINDINGS : worldcollisionsavailable() ? WORLD_BINDINGS : NUM_BINDINGS);
+            if(trailsavailable()) bindbuffer(TRAIL_BINDING, TRAIL_HISTORY);
             bindbuffer(POOL_BINDING, POOL);
             bindbuffer(SOURCE_BINDING, Buffer(ALIVE_A + side));
             bindbuffer(DEST_BINDING, Buffer(ALIVE_A + (1 - side)));
@@ -144,11 +152,12 @@ namespace renderer
             swapalivebuffers();
 
             sortbatches();
+            if(trailsavailable()) updatetrails();
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, GLuint(dispatchbinding));
             collectcollisionstats();
 
             submitted = false;
-            loopi(END_BATCHES) if(batchinstant[i] || batchuntil[i] > simulationtime) { submitted = true; break; }
+            loopi(END_BATCHES) if(drawable(i)) { submitted = true; break; }
         }
     }
 }

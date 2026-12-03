@@ -52,6 +52,7 @@ namespace renderer
             cleanuptransparency();
             cleanupdistortion();
             releasepool();
+            disabletrails();
             releaseprograms();
             releaseshadows();
             releaselighting();
@@ -90,11 +91,28 @@ namespace renderer
 
             configurepool(limits);
             configurecollisions(limits);
-            if(!compileprograms()) return fail("Could not compile or link the particle shaders");
+            configuretrails(limits);
+            if(!compileprograms())
+            {
+                if(!trailsavailable()) return fail("Could not compile or link the particle shaders");
+                releaseprograms();
+                disabletrails();
+                if(!compileprograms()) return fail("Could not compile or link the particle shaders");
+                conoutf(CON_WARN, "[GPU Particles] Trail shaders unavailable. Running the GPU backend without trails.");
+            }
             if(!createvao()) return fail("Could not create the billboard VAO");
             if(!ensuredefinitions()) return fail("Could not load particle definitions");
             if(!ensurematerialtextures()) return fail("Could not load particle textures");
-            if(!allocatepool(limits.capacity)) return fail("Could not allocate the particle pool");
+            if(!allocatepool(limits.capacity))
+            {
+                if(!trailsavailable()) return fail("Could not allocate the particle pool");
+                releasepool();
+                releaseprograms();
+                configurepool(limits);
+                disabletrails();
+                if(!compileprograms() || !allocatepool(limits.capacity)) return fail("Could not allocate the particle pool");
+                conoutf(CON_WARN, "[GPU Particles] Trail pool allocation failed. Running the GPU backend without trails.");
+            }
             if(!uploaddefinitions(currentdefinitions())) return fail("Could not upload particle definitions");
             if(!resetpool(limits.capacity)) return fail("Could not initialize the particle pool");
 

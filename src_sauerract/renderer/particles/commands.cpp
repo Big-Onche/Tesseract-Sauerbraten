@@ -11,6 +11,17 @@ namespace renderer
         VARFP(gpuparticles, 0, 0, 1, reinitialize());
         VARFP(gpuparticlesmax, MIN_CAPACITY, 262144, MAX_PARTICLE_CAPACITY, { if(gpuparticles) reinitialize(); });
 
+        // Trails
+        VARFP(gpuparticletrails, 0, 1, 1, { if(gpuparticles) reinitialize(); });
+        VARFP(gpuparticletrailsmax, 256, 16384, 262144, { if(gpuparticles) reinitialize(); });
+        VARFP(gpuparticletrailsegments, 2, 16, 64, { if(gpuparticles) reinitialize(); });
+        VARP(gpuparticletracers, 0, 1, 1);
+        FVARP(gpuparticletracerspeedscale, 0.1f, 1.0f, 10.0f);
+        FVARP(gpuparticletracerstrength, 0.0f, 1.0f, 4.0f);
+        FVARP(gpuparticletracerchance, 0.0f, 1.0f, 1.0f);
+        VAR(gpuparticletrailsdebug, 0, 0, 4);
+        ICOMMAND(gpuparticletrailsstats, "", (), requesttrailstats());
+
         // Physics simulation
         VARP(gpuphysics, 0, 1, 1);
         VARP(gpuphysicshz, 30, 60, 240);

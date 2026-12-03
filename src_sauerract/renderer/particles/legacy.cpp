@@ -54,7 +54,7 @@ namespace renderer
         static unsigned long long legacyoverflow = 0;
 
         bool emitlegacy(int type, const vec &origin, const vec &direction, int fade, int color, float size, int gravity, int age, int icon,
-                        physent *owner)
+                        physent *owner, bool trail, float opacity)
         {
             if(!initialized() || type < 0 || type > PART_LENS_FLARE) return false;
             const Definitions &definitions = currentdefinitions();
@@ -90,12 +90,14 @@ namespace renderer
                 request.color[2] = tint.b / 255.0f;
             }
             request.gravity = float(gravity);
+            request.angles[0] = opacity; // Legacy rotation comes from the atlas flags.
             request.size = size;
             request.age = age * 0.001f;
             request.lifetime = max(fade, 1) * 0.001f;
             request.material = definitions.emitters[id].material;
             request.flags = uint32_t(id | (type << 6) | (random << 13)) | LEGACY;
             request.padding[0] = uint32_t(lastmillis);
+            request.padding[2] = trail && fade > 5 && trailsavailable() && definitions.emitters[id].gpu.trail ? 1u : 0u;
             if(legacy.randommask == 0x7F || legacy.randommask == (0x1F << 2)) request.flags |= ROTATE;
             if(type == PART_HAZE_MUZZLE_FLASH && owner) request.padding[1] = trackdistortionowner(owner, fade);
             if(fade <= 5) request.flags |= INSTANT;
