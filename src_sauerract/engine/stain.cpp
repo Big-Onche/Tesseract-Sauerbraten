@@ -28,6 +28,44 @@ enum
 VARFP(maxstaintris, 1, 2048, 16384, initstains());
 VARMP(stainfade, 1, 15, 60, 1000);
 VAR(dbgstain, 0, 0, 1);
+VARP(decalpom, 0, 0, 1);
+FVARP(decalpomscale, 0.0f, 0.1f, 0.15f);
+VARP(decalpomminsteps, 2, 8, 64);
+VARP(decalpommaxsteps, 2, 24, 64);
+VARP(decalpomdistance, 1, 256, 10000);
+VARP(decalpomshadow, 0, 0, 1);
+
+struct stainpommaterial
+{
+    const char *path;
+    float surfaceheight;
+    Texture *diffuse, *height, *normal, *alpha;
+
+    stainpommaterial(const char *path, float surfaceheight)
+        : path(path), surfaceheight(surfaceheight), diffuse(NULL), height(NULL), normal(NULL), alpha(NULL)
+    {}
+
+    void preload()
+    {
+        if(!path || glslversion < 130) return;
+        // The diffuse map supplies coverage unless a separate red-channel alpha map is present.
+        defformatstring(name, "%s.png", path);
+        diffuse = textureload(name, 3, true, false);
+        formatstring(name, "%s_height.png", path);
+        height = textureload(name, 3, true, false);
+        if(diffuse == notexture || height == notexture) return;
+        formatstring(name, "%s_normal.png", path);
+        normal = textureload(name, 3, true, false);
+        formatstring(name, "%s_alpha.png", path);
+        alpha = textureload(name, 3, true, false);
+    }
+
+    bool available() const
+    {
+        return diffuse && diffuse != notexture && diffuse->id && height && height != notexture && height->id &&
+               ((diffuse->type&Texture::ALPHA) || (alpha && alpha != notexture && alpha->id));
+    }
+};
 
 struct stainbuffer
 {
@@ -178,14 +216,16 @@ struct stainrenderer
     const char *texname;
     int flags, fadeintime, fadeouttime, timetolive;
     Texture *tex;
+    stainpommaterial pom;
     staininfo *stains;
     int maxstains, startstain, endstain;
     stainbuffer verts[NUMSTAINBUFS];
 
-    stainrenderer(const char *texname, int flags = 0, int fadeintime = 0, int fadeouttime = 1000, int timetolive = -1)
+    stainrenderer(const char *texname, int flags = 0, int fadeintime = 0, int fadeouttime = 1000, int timetolive = -1,
+                  const char *pompath = NULL, float pomsurfaceheight = 1.0f)
         : texname(texname), flags(flags),
           fadeintime(fadeintime), fadeouttime(fadeouttime), timetolive(timetolive),
-          tex(NULL),
+          tex(NULL), pom(pompath, pomsurfaceheight),
           stains(NULL), maxstains(0), startstain(0), endstain(0),
           stainu(0), stainv(0)
     {
@@ -213,6 +253,7 @@ struct stainrenderer
     void preload()
     {
         tex = textureload(texname, 3);
+        if(usegbuffer() && !(flags&SF_RND4)) pom.preload();
     }
 
     int totalstains()
@@ -368,8 +409,49 @@ struct stainrenderer
         loopi(NUMSTAINBUFS) verts[i].cleanup();
     }
 
+    bool renderpom(int sbuf)
+    {
+        if(!decalpom || !decalpomscale || !pom.available()) return false;
+        Shader *shader = lookupshaderbyname("pomstain");
+        if(shader && sbuf == STAINBUF_TRANSPARENT) shader = shader->getvariant(0, 0);
+        if(!shader || !shader->loaded()) return false;
+
+        const bool transparent = sbuf == STAINBUF_TRANSPARENT,
+                   hasnormal = pom.normal && pom.normal != notexture && pom.normal->id,
+                   hasalpha = pom.alpha && pom.alpha != notexture && pom.alpha->id;
+        maskgbuffer(transparent ? "cng" : "cn");
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        shader->set();
+
+        const float colorscale = flags&SF_SATURATE ? 2*ldrscale : ldrscale;
+        LOCALPARAMF(colorscale, colorscale, colorscale, colorscale, 1);
+        LOCALPARAMF(pomparams, decalpomscale, decalpomdistance, decalpomminsteps, max(decalpomminsteps, decalpommaxsteps));
+        LOCALPARAMF(pommaps, pom.surfaceheight, hasnormal ? 1 : 0, hasalpha ? 1 : 0, 0);
+        LOCALPARAMF(pomtexel, 1.0f/pom.height->w, 1.0f/pom.height->h, 1.0f/pom.diffuse->w, 1.0f/pom.diffuse->h);
+
+        const vec &lightdir = getdirectionallightdir();
+        const float shadow = decalpomshadow && !(editmode && fullbright) && !getdirectionallightcolor().iszero() ?
+                             min(getdirectionallightscale(), 1.0f)*getdirectionallightvisibility() : 0.0f;
+        LOCALPARAMF(pomlight, lightdir.x, lightdir.y, lightdir.z, shadow);
+
+        glActiveTexture_(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, hasalpha ? pom.alpha->id : pom.diffuse->id);
+        glActiveTexture_(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, hasnormal ? pom.normal->id : pom.height->id);
+        glActiveTexture_(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, pom.height->id);
+        glActiveTexture_(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, pom.diffuse->id);
+
+        verts[sbuf].render();
+        maskgbuffer(transparent ? "cg" : "c");
+        return true;
+    }
+
     void render(int sbuf)
     {
+        if(renderpom(sbuf)) return;
+
         float colorscale = 1, alphascale = 1;
         if(flags&SF_OVERBRIGHT)
         {
@@ -436,6 +518,7 @@ struct stainrenderer
         staintangent = vec(dir.z, -dir.x, dir.y);
         staintangent.project(dir);
 #endif
+        if(pom.path && staintangent.squaredlen() < 1e-8f) staintangent.orthogonal(dir);
         if(flags&SF_ROTATE) staintangent.rotate(sincos360[rnd(360)], dir);
         staintangent.normalize();
         stainbitangent.cross(staintangent, dir);
@@ -748,7 +831,8 @@ stainrenderer stains[] =
 {
     stainrenderer("<grey>packages/stain/blood.png", SF_RND4|SF_ROTATE|SF_INVMOD),
     stainrenderer("<grey>packages/stain/scorch.png", SF_ROTATE, 500),
-    stainrenderer("<grey>packages/stain/bullet.png", SF_ROTATE|SF_OVERBRIGHT, 0),
+    stainrenderer("<grey>packages/stain/bullet.png", SF_ROTATE|SF_OVERBRIGHT, 0, 1000, -1,
+                  "sauerract/packages/decals/bullet_hole", 235.0f/255.0f),
 };
 
 void initstains()
