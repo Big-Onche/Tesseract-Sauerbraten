@@ -9,8 +9,8 @@ namespace renderer
     {
         using namespace detail;
 
-        VARFP(gpuparticlesoit, 0, 1, 1, cleanuptransparency());
-        FVARFP(gpuparticlesrenderscale, 0.25f, 1.0f, 1.0f, { cleanuptransparency(); cleanupdistortion(); });
+        VARFP(gpuparticlesoit, 0, 0, 1, cleanuptransparency());
+        FVARFP(gpuparticlesrenderscale, 0.25f, 0.5f, 1.0f, { cleanuptransparency(); cleanupdistortion(); });
         VARP(gpuparticlesdepthaware, 0, 1, 1);
         FVARP(gpuparticlesdepththreshold, 0.001f, 1.0f, 16.0f);
         VARP(gpuparticlesupsamplingquality, 0, 2, 2);

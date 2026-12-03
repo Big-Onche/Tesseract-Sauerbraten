@@ -17,6 +17,7 @@ namespace renderer
         static int lighttilesx, lighttilesy, tilesstride, lighttexrows;
         static std::vector<Light> framelights;
         static std::vector<vec4> lightdata;
+        static std::vector<std::vector<ushort>> lightoverflow;
 
         int detail::lightingmode(const GPUMaterial &material)
         {
@@ -32,17 +33,41 @@ namespace renderer
             int y1 = clamp(int(floorf((bounds.y*0.5f + 0.5f)*viewh / LIGHT_TILE)), 0, lighttilesy - 1);
             int x2 = clamp(int(floorf((bounds.z*0.5f + 0.5f)*vieww / LIGHT_TILE)), 0, lighttilesx - 1);
             int y2 = clamp(int(floorf((bounds.w*0.5f + 0.5f)*viewh / LIGHT_TILE)), 0, lighttilesy - 1);
-            bool added = false;
+            const ushort index = ushort(framelights.size());
             for(int y = y1; y <= y2; ++y) for(int x = x1; x <= x2; ++x)
             {
-                vec4 *tile = &lightdata[(y*lighttilesx + x)*tilesstride];
-                int count = int(tile[0].x);
-                if(count >= gpuparticlesmaxlights) continue;
-                tile[1 + count/4][count%4] = float(framelights.size());
-                tile[0].x = float(count + 1);
-                added = true;
+                const int tileindex = y*lighttilesx + x;
+                vec4 *tile = &lightdata[tileindex*tilesstride];
+                const int count = int(tile[0].y);
+                if(count < gpuparticlesmaxlights)
+                {
+                    tile[1 + count/4][count%4] = index;
+                    tile[0].y = float(count + 1);
+                }
+                else lightoverflow[tileindex].push_back(index);
+                tile[0].x += 1;
             }
-            if(added) framelights.push_back(light);
+            framelights.push_back(light);
+        }
+
+        static void packlightoverflow()
+        {
+            const size_t limit = min(size_t(hwtexsize)*LIGHT_TEXTURE_WIDTH, size_t(1) << 24);
+            for(size_t i = 0; i < lightoverflow.size(); ++i)
+            {
+                const auto &overflow = lightoverflow[i];
+                if(overflow.empty()) continue;
+                const size_t start = lightdata.size(), texels = (overflow.size() + 3)/4;
+                if(start + texels > limit)
+                {
+                    // This tile can still shade from the full frame list using the usual per-light range tests.
+                    lightdata[i*tilesstride] = vec4(float(framelights.size()), 0, -1, 0);
+                    continue;
+                }
+                lightdata[i*tilesstride].z = float(start);
+                lightdata.resize(start + texels, vec4(0, 0, 0, 0));
+                for(size_t j = 0; j < overflow.size(); ++j) lightdata[start + j/4][j%4] = overflow[j];
+            }
         }
 
         size_t detail::lightingbytes()
@@ -76,15 +101,22 @@ namespace renderer
             lighttilesx = max((vieww + LIGHT_TILE - 1)/LIGHT_TILE, 1);
             lighttilesy = max((viewh + LIGHT_TILE - 1)/LIGHT_TILE, 1);
             tilesstride = 1 + (gpuparticlesmaxlights + 3)/4;
-            int tiletexels = lighttilesx*lighttilesy*tilesstride;
-            if(wantsforward) lightdata.assign(tiletexels, vec4(0, 0, 0, 0));
+            const int tilecount = lighttilesx*lighttilesy, tiletexels = tilecount*tilesstride;
+            if(wantsforward)
+            {
+                lightdata.assign(tiletexels, vec4(0, 0, 0, 0));
+                lightoverflow.resize(tilecount);
+                for(auto &overflow : lightoverflow) overflow.clear();
+            }
             collectlighting(wantsforward, wantscasters && gpuparticleshadowquality == 3 && gpuparticleshadowmaxlights > 0);
             if(wantsforward && !framelights.empty())
             {
                 constexpr int fields = sizeof(Light)/sizeof(vec4);
-                int rows = (tiletexels + int(framelights.size())*fields + LIGHT_TEXTURE_WIDTH - 1)/LIGHT_TEXTURE_WIDTH;
-                lightdata.resize(rows*LIGHT_TEXTURE_WIDTH, vec4(0, 0, 0, 0));
+                lightdata.resize(tiletexels + framelights.size()*fields);
                 memcpy(lightdata.data() + tiletexels, framelights.data(), framelights.size()*sizeof(Light));
+                packlightoverflow();
+                const int rows = int((lightdata.size() + LIGHT_TEXTURE_WIDTH - 1)/LIGHT_TEXTURE_WIDTH);
+                lightdata.resize(rows*LIGHT_TEXTURE_WIDTH, vec4(0, 0, 0, 0));
                 ProfileGPU profile(PROFILE_LIGHT_UPLOAD);
                 GLint binding = 0;
                 glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
