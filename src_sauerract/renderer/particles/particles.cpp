@@ -57,6 +57,7 @@ namespace renderer
             releaseprograms();
             releaseshadows();
             releaselighting();
+            releasedeformationnoise();
             releasequeries();
             releasevao();
             clearemissions();

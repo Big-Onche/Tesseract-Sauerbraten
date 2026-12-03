@@ -199,7 +199,7 @@ namespace renderer
             basis.identity();
             GLOBALPARAM(particleShadowBasis, basis);
             GLOBALPARAMF(particleShadowDepth, 0, 0);
-            GLOBALPARAMF(particleShadowSampling, 0, 0);
+            GLOBALPARAMF(particleShadowSampling, 0, 0, 0);
             GLOBALPARAMF(particleShadowSettings, 0, 0, 0, 0);
             GLOBALPARAMV(particleShadowSun, zero, MAX_SUN_SHADOWS);
             GLOBALPARAMV(particleShadowLocalA, zero, 8);
@@ -216,7 +216,7 @@ namespace renderer
             bool active = hasshadowmap();
             GLOBALPARAMF(particleShadowSettings, active ? shadowsettingslices : 0, 1.0f / max(shadowlayers, 1), shadowfilteroffset,
                          active ? locals : 0);
-            GLOBALPARAMF(particleShadowSampling, shadowres, gpuparticleshadowfilter);
+            GLOBALPARAMF(particleShadowSampling, shadowres, gpuparticleshadowfilter, gpuparticleshadowquality);
             glActiveTexture_(GL_TEXTURE15);
             glBindTexture(GL_TEXTURE_3D, active ? shadowtexture : 0);
         }

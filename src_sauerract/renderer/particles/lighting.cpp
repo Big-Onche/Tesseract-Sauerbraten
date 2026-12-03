@@ -11,13 +11,14 @@ namespace renderer
 
         static constexpr int LIGHT_TILE = 64, LIGHT_TEXTURE_WIDTH = 256, MAX_FRAME_LIGHTS = 4096;
         static_assert(sizeof(Light) == 10 * sizeof(vec4), "Invalid particle light texture layout");
+        static_assert(MAX_FRAME_LIGHTS <= (1 << 12), "Particle tile entries reserve 12 bits for the light index");
 
         static GLuint lighttexture = 0;
         static bool lightsactive, wantsforward;
         static int lighttilesx, lighttilesy, tilesstride, lighttexrows;
         static std::vector<Light> framelights;
         static std::vector<vec4> lightdata;
-        static std::vector<std::vector<ushort>> lightoverflow;
+        static std::vector<std::vector<uint>> lightoverflow;
 
         int detail::lightingmode(const GPUMaterial &material)
         {
@@ -26,14 +27,22 @@ namespace renderer
             return material.lighting;
         }
 
-        void addlight(const Light &light, const vec4 &bounds)
+        static uint lightdepthbin(float depth)
+        {
+            return uint(clamp(int(4.0f*log2f(max(depth, 1.0f))), 0, 63));
+        }
+
+        void addlight(const Light &light, const vec4 &bounds, const vec &origin, float radius)
         {
             if(!wantsforward || framelights.size() >= MAX_FRAME_LIGHTS) return;
             int x1 = clamp(int(floorf((bounds.x*0.5f + 0.5f)*vieww / LIGHT_TILE)), 0, lighttilesx - 1);
             int y1 = clamp(int(floorf((bounds.y*0.5f + 0.5f)*viewh / LIGHT_TILE)), 0, lighttilesy - 1);
             int x2 = clamp(int(floorf((bounds.z*0.5f + 0.5f)*vieww / LIGHT_TILE)), 0, lighttilesx - 1);
             int y2 = clamp(int(floorf((bounds.w*0.5f + 0.5f)*viewh / LIGHT_TILE)), 0, lighttilesy - 1);
-            const ushort index = ushort(framelights.size());
+            const float center = vec(origin).sub(camera1->o).dot(camdir);
+            const float extent = radius + 1e-4f*(abs(center) + radius + 1.0f);
+            // A float stores the 12-bit index and both 6-bit depth bounds exactly.
+            const uint entry = uint(framelights.size()) | (lightdepthbin(center - extent) << 12) | (lightdepthbin(center + extent) << 18);
             for(int y = y1; y <= y2; ++y) for(int x = x1; x <= x2; ++x)
             {
                 const int tileindex = y*lighttilesx + x;
@@ -41,10 +50,10 @@ namespace renderer
                 const int count = int(tile[0].y);
                 if(count < gpuparticlesmaxlights)
                 {
-                    tile[1 + count/4][count%4] = index;
+                    tile[1 + count/4][count%4] = float(entry);
                     tile[0].y = float(count + 1);
                 }
-                else lightoverflow[tileindex].push_back(index);
+                else lightoverflow[tileindex].push_back(entry);
                 tile[0].x += 1;
             }
             framelights.push_back(light);
@@ -169,7 +178,7 @@ namespace renderer
                 { "csmmatrix", 9, cascades > 0 }, { "csmtc", 4, cascades }, { "csmoffset", 3, cascades }, { "csmz", 2, cascades > 0 },
                 { "shadowatlasscale", 2, 1 }, { "rhtc", 4, hints }, { "rhbounds", 1, hints > 0 }, { "giscale", 1, hints > 0 },
                 { "skylightcolor", 3, hints > 0 }, { "particleShadowBasis", 9, 1 }, { "particleShadowDepth", 2, 1 },
-                { "particleShadowSettings", 4, 1 }, { "particleShadowSampling", 2, 1 }, { "particleShadowSun", 4, MAX_SUN_SHADOWS },
+                { "particleShadowSettings", 4, 1 }, { "particleShadowSampling", 3, 1 }, { "particleShadowSun", 4, MAX_SUN_SHADOWS },
                 { "particleShadowLocalA", 4, 8 }, { "particleShadowLocalB", 4, 8 }
             };
             for(const auto &p : params)
@@ -189,6 +198,7 @@ namespace renderer
             glUniform2f_(programs.uniforms.viewport, vieww, viewh);
             glUniform4f_(glGetUniformLocation_(programs.drawprogram, "particleGrid"), lighttilesx, lighttilesy, lightsactive ? tilesstride : 0,
                          lighttilesx*lighttilesy*tilesstride);
+            glUniform3f_(glGetUniformLocation_(programs.drawprogram, "particleLightDepthDirection"), camdir.x, camdir.y, camdir.z);
             glUniform4f_(glGetUniformLocation_(programs.drawprogram, "particleLightingSettings"), cascades, hints, filter, rectangle);
             glUniform1i_(glGetUniformLocation_(programs.drawprogram, "particleLightingDebug"), gpuparticleslightingdebug);
             glUniform1i_(glGetUniformLocation_(programs.drawprogram, "particleSelfShadows"), gpuparticleselfshadows && gpuparticleshadowquality >= 2);

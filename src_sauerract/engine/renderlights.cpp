@@ -2995,7 +2995,7 @@ void renderer::particles::collectlighting(bool forward, bool local)
             const vec4 zero(0, 0, 0, 0);
             Light light = { p.position, p.color, p.secondary, p.attenuation, l.spot ? p.spot : zero, l.shadowmap >= 0 ? p.shadow : zero,
                             l.shadowmap >= 0 ? vec4(p.shadowoffset.x, p.shadowoffset.y, 1, 0) : zero, p.emitter, p.emitterx, p.emittery };
-            addlight(light, vec4(l.sx1, l.sy1, l.sx2, l.sy2));
+            addlight(light, vec4(l.sx1, l.sy1, l.sx2, l.sy2), l.o, l.radius);
         }
         if(local && l.shadowmap >= 0) addlocalshadow(l.o, l.radius, l.dir, l.spot, p.shadowoffset);
     }

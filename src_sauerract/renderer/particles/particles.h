@@ -28,7 +28,7 @@ namespace renderer
         };
         void preparelighting();
         void collectlighting(bool forward, bool local);
-        void addlight(const Light &light, const vec4 &bounds);
+        void addlight(const Light &light, const vec4 &bounds, const vec &origin, float radius);
         void addsunshadow(int split, const matrix3 &basis, const vec &center, const vec &bounds);
         void addlocalshadow(const vec &origin, float radius, const vec &direction, int spot, const vec2 &atlas);
         void initshadowglobals();
@@ -552,6 +552,7 @@ namespace renderer
 
             bool createvao();
             void releasevao();
+            void releasedeformationnoise();
             GLuint particlevao();
             enum ParticleAttachment { PARTICLE_COLOR, PARTICLE_REVEAL, PARTICLE_EMISSION, PARTICLE_DEPTH_MOMENT, PARTICLE_FILTER, NUM_ATTACHMENTS };
             enum ParticleTransparencyMode { PARTICLE_DIRECT, PARTICLE_CONVENTIONAL, PARTICLE_WEIGHTED };

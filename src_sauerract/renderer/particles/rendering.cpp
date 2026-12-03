@@ -11,6 +11,7 @@ namespace renderer
         using namespace detail;
 
         static GLuint vao = 0;
+        static GLuint deformationnoise = 0;
 
         bool detail::createvao()
         {
@@ -46,15 +47,46 @@ namespace renderer
             return gpuparticlesdeformation && gpuparticlesdeformationscale > 0 ? gpuparticlesdeformationquality : 0;
         }
 
+        static void loaddeformationnoise()
+        {
+            ImageData source;
+            if(!loadtexturedata("packages/noise/grass_wind.jpg", source, false) || !source.data || source.compressed) return;
+
+            ImageData packed(source.w, source.h, 2);
+            // Shift the second channel by whole texels so both streams share a bilinear fetch.
+            const int dx = int(0.371f*source.w + 0.5f), dy = int(0.617f*source.h + 0.5f);
+            loop(y, source.h)
+            {
+                const uchar *row = source.data + y*source.pitch;
+                const uchar *shifted = source.data + ((y + dy)%source.h)*source.pitch;
+                uchar *dest = packed.data + y*packed.pitch;
+                loop(x, source.w)
+                {
+                    dest[2*x] = row[x*source.bpp];
+                    dest[2*x + 1] = shifted[((x + dx)%source.w)*source.bpp];
+                }
+            }
+            glGenTextures(1, &deformationnoise);
+            createtexture(deformationnoise, packed.w, packed.h, packed.data, 0, 1, GL_RG8, GL_TEXTURE_2D, 0, 0, packed.pitch,
+                          false, GL_RG);
+            if(!checkerror("Creating the particle deformation noise")) releasedeformationnoise();
+        }
+
+        void detail::releasedeformationnoise()
+        {
+            if(deformationnoise) glDeleteTextures(1, &deformationnoise);
+            deformationnoise = 0;
+        }
+
         detail::DeformationBinding::DeformationBinding(bool used, bool forceNoise) : quality(used ? deformationquality() : 0)
         {
             if(!quality && !forceNoise) return;
             GLint active = 0;
             glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
             texture.save();
-            Texture *noise = textureload("packages/noise/grass_wind.jpg", 0, true, false);
-            available = noise && noise != notexture && noise->id;
-            if(available) glBindTexture(GL_TEXTURE_2D, noise->id);
+            if(!deformationnoise) loaddeformationnoise();
+            available = deformationnoise != 0;
+            if(available) glBindTexture(GL_TEXTURE_2D, deformationnoise);
             else
             {
                 texture.restore();
