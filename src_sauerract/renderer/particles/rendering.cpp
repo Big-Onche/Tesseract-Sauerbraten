@@ -128,6 +128,7 @@ namespace renderer
             while(first < end && visiblebatchmaterial(first, definitions) < 0) ++first;
             if(first == end) return;
             const bool direct = pass.mode == PARTICLE_DIRECT;
+            const bool coverage = direct && lensFlares::particleCoverageActive();
             ProfileCPUTime cpu(CPU_RENDER, direct && !drawtex);
             ProfileGPU profile(PROFILE_TRANSPARENCY, -1, direct);
             if(profilecollecting) profileviewport(direct ? vieww : pass.width, direct ? viewh : pass.height, pass.mode);
@@ -189,6 +190,19 @@ namespace renderer
             glGetBooleanv(GL_DEPTH_WRITEMASK, &depthwrite);
             bool cull = glIsEnabled(GL_CULL_FACE), blend = direct && glIsEnabled(GL_BLEND);
             GLint srcrgb = 0, dstrgb = 0, srcalpha = 0, dstalpha = 0, eqrgb = 0, eqalpha = 0;
+            const GLenum blendParams[] = { GL_BLEND_SRC_RGB, GL_BLEND_DST_RGB, GL_BLEND_SRC_ALPHA, GL_BLEND_DST_ALPHA,
+                                           GL_BLEND_EQUATION_RGB, GL_BLEND_EQUATION_ALPHA };
+            GLint coverageBlend[6];
+            bool coverageBlendEnabled = false;
+            if(coverage)
+            {
+                coverageBlendEnabled = glIsEnabledi_(GL_BLEND, 1);
+                loopi(6) glGetIntegeri_v_(blendParams[i], 1, &coverageBlend[i]);
+                glEnablei_(GL_BLEND, 1);
+                glBlendFuncSeparatei_(1, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+                glBlendEquationSeparatei_(1, GL_FUNC_ADD, GL_FUNC_ADD);
+                lensFlares::drawParticleCoverage(true);
+            }
             if(direct)
             {
                 glGetIntegerv(GL_BLEND_SRC_RGB, &srcrgb);
@@ -346,6 +360,13 @@ namespace renderer
                 glBlendFuncSeparatei_(0, srcrgb, dstrgb, srcalpha, dstalpha);
                 glBlendEquationSeparatei_(0, eqrgb, eqalpha);
                 if(!blend) glDisablei_(GL_BLEND, 0);
+            }
+            if(coverage)
+            {
+                lensFlares::drawParticleCoverage(false);
+                glBlendFuncSeparatei_(1, coverageBlend[0], coverageBlend[1], coverageBlend[2], coverageBlend[3]);
+                glBlendEquationSeparatei_(1, coverageBlend[4], coverageBlend[5]);
+                if(!coverageBlendEnabled) glDisablei_(GL_BLEND, 1);
             }
             if(cull) glEnable(GL_CULL_FACE);
             glDepthMask(depthwrite);

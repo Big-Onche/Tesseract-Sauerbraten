@@ -108,6 +108,31 @@ namespace renderer
             endtiming(COMPOSITION_TIMING, composing);
             endtiming(RECONSTRUCTION_TIMING, reconstructing);
 
+            if(lensFlares::particleCoverageActive())
+            {
+                const ivec4 &bounds = lensFlares::particleCoverageBounds();
+                GLint scissor[4];
+                bool scissored = glIsEnabled(GL_SCISSOR_TEST) != 0;
+                if(scissored) glGetIntegerv(GL_SCISSOR_BOX, scissor);
+                int left = scissored ? max(bounds.x, scissor[0]) : bounds.x;
+                int bottom = scissored ? max(bounds.y, scissor[1]) : bounds.y;
+                int right = scissored ? min(bounds.x + bounds.z, scissor[0] + scissor[2]) : bounds.x + bounds.z;
+                int top = scissored ? min(bounds.y + bounds.w, scissor[1] + scissor[3]) : bounds.y + bounds.w;
+                if(right > left && top > bottom)
+                {
+                    // The resolve alpha is the reconstructed opacity for both conventional and weighted particles.
+                    glDrawBuffer(GL_COLOR_ATTACHMENT1);
+                    glBlendFuncSeparatei_(0, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+                    glEnable(GL_SCISSOR_TEST);
+                    glScissor(left, bottom, right - left, top - bottom);
+                    glUniform1i_(glGetUniformLocation_(program, "particleDebug"), 0);
+                    glDrawArrays(GL_TRIANGLES, 0, 3);
+                    if(scissored) glScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+                    else glDisable(GL_SCISSOR_TEST);
+                    lensFlares::drawParticleCoverage(false);
+                }
+            }
+
             loopi(NUM_ATTACHMENTS)
             {
                 rect[i].restore();

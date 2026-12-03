@@ -167,6 +167,10 @@ namespace lensFlares
     static float cloudOcclusionLast = 0.0f;
     static float sunGeometryVisibilityTarget = 1.0f, sunOcclusionTarget = 1.0f, sunOcclusionSmoothed = 1.0f;
     static int sunOcclusionMillis = 0, sunOcclusionDebugMillis = 0;
+    static GLuint particleCoverageTexture = 0, particleCoverageFramebuffer = 0;
+    static int particleCoverageWidth = 0, particleCoverageHeight = 0, particleCoverageSamples = 0;
+    static bool particleCoverageReady = false, particleCoveragePass = false;
+    static ivec4 particleCoverageScissor(0, 0, 0, 0);
     static vec lastCameraPos(0, 0, 0);
     static int lastCameraMillis = 0;
     static float cameraVelocityBias = 0.0f;
@@ -742,6 +746,9 @@ namespace lensFlares
 
     void cleanup()
     {
+        if(particleCoverageTexture) glDeleteTextures(1, &particleCoverageTexture);
+        particleCoverageTexture = particleCoverageFramebuffer = 0;
+        particleCoverageReady = false;
         queuedFlares.setsize(0);
         profile = flareProfile();
         loopi(SUN_QUERY_COUNT) if(sunOcclusionQueries[i].id) glDeleteQueries_(1, &sunOcclusionQueries[i].id);
@@ -844,7 +851,7 @@ namespace lensFlares
     }
 
     static void drawFlare(Shader *flareShader, const vec4 &screen, const vec4 &params, const vec &color, float ghostStrength,
-                          const vec4 &layerWeights, const vec4 &visibilities, const vec4 &visibilityOverride)
+                          const vec4 &layerWeights, const vec4 &visibilities, const vec4 &visibilityOverride, int particleSamples = 0)
     {
         int scissorx = 0, scissory = 0, scissorw = 0, scissorh = 0;
         if(!flareScissorBounds(screen, layerWeights, ghostStrength, visibilityOverride, scissorx, scissory, scissorw, scissorh)) return;
@@ -874,6 +881,7 @@ namespace lensFlares
         GLOBALPARAMF(sunFlareLayerWeights, layerWeights.x, layerWeights.y, layerWeights.z, layerWeights.w);
         GLOBALPARAMF(sunFlareVisibilities, visibilities.x, visibilities.y, visibilities.z, visibilities.w);
         GLOBALPARAMF(sunFlareVisibilityOverride, visibilityOverride.x, visibilityOverride.y, visibilityOverride.z, visibilityOverride.w);
+        GLOBALPARAMI(sunFlareParticleSamples, particleSamples);
         GLOBALPARAM(sunFlareColor, color);
         glEnable(GL_SCISSOR_TEST);
         glScissor(scissorx, scissory, scissorw, scissorh);
@@ -952,6 +960,96 @@ namespace lensFlares
         layerWeights = vec4(1.0f, 1.0f, 1.0f, flareghosts ? 1.0f : 0.0f);
         visibilityOverride = vec4(1.0f, 1.0f, 0.0f, 0.0f);
         return true;
+    }
+
+    bool particleCoverageActive()
+    {
+        return particleCoverageFramebuffer != 0 && particleCoveragePass && !drawtex;
+    }
+
+    void setParticleCoveragePass(bool enabled)
+    {
+        particleCoveragePass = enabled;
+    }
+
+    const ivec4 &particleCoverageBounds()
+    {
+        return particleCoverageScissor;
+    }
+
+    void drawParticleCoverage(bool enabled)
+    {
+        const GLenum buffers[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+        glDrawBuffers_(enabled ? 2 : 1, buffers);
+    }
+
+    void beginParticleCoverageFrame()
+    {
+        particleCoverageReady = particleCoveragePass = false;
+        if(drawtex || !glClearBufferfv_) return;
+        vec4 sunScreen, params, layers, visibility;
+        vec color;
+        float ghostStrength;
+        if(!initSun(sunScreen, params, color, ghostStrength, layers, visibility)) return;
+
+        float x = sunScreen.x*vieww, y = sunScreen.y*viewh, radius = occlusionRadiusPixels();
+        int left = clamp(int(floorf(x - radius)), 0, vieww), bottom = clamp(int(floorf(y - radius)), 0, viewh);
+        int right = clamp(int(ceilf(x + radius)), 0, vieww), top = clamp(int(ceilf(y + radius)), 0, viewh);
+        if(right <= left || top <= bottom) return;
+        particleCoverageScissor = ivec4(left, bottom, right - left, top - bottom);
+
+        GLint framebuffer;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+        if(GLuint(framebuffer) != (msaalight ? mshdrfbo : hdrfbo)) return;
+        int samples = msaalight ? msaasamples : 0;
+        GLenum target = samples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+        if(!particleCoverageTexture || particleCoverageWidth != gw || particleCoverageHeight != gh || particleCoverageSamples != samples)
+        {
+            if(particleCoverageTexture) glDeleteTextures(1, &particleCoverageTexture);
+            glGenTextures(1, &particleCoverageTexture);
+            GLint previous;
+            glGetIntegerv(samples ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE, &previous);
+            glBindTexture(target, particleCoverageTexture);
+            GLenum format = hasTRG ? GL_R8 : GL_RGBA8;
+            if(samples) glTexImage2DMultisample_(target, samples, format, gw, gh, GL_TRUE);
+            else
+            {
+                glTexImage2D(target, 0, format, gw, gh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+                glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+            glBindTexture(target, previous);
+            particleCoverageWidth = gw;
+            particleCoverageHeight = gh;
+            particleCoverageSamples = samples;
+        }
+
+        glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, target, particleCoverageTexture, 0);
+        if(glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        {
+            glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, target, 0, 0);
+            return;
+        }
+        glDrawBuffer(GL_COLOR_ATTACHMENT1);
+        const GLfloat clear[] = { 1, 1, 1, 1 };
+        glClearBufferfv_(GL_COLOR, 0, clear);
+        drawParticleCoverage(false);
+        particleCoverageFramebuffer = framebuffer;
+        particleCoverageReady = true;
+    }
+
+    void endParticleCoverageFrame()
+    {
+        if(!particleCoverageFramebuffer) return;
+        GLint previous;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous);
+        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, particleCoverageFramebuffer);
+        GLenum target = particleCoverageSamples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+        glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, target, 0, 0);
+        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previous);
+        particleCoverageFramebuffer = 0;
     }
 
     static bool initFlare(const queuedFlare &source, vec4 &flareScreen, vec4 &flareParams, vec &flareColor, float &ghostStrength, vec4 &layerWeights, vec4 &visibilityOverride, float &centerDepth)
@@ -1127,8 +1225,16 @@ namespace lensFlares
         GLOBALPARAMF(sunFlareCloudTex, cloudCompositeParams.x, cloudCompositeParams.y, cloudCompositeParams.z, cloudCompositeParams.w);
         if(renderSun)
         {
+            if(particleCoverageReady)
+            {
+                glActiveTexture_(GL_TEXTURE3);
+                glBindTexture(msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, particleCoverageTexture);
+                glActiveTexture_(GL_TEXTURE0);
+            }
+            GLOBALPARAMF(sunFlareParticleRadius, occlusionRadiusPixels());
             vec4 sunVisibilities(1.0f, 1.0f, 1.0f, sunVisibilityOverride.x);
-            drawFlare(flareShader, sunScreen, sunParams, sunColor, sunGhostStrength, sunLayerWeights, sunVisibilities, sunVisibilityOverride);
+            drawFlare(flareShader, sunScreen, sunParams, sunColor, sunGhostStrength, sunLayerWeights, sunVisibilities, sunVisibilityOverride,
+                      particleCoverageReady ? max(particleCoverageSamples, 1) : 0);
             if(debugflares)
             {
                 profile.sunRendered = true;

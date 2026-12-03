@@ -907,6 +907,12 @@ namespace godrays
 namespace lensFlares // procedural ones
 {
     extern void addFlares(const vec &o, int r, int g, int b, bool unlimitedDistance, bool lensGhosts, int maxDistance);
+    extern void beginParticleCoverageFrame();
+    extern void endParticleCoverageFrame();
+    extern void setParticleCoveragePass(bool enabled);
+    extern bool particleCoverageActive();
+    extern void drawParticleCoverage(bool enabled);
+    extern const ivec4 &particleCoverageBounds();
     extern void render();
     extern void debugview();
     extern void cleanup();

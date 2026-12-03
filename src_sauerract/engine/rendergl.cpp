@@ -2663,6 +2663,7 @@ void gl_drawview()
     rendervolumetric(fogmat != MAT_AIR);
     GLERROR;
 
+    lensFlares::beginParticleCoverageFrame();
     renderer::particles::renderdistortion();
     rendertransparent();
     renderer::hmm::endprofile();
@@ -2674,6 +2675,7 @@ void gl_drawview()
         GLERROR;
     }
 
+    lensFlares::endParticleCoverageFrame();
     renderer::particles::drawcollisiondebug();
     renderer::particles::drawshadowdebug();
     rendersounddebug();

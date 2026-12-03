@@ -920,6 +920,8 @@ void debugparticles()
 void renderparticles(int layer)
 {
     canstep = layer != PL_UNDER;
+    // PL_OVER redraws the same particles where transparent geometry updated depth.
+    lensFlares::setParticleCoveragePass(layer == PL_ALL || layer == PL_UNDER);
 
     //want to debug BEFORE the lastpass render (that would delete particles)
     if(dbgparts && (layer == PL_ALL || layer == PL_UNDER)) loopi(sizeof(parts)/sizeof(parts[0])) if(parts[i]) parts[i]->debuginfo();
@@ -987,7 +989,10 @@ void renderparticles(int layer)
             float distance = p->softblenddistance > 0 ? p->softblenddistance : float(softparticleblend);
             LOCALPARAMF(softparams, -1.0f/distance, 0, 0);
         }
+        bool coverage = lensFlares::particleCoverageActive() && (p->type & (PT_LERP|PT_SHADER|PT_NOLAYER)) == PT_LERP;
+        if(coverage) lensFlares::drawParticleCoverage(true);
         p->render();
+        if(coverage) lensFlares::drawParticleCoverage(false);
     }
 
     if(rendered)
@@ -998,6 +1003,7 @@ void renderparticles(int layer)
         glDepthMask(GL_TRUE);
     }
     if(rendergpu) renderer::particles::render(gpufirst, renderer::particles::END_BATCHES);
+    lensFlares::setParticleCoveragePass(false);
 }
 
 static int addedparticles = 0;
