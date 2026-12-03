@@ -49,12 +49,14 @@ namespace renderer
 
         static void preparedispatch()
         {
+            ProfileGPU profile(PROFILE_PREPARE);
             const ShaderPrograms &programs = shaderprograms();
             bindbuffer(EXTRA_BINDING, DISPATCH);
             glUseProgram_(programs.kernels[PREPARE]);
             glUniform1i_(programs.uniforms.prepareside, aliveside());
             glUniform1i_(programs.uniforms.maxdispatchgroups, pooldispatchlimit());
             glDispatchCompute_(1, 1, 1);
+            if(profilecollecting) profilecountdispatch();
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
         }
 
@@ -97,7 +99,11 @@ namespace renderer
             glBindBufferBase_(GL_UNIFORM_BUFFER, ENVIRONMENT_BINDING, buffers[ENVIRONMENT]);
 
             bool timed = begincollisiontiming();
-            glDispatchComputeIndirect_(0);
+            {
+                ProfileGPU profile(PROFILE_SIMULATE);
+                glDispatchComputeIndirect_(0);
+                if(profilecollecting) profilecountdispatch();
+            }
             endcollisiontiming(timed);
             setcollisiondebugframe(environment.collisiondebug && environment.collisionmodes);
             if(uniformsize)
@@ -109,6 +115,7 @@ namespace renderer
         void update(float seconds)
         {
             if(!initialized()) return;
+            ProfileCPUTime cpu(CPU_SIMULATION);
             int64_t elapsed = max(int64_t(lastmillis) - lastupdate, int64_t(0));
             float deltatime = float(elapsed) * 0.001f;
             lastupdate = lastmillis;
@@ -127,32 +134,38 @@ namespace renderer
             const auto &buffers = buffernames();
             const int side = aliveside();
             ProgramBindings previous(trailsavailable() ? TRAIL_BINDINGS : worldcollisionsavailable() ? WORLD_BINDINGS : NUM_BINDINGS);
-            if(trailsavailable()) bindbuffer(TRAIL_BINDING, TRAIL_HISTORY);
-            bindbuffer(POOL_BINDING, POOL);
-            bindbuffer(SOURCE_BINDING, Buffer(ALIVE_A + side));
-            bindbuffer(DEST_BINDING, Buffer(ALIVE_A + (1 - side)));
-            bindbuffer(DEAD_BINDING, DEAD);
-            bindbuffer(COUNTER_BINDING, COUNTERS);
-            bindbuffer(MATERIAL_BINDING, MATERIALS);
-            bindbuffer(EMITTER_BINDING, EMITTERS);
-            loopi(END_BATCHES) batchinstant[i] = false;
-
-            if(hasemissions())
-            {
-                dispatchemissions(simulationtime, batchuntil, batchinstant);
-                submitted = true;
-            }
-
-            preparedispatch();
             GLint dispatchbinding = 0;
             glGetIntegerv(GL_DISPATCH_INDIRECT_BUFFER_BINDING, &dispatchbinding);
-            glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, buffers[DISPATCH]);
-            dispatchsimulation(environment, framestart, deltatime);
-            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
-            swapalivebuffers();
+            {
+                ProfileGPU profile(PROFILE_UPDATE);
+                if(trailsavailable()) bindbuffer(TRAIL_BINDING, TRAIL_HISTORY);
+                bindbuffer(POOL_BINDING, POOL);
+                bindbuffer(SOURCE_BINDING, Buffer(ALIVE_A + side));
+                bindbuffer(DEST_BINDING, Buffer(ALIVE_A + (1 - side)));
+                bindbuffer(DEAD_BINDING, DEAD);
+                bindbuffer(COUNTER_BINDING, COUNTERS);
+                bindbuffer(MATERIAL_BINDING, MATERIALS);
+                bindbuffer(EMITTER_BINDING, EMITTERS);
+                loopi(END_BATCHES) batchinstant[i] = false;
 
-            sortbatches();
-            if(trailsavailable()) updatetrails();
+                if(hasemissions())
+                {
+                    dispatchemissions(simulationtime, batchuntil, batchinstant);
+                    submitted = true;
+                }
+
+                preparedispatch();
+                glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, buffers[DISPATCH]);
+                dispatchsimulation(environment, framestart, deltatime);
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                swapalivebuffers();
+            }
+            if(profilecollecting) updateprofilecensus(environment);
+            {
+                ProfileGPU profile(PROFILE_UPDATE);
+                sortbatches();
+                if(trailsavailable()) updatetrails();
+            }
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, GLuint(dispatchbinding));
             collectcollisionstats();
 

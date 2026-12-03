@@ -205,6 +205,7 @@
 		<Unit filename="../renderer/particles/collisions.cpp" />
 		<Unit filename="../renderer/particles/commands.cpp" />
 		<Unit filename="../renderer/particles/debug.cpp" />
+		<Unit filename="../renderer/particles/profiler.cpp" />
 		<Unit filename="../renderer/particles/definitions.cpp" />
 		<Unit filename="../renderer/particles/emitters.cpp" />
 		<Unit filename="../renderer/particles/legacy.cpp" />

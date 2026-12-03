@@ -48,6 +48,7 @@ namespace renderer
 
         void detail::releasebackend()
         {
+            releaseprofiler();
             releasestatsfence();
             cleanuptransparency();
             cleanupdistortion();
@@ -125,6 +126,7 @@ namespace renderer
         void reset()
         {
             if(!initialized()) return;
+            profileinvalidatecounters();
             clearerrors();
             if(!resetpool(poolcapacity())) fail("Could not reset the particle pool");
         }

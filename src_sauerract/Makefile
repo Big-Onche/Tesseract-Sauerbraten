@@ -145,6 +145,7 @@ CLIENT_OBJS= \
 	renderer/particles/shadows.o \
 	renderer/particles/commands.o \
 	renderer/particles/debug.o \
+	renderer/particles/profiler.o \
 	renderer/pbr.o \
 	renderer/reflections.o \
 	renderer/renderer.o \

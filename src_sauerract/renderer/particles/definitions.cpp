@@ -391,6 +391,8 @@ namespace renderer
             remapinstances(candidate);
             releasetextures(definitions);
             definitions = candidate;
+            if(profileisolationactive) refreshprofileisolation();
+            profiledefinitionschanged();
             invalidateshadowmasks();
             texturesretained = shadersloaded();
             return true;
@@ -447,6 +449,7 @@ namespace renderer
             releasebackend();
             releasedefinitiontextures();
             definitions = globaldefinitions;
+            if(profileisolationactive) refreshprofileisolation();
             if(gpuparticles) initialize();
         }
 

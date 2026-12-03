@@ -7,6 +7,25 @@ namespace renderer
     {
         using namespace detail;
 
+        // Particle performance profiling
+        VARFP(gpuparticlesprofile, 0, 0, 3, { if(!gpuparticlesprofile) profilesuspend(); });
+        VARP(gpuparticlesprofilehistory, 30, 120, 600);
+        VARP(gpuparticlesprofileinterval, 50, 250, 2000);
+        VARP(gpuparticlesprofilegraph, 0, 1, 1);
+        VARP(gpuparticlesprofilememory, 0, 1, 1);
+        VARP(gpuparticlesprofileeffects, 0, 0, 2);
+        VARP(gpuparticlesprofilemaxeffects, 1, 16, 128);
+        VARP(gpuparticlesprofilex, 0, 1, 100);
+        VARP(gpuparticlesprofiley, 0, 2, 100);
+        FVARP(gpuparticlesprofilescale, 0.5f, 1.0f, 3.0f);
+        FVARP(gpuparticlesprofilebudget, 0.1f, 4.0f, 50.0f);
+        ICOMMAND(gpuparticlesprofileview, "ii", (int *page, int *offset), profileview(*page, *offset));
+        ICOMMAND(gpuparticlesprofilefilter, "s", (char *name), profilefilter(name));
+        ICOMMAND(gpuparticlesisolate, "s", (char *name), profileisolate(name));
+        ICOMMAND(gpuparticlesprofilecapture, "i", (int *frames), profilecapture(*frames));
+        ICOMMAND(gpuparticlesprofileexport, "s", (char *filename), profileexport(filename));
+        ICOMMAND(gpuparticlesprofilereset, "", (), profilereset());
+
         // Backend and particle pool
         VARFP(gpuparticles, 0, 0, 1, reinitialize());
         VARFP(gpuparticlesmax, MIN_CAPACITY, 262144, MAX_PARTICLE_CAPACITY, { if(gpuparticles) reinitialize(); });

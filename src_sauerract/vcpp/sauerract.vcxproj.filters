@@ -169,6 +169,9 @@
     <ClCompile Include="..\renderer\particles\debug.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\particles\profiler.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\bvh.cpp">
       <Filter>renderer</Filter>
     </ClCompile>

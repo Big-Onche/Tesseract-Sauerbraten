@@ -185,11 +185,13 @@ namespace renderer
 
         void detail::dispatchemissions(double time, double *batchuntil, bool *batchinstant)
         {
+            ProfileCPUTime cpu(CPU_QUEUE);
             const Definitions &definitions = currentdefinitions();
             const ShaderPrograms &programs = shaderprograms();
             loopi(numrequests)
             {
                 QueuedEmission &request = requests[i];
+                if(profilecollecting) profilequeue(request);
                 if(request.flags & LEGACY) request.age += (uint32_t(lastmillis) - request.padding[0]) * 0.001f;
                 int batch = batchid(request.flags);
                 if(request.flags & INSTANT) batchinstant[batch] = true;
@@ -219,14 +221,21 @@ namespace renderer
                 }
             }
             bindbuffer(EXTRA_BINDING, REQUESTS);
-            glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, numrequests * sizeof(QueuedEmission), requests);
+            {
+                ProfileGPU profile(PROFILE_UPLOAD);
+                glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, numrequests * sizeof(QueuedEmission), requests);
+            }
             glUseProgram_(programs.kernels[SPAWN]);
             glUniform1i_(programs.uniforms.spawnside, aliveside());
             if(trailsavailable()) glUniform1f_(programs.trailspawnclock, float(time));
             glUniform1i_(programs.uniforms.requestcount, numrequests);
             glUniform1i_(programs.uniforms.requestedparticles, requestedparticles);
-            glDispatchCompute_(groupcount(requestedparticles), 1, 1);
-            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+            {
+                ProfileGPU profile(PROFILE_SPAWN);
+                glDispatchCompute_(groupcount(requestedparticles), 1, 1);
+                if(profilecollecting) profilecountdispatch();
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+            }
             submittedrequests += numrequests;
             clearemissions();
         }
@@ -423,6 +432,7 @@ namespace renderer
 
         void detail::updateinstances(float seconds)
         {
+            ProfileCPUTime cpu(CPU_EMITTERS);
             if(seconds <= 0) return;
             const Definitions &definitions = currentdefinitions();
             double elapsed = min(seconds, 0.1f);
@@ -510,6 +520,11 @@ namespace renderer
         {
             numinstances = 0;
             instanceseed = nextburst = nexttracer = 0;
+        }
+
+        void detail::profileinstances(int (&counts)[MAX_EMITTERS])
+        {
+            loopi(numinstances) if(instances[i].emitter >= 0 && instances[i].emitter < MAX_EMITTERS) ++counts[instances[i].emitter];
         }
 
         int detail::instancecount()

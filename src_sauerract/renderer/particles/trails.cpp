@@ -122,11 +122,13 @@ namespace renderer
                 glUseProgram_(programs.kernels[TRAIL_RESET]);
                 glUniform1i_(programs.trailreset, 1);
                 glDispatchCompute_(groupcount(max(capacity, int(END_BATCHES))), 1, 1);
+                if(profilecollecting) profilecountdispatch();
                 glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
             }
 
             void updatetrails()
             {
+                ProfileGPU profile(PROFILE_TRAIL_PREPARE);
                 bool wasactive = hadtrails;
                 hadtrails = latesttrail > particlesimulationtime();
                 if(!hadtrails && !wasactive) return;
@@ -136,18 +138,22 @@ namespace renderer
                 glUseProgram_(programs.kernels[TRAIL_RESET]);
                 glUniform1i_(programs.trailreset, 0);
                 glDispatchCompute_(groupcount(END_BATCHES), 1, 1);
+                if(profilecollecting) profilecountdispatch();
                 glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
                 glUseProgram_(programs.kernels[TRAIL_COLLECT]);
                 glUniform1f_(programs.trailcollectclock, particlesimulationtime());
                 glUniform1i_(programs.trailcollectdebug, gpuparticletrailsdebug);
                 glDispatchCompute_(groupcount(capacity), 1, 1);
+                if(profilecollecting) profilecountdispatch();
                 glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
                 glUseProgram_(programs.kernels[TRAIL_PREFIX]);
                 glDispatchCompute_(1, 1, 1);
+                if(profilecollecting) profilecountdispatch();
                 glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
                 glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, buffernames()[TRAIL_DRAW]);
                 glUseProgram_(programs.kernels[TRAIL_SCATTER]);
                 glDispatchComputeIndirect_(offsetof(GPUTrailDrawHeader, dispatch));
+                if(profilecollecting) profilecountdispatch();
                 glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             }
         }

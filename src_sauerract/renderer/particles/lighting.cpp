@@ -45,8 +45,14 @@ namespace renderer
             if(added) framelights.push_back(light);
         }
 
+        size_t detail::lightingbytes()
+        {
+            return lighttexture ? size_t(LIGHT_TEXTURE_WIDTH)*lighttexrows*sizeof(vec4) : 0;
+        }
+
         void preparelighting()
         {
+            ProfileCPUTime cpu(CPU_RENDER);
             lightsactive = wantsforward = false;
             resetshadowframe();
             if(!initialized() || !hassubmission()) return;
@@ -79,6 +85,7 @@ namespace renderer
                 int rows = (tiletexels + int(framelights.size())*fields + LIGHT_TEXTURE_WIDTH - 1)/LIGHT_TEXTURE_WIDTH;
                 lightdata.resize(rows*LIGHT_TEXTURE_WIDTH, vec4(0, 0, 0, 0));
                 memcpy(lightdata.data() + tiletexels, framelights.data(), framelights.size()*sizeof(Light));
+                ProfileGPU profile(PROFILE_LIGHT_UPLOAD);
                 GLint binding = 0;
                 glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
                 if(!lighttexture) glGenTextures(1, &lighttexture);

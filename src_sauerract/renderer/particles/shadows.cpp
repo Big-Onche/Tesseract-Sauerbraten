@@ -103,8 +103,14 @@ namespace renderer
             return true;
         }
 
+        size_t detail::shadowmaskbytes()
+        {
+            return shadowmasks ? size_t(SHADOW_MASK_RESOLUTION)*SHADOW_MASK_RESOLUTION*MAX_MATERIALS : 0;
+        }
+
         static bool prepareshadowmasks()
         {
+            ProfileGPU profile(PROFILE_SHADOW_MASKS);
             if(!shadowmasksdirty) return shadowmasks != 0;
             shadowmasksdirty = false;
             if(!hasTRG || !glFramebufferTexture3D_) return false;
@@ -265,20 +271,26 @@ namespace renderer
             glUniform4fv_(glGetUniformLocation_(program, "shadowProjection"), 1, projection.projection.v);
         }
 
-        static void rendershadowprojection(const ShadowProjection &projection, int index, int slices)
+        static void rendershadowprojection(const ShadowProjection &projection, int index, int slices, ProfilePass pass)
         {
             const ShaderPrograms &programs = shaderprograms();
             GLuint cull = programs.kernels[SHADOW_CULL];
-            glUseProgram_(cull);
-            setshadowprojection(cull, projection);
-            GLint side = glGetUniformLocation_(cull, "shadowAliveSide");
-            glUniform1i_(side, -1);
-            glDispatchCompute_(1, 1, 1);
-            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
-            glUniform1i_(side, aliveside());
-            glDispatchComputeIndirect_(0);
-            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+            {
+                ProfileGPU profile(PROFILE_SHADOW_CULL);
+                glUseProgram_(cull);
+                setshadowprojection(cull, projection);
+                GLint side = glGetUniformLocation_(cull, "shadowAliveSide");
+                glUniform1i_(side, -1);
+                glDispatchCompute_(1, 1, 1);
+                if(profilecollecting) profilecountdispatch();
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                glUniform1i_(side, aliveside());
+                glDispatchComputeIndirect_(0);
+                if(profilecollecting) profilecountdispatch();
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+            }
 
+            ProfileGPU profile(pass);
             glUseProgram_(programs.shadowprogram);
             setshadowprojection(programs.shadowprogram, projection);
             glUniform1i_(glGetUniformLocation_(programs.shadowprogram, "shadowSliceCount"), slices);
@@ -305,20 +317,24 @@ namespace renderer
             const auto &buffers = buffernames();
             const ShaderPrograms &programs = shaderprograms();
             if(!allocateshadowcandidates()) return false;
+            ProfileGPU profile(PROFILE_SHADOW_CULL);
             bindbuffer(EXTRA_BINDING, SHADOW_CANDIDATES);
             glUseProgram_(programs.kernels[SHADOW_CULL]);
             GLint side = glGetUniformLocation_(programs.kernels[SHADOW_CULL], "shadowAliveSide");
             GLint phase = glGetUniformLocation_(programs.kernels[SHADOW_CULL], "shadowCullPhase");
             glUniform1i_(phase, 1);
             glDispatchCompute_(1, 1, 1);
+            if(profilecollecting) profilecountdispatch();
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             glUniform1i_(side, aliveside());
             glUniform1i_(phase, 2);
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, buffers[DISPATCH]);
             glDispatchComputeIndirect_(0);
+            if(profilecollecting) profilecountdispatch();
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             glUniform1i_(phase, 3);
             glDispatchCompute_(1, 1, 1);
+            if(profilecollecting) profilecountdispatch();
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
             glUniform1i_(phase, 0);
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, buffers[SHADOW_CANDIDATES]);
@@ -332,6 +348,7 @@ namespace renderer
                                       GL_IMAGE_BINDING_ACCESS, GL_IMAGE_BINDING_FORMAT };
             GLint previous[sizeof(params)/sizeof(params[0])];
             loopi(sizeof(params)/sizeof(params[0])) glGetIntegeri_v_(params[i], 0, &previous[i]);
+            ProfileGPU profile(PROFILE_SHADOW_FILTER);
             bool timed = begintiming(FILTER_TIMING);
             glMemoryBarrier_(GL_FRAMEBUFFER_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
             glBindImageTexture_(0, shadowtexture, 0, GL_TRUE, 0, GL_READ_WRITE, SHADOW_FORMAT);
@@ -340,6 +357,7 @@ namespace renderer
             glUniform1i_(glGetUniformLocation_(program, "shadowFilterOffset"), shadowfilteroffset);
             glUniform1i_(glGetUniformLocation_(program, "shadowFilterResolution"), shadowres);
             glDispatchCompute_((shadowres + 7)/8, (shadowres + 7)/8, layers);
+            if(profilecollecting) profilecountdispatch();
             glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
             endtiming(FILTER_TIMING, timed);
             if(previous[0]) glBindImageTexture_(0, previous[0], previous[1], previous[2], previous[3], previous[4], previous[5]);
@@ -353,6 +371,7 @@ namespace renderer
             loopi(MAX_SUN_SHADOWS) if(sunshadows[i].valid) ++suns;
             if(!suns && !localprojections) return;
             int slices = gpuparticleshadowquality <= 1 ? 2 : gpuparticleshadowslices;
+            ProfileGPU profile(PROFILE_SHADOWS);
             DeformationBinding deformation(deformed);
 
             GLint oldfbo = 0, active = 0, oldtexture = 0;
@@ -446,7 +465,7 @@ namespace renderer
                 sun[i] = vec4(0.5f - 0.5f*scale*center.x, 0.5f - 0.5f*scale*center.y, 0.5f*scale, index*slices + 1);
                 GLOBALPARAM(particleShadowBasis, s.basis);
                 GLOBALPARAMF(particleShadowDepth, (center.z + s.bounds.z)*invdepth, -invdepth);
-                rendershadowprojection(proj, index, slices);
+                rendershadowprojection(proj, index, slices, PROFILE_SUN);
             }
             loopi(castersready ? locals : 0)
             {
@@ -477,7 +496,7 @@ namespace renderer
                     }
                     ShadowProjection proj = { { vec4(x, -x.dot(l.origin)), vec4(y, -y.dot(l.origin)), vec4(z, -z.dot(l.origin)) },
                                               vec4(scale, scale, 1/l.radius, 1) };
-                    rendershadowprojection(proj, activeprojections++, slices);
+                    rendershadowprojection(proj, activeprojections++, slices, PROFILE_LOCAL);
                 }
             }
             endtiming(SHADOW_TIMING, timed);

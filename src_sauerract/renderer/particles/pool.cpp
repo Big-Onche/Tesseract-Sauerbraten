@@ -10,6 +10,12 @@ namespace renderer
         static GLuint buffers[NUM_BUFFERS] = {};
         static int capacity = 0, workgroupsize = 0, maxdispatchgroups = 0, alive = 0;
         static bool shadowcandidatesallocated = false;
+        static GLsizeiptr allocations[NUM_BUFFERS] = {};
+
+        const GLsizeiptr (&detail::poolallocations())[NUM_BUFFERS]
+        {
+            return allocations;
+        }
 
         bool initialized()
         {
@@ -31,6 +37,7 @@ namespace renderer
         {
             loopi(NUM_BUFFERS) if(buffers[i]) { glDeleteBuffers_(NUM_BUFFERS, buffers); break; }
             loopi(NUM_BUFFERS) buffers[i] = 0;
+            memset(allocations, 0, sizeof(allocations));
             shadowcandidatesallocated = false;
             capacity = workgroupsize = maxdispatchgroups = alive = 0;
         }
@@ -73,6 +80,7 @@ namespace renderer
                 glBindBuffer_(GL_SHADER_STORAGE_BUFFER, buffers[SHADOW_CANDIDATES]);
                 glBufferData_(GL_SHADER_STORAGE_BUFFER, sizeof(DispatchCommand) + GLsizeiptr(capacity)*sizeof(uint32_t), NULL, GL_DYNAMIC_DRAW);
                 shadowcandidatesallocated = checkerror("Allocating the particle caster list");
+                if(shadowcandidatesallocated) allocations[SHADOW_CANDIDATES] = sizeof(DispatchCommand) + GLsizeiptr(capacity)*sizeof(uint32_t);
             }
             return shadowcandidatesallocated;
         }
@@ -110,7 +118,7 @@ namespace renderer
             sizes[SHADOW_DRAW] = sizeof(DrawCommand);
             int sortjobs = (slots + SORT_TILE - 1)/SORT_TILE + END_BATCHES*DEPTH_BINS;
             sizes[SORT_JOBS] = (SORT_FINAL_STAGE + 1)*sizeof(DispatchCommand) + sortjobs*4*sizeof(uint32_t);
-            sizes[STATS] = sizeof(PoolStats);
+            sizes[STATS] = sizeof(PoolStats) + PROFILE_EFFECT_COUNT*sizeof(ProfileEffectCounts);
             for(int i = TRAIL_HISTORY; i <= TRAIL_SORTED; ++i) sizes[i] = trailbuffersize(Buffer(i));
             GLint binding = 0;
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &binding);
@@ -124,6 +132,7 @@ namespace renderer
                 GLenum usage = i == REQUESTS ? GL_DYNAMIC_DRAW : (i == STATS ? GL_STREAM_READ : GL_DYNAMIC_COPY);
                 glBufferData_(GL_SHADER_STORAGE_BUFFER, sizes[i], NULL, usage);
                 success = checkerror("SSBO allocation");
+                if(success) allocations[i] = sizes[i];
             }
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(binding));
             return success;
@@ -131,6 +140,7 @@ namespace renderer
 
         bool detail::uploaddefinitions(const Definitions &candidate)
         {
+            ProfileCPUTime cpu(CPU_DEFINITIONS);
             GPUMaterial materials[MAX_MATERIALS];
             GPUEmitter emitters[MAX_EMITTERS];
             loopi(MAX_MATERIALS) materials[i] = candidate.materials[i].gpu;
@@ -155,6 +165,8 @@ namespace renderer
                 glDeleteBuffers_(2, buffers + MATERIALS);
                 buffers[MATERIALS] = replacement[0];
                 buffers[EMITTERS] = replacement[1];
+                allocations[MATERIALS] = sizeof(materials);
+                allocations[EMITTERS] = sizeof(emitters);
             }
             else glDeleteBuffers_(2, replacement);
             return success;

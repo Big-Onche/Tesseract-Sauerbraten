@@ -319,6 +319,7 @@ namespace renderer
             }
 
             glUseProgram_(program);
+            if(profileisolationactive) uploadprofileisolation(program, shaderprograms().distortionisolation);
             const vec2 projection = projmatrix.lineardepthscale();
             glUniformMatrix4fv_(glGetUniformLocation_(program, "particleViewProjection"), 1, GL_FALSE, camprojmatrix.a.v);
             glUniform3f_(glGetUniformLocation_(program, "particleRight"), camright.x, camright.y, camright.z);
@@ -344,17 +345,22 @@ namespace renderer
             bindbuffer(MATERIAL_BINDING, MATERIALS);
             bindbuffer(EMITTER_BINDING, EMITTERS);
             const GLint batchlocation = glGetUniformLocation_(program, "particleBatch");
+            ProfileDraws draws;
             loopi(count)
             {
                 const int batch = batches[i];
-                const MaterialDefinition &entry = definitions.materials[batchmaterial(batch, definitions)];
+                const int material = batchmaterial(batch, definitions);
+                const MaterialDefinition &entry = definitions.materials[material];
                 bindtexture(GL_TEXTURE0, GL_TEXTURE_2D, entry.tex->id);
                 if(entry.distortiontex) bindtexture(GL_TEXTURE4, GL_TEXTURE_2D, entry.distortiontex->id);
                 if(entry.thicknesstex) bindtexture(GL_TEXTURE10, GL_TEXTURE_2D, entry.thicknesstex->id);
                 if(entry.normaltex) bindtexture(GL_TEXTURE11, GL_TEXTURE_2D, entry.normaltex->id);
                 glUniform1i_(batchlocation, batch);
+                if(profilecollecting) draws.draw(PROFILE_DISTORT_DRAW, material);
                 glDrawArraysIndirect_(GL_TRIANGLES, reinterpret_cast<const void *>(size_t(batch)*sizeof(DrawCommand)));
+                if(profilecollecting) draws.submitted();
             }
+            draws.close();
             loopi(targets.layers) glDisablei_(GL_BLEND, i);
         }
 
@@ -372,7 +378,8 @@ namespace renderer
 
             const Definitions &definitions = currentdefinitions();
             int batches[END_BATCHES], count = 0;
-            loopi(END_BATCHES) if(distortionbatch(i, definitions)) batches[count++] = i;
+            loopi(END_BATCHES) if(distortionbatch(i, definitions) &&
+                (!profileisolationactive || profilevisiblematerial(batchmaterial(i, definitions)))) batches[count++] = i;
             if(!count && !gpuparticlesdistortiondebug) return;
 
             GLint framebuffer = 0;
@@ -380,42 +387,54 @@ namespace renderer
             if(GLuint(framebuffer) != (samples ? mshdrfbo : hdrfbo)) return;
             const int width = max(1, int(ceilf(vieww*gpuparticlesrenderscale))), height = max(1, int(ceilf(viewh*gpuparticlesrenderscale)));
             const int layers = gpuparticlesdistortionquality >= 2 ? 2 : 1;
+            ProfileCPUTime cpu(CPU_RENDER);
             ProgramBindings bindings(NUM_BINDINGS);
             DistortionState state;
             if(!allocate(width, height, layers, samples, !gpuparticlesdistortiondebug)) return;
             candidatebatches = count;
 
-            bool timed = begintiming(DISTORTION_ACCUM_TIMING);
-            GLuint ranges = distortiondepth(width, height);
-            if(!ranges && (width != vieww || height != viewh || samples))
             {
+                ProfileGPU profile(PROFILE_DISTORT_ACCUM);
+                bool timed = begintiming(DISTORTION_ACCUM_TIMING);
+                GLuint ranges = 0;
+                {
+                    ProfileGPU depth(PROFILE_DEPTH, -1, reduced || samples);
+                    ranges = distortiondepth(width, height);
+                }
+                if(!ranges && (width != vieww || height != viewh || samples))
+                {
+                    endtiming(DISTORTION_ACCUM_TIMING, timed);
+                    return;
+                }
+                if(samples) bindtexture(GL_TEXTURE6, GL_TEXTURE_2D_MULTISAMPLE, msdepthtex);
+                else bindtexture(GL_TEXTURE5, GL_TEXTURE_RECTANGLE, gdepthtex);
+                bindtexture(GL_TEXTURE12, GL_TEXTURE_RECTANGLE, ranges);
+                accumulatedistortion(batches, count, ranges);
                 endtiming(DISTORTION_ACCUM_TIMING, timed);
-                return;
             }
-            if(samples) bindtexture(GL_TEXTURE6, GL_TEXTURE_2D_MULTISAMPLE, msdepthtex);
-            else bindtexture(GL_TEXTURE5, GL_TEXTURE_RECTANGLE, gdepthtex);
-            bindtexture(GL_TEXTURE12, GL_TEXTURE_RECTANGLE, ranges);
-            accumulatedistortion(batches, count, ranges);
-            endtiming(DISTORTION_ACCUM_TIMING, timed);
 
-            timed = begintiming(DISTORTION_RECONSTRUCTION_TIMING);
-            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, targets.reconstruction);
-            glViewport(0, 0, vieww, viewh);
-            bindtexture(GL_TEXTURE0, GL_TEXTURE_RECTANGLE, targets.fields[0]);
-            bindtexture(GL_TEXTURE1, GL_TEXTURE_RECTANGLE, targets.fields[1]);
-            const GLuint reconstruct = programs.distortionreconstruct;
-            glUseProgram_(reconstruct);
-            uploadview(reconstruct);
-            uploadparticlescenedepth(reconstruct);
-            glUniform2i_(glGetUniformLocation_(reconstruct, "particleLowSize"), width, height);
-            glUniform1i_(glGetUniformLocation_(reconstruct, "particleSceneSamples"), samples);
-            glUniform1i_(glGetUniformLocation_(reconstruct, "particleDistortionDepthAware"), gpuparticlesdistortiondepthaware);
-            glUniform1f_(glGetUniformLocation_(reconstruct, "particleDistortionStrength"), gpuparticlesdistortionstrength);
-            glUniform1f_(glGetUniformLocation_(reconstruct, "particleThreshold"), gpuparticlesdepththreshold);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
-            endtiming(DISTORTION_RECONSTRUCTION_TIMING, timed);
+            {
+                ProfileGPU profile(PROFILE_DISTORT_RECONSTRUCT);
+                const bool timed = begintiming(DISTORTION_RECONSTRUCTION_TIMING);
+                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, targets.reconstruction);
+                glViewport(0, 0, vieww, viewh);
+                bindtexture(GL_TEXTURE0, GL_TEXTURE_RECTANGLE, targets.fields[0]);
+                bindtexture(GL_TEXTURE1, GL_TEXTURE_RECTANGLE, targets.fields[1]);
+                const GLuint reconstruct = programs.distortionreconstruct;
+                glUseProgram_(reconstruct);
+                uploadview(reconstruct);
+                uploadparticlescenedepth(reconstruct);
+                glUniform2i_(glGetUniformLocation_(reconstruct, "particleLowSize"), width, height);
+                glUniform1i_(glGetUniformLocation_(reconstruct, "particleSceneSamples"), samples);
+                glUniform1i_(glGetUniformLocation_(reconstruct, "particleDistortionDepthAware"), gpuparticlesdistortiondepthaware);
+                glUniform1f_(glGetUniformLocation_(reconstruct, "particleDistortionStrength"), gpuparticlesdistortionstrength);
+                glUniform1f_(glGetUniformLocation_(reconstruct, "particleThreshold"), gpuparticlesdepththreshold);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                endtiming(DISTORTION_RECONSTRUCTION_TIMING, timed);
+            }
 
-            timed = begintiming(DISTORTION_RESOLVE_TIMING);
+            ProfileGPU profile(PROFILE_DISTORT_RESOLVE);
+            const bool timed = begintiming(DISTORTION_RESOLVE_TIMING);
             if(!gpuparticlesdistortiondebug)
             {
                 glBindFramebuffer_(GL_READ_FRAMEBUFFER, framebuffer);
@@ -432,15 +451,19 @@ namespace renderer
             endtiming(DISTORTION_RESOLVE_TIMING, timed);
         }
 
-        void detail::reportdistortion()
+        size_t detail::distortionbytes()
         {
             const size_t low = size_t(targets.width)*targets.height, full = size_t(targets.fullwidth)*targets.fullheight;
             const int sceneBytes = targets.sceneformat == GL_RGB16F ? 6 : 4;
-            const size_t bytes = low*((targets.accum ? targets.layers*8 : 0) + (targets.ranges ? 8 : 0)) +
+            return low*((targets.accum ? targets.layers*8 : 0) + (targets.ranges ? 8 : 0)) +
                 full*((targets.reconstructed ? (targets.reconstructionformat == GL_RGBA16F ? 8 : 4) : 0) +
                       (targets.scene ? sceneBytes*max(targets.samples, 1) : 0));
+        }
+
+        void detail::reportdistortion()
+        {
             conoutf(CON_INIT, "[GPU Particles] Distortion quality %d, %d x %d, %d layers, %d candidate batches, ~%.2f MiB",
-                    gpuparticlesdistortionquality, targets.width, targets.height, targets.layers, candidatebatches, bytes/(1024.0*1024.0));
+                    gpuparticlesdistortionquality, targets.width, targets.height, targets.layers, candidatebatches, distortionbytes()/(1024.0*1024.0));
         }
     }
 }

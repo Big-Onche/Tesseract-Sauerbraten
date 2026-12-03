@@ -3027,6 +3027,7 @@ void gl_drawhud()
     atmosphereDebugView();
     lensFlares::debugview();
     renderer::reflections::drawprofiler();
+    if(!hidehud && !mainmenu && renderer::particles::gpuparticlesprofile) renderer::particles::drawprofile(w, h, conscale);
 
     glDisable(GL_BLEND);
 
@@ -3068,6 +3069,7 @@ void gl_drawframe()
     else gl_drawview();
     UI::render();
     gl_drawhud();
+    if(renderer::particles::detail::profilecollecting) renderer::particles::endprofileframe();
 }
 
 void cleanupgl()

@@ -15,6 +15,8 @@ namespace renderer
         static PFNGLDELETESYNCPROC deleteSync = NULL;
         static GLsync statsfence = NULL;
         static PoolStats stats = {};
+        static int profilestatsframe = 0;
+        static bool profileeffectspending = false;
         static bool collisionstatsrequested = false, collisionstatspending = false, collisiontimed = false;
 
         static bool distortionstatspending = false, trailstatspending = false;
@@ -90,6 +92,8 @@ namespace renderer
 
         void detail::releasestatsfence()
         {
+            profilestatsframe = 0;
+            profileeffectspending = false;
             if(statsfence)
             {
                 deleteSync(statsfence);
@@ -157,7 +161,7 @@ namespace renderer
             return fenceSync && clientWaitSync && deleteSync && glCopyBufferSubData_ && glGetBufferSubData_;
         }
 
-        static void snapshotstats(bool collision, bool distortion = false, bool trail = false)
+        static void snapshotstats(bool collision, bool distortion = false, bool trail = false, int profileframe = 0, GLuint census = 0)
         {
             const auto &buffers = buffernames();
             GLint readbinding = 0, writebinding = 0;
@@ -167,18 +171,33 @@ namespace renderer
             glBindBuffer_(GL_COPY_READ_BUFFER, buffers[COUNTERS]);
             glBindBuffer_(GL_COPY_WRITE_BUFFER, buffers[STATS]);
             glCopyBufferSubData_(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, sizeof(stats));
+            if(census)
+            {
+                glBindBuffer_(GL_COPY_READ_BUFFER, census);
+                glCopyBufferSubData_(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, sizeof(stats), PROFILE_EFFECT_COUNT*sizeof(ProfileEffectCounts));
+            }
             glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(readbinding));
             glBindBuffer_(GL_COPY_WRITE_BUFFER, GLuint(writebinding));
+            profilestatsframe = profileframe;
+            profileeffectspending = census != 0;
             collisionstatspending = collision;
             distortionstatspending = distortion;
             trailstatspending = trail;
             statsfence = fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-            if(statsfence) glFlush();
+            if(statsfence && !profileframe) glFlush();
+        }
+
+        bool detail::requestprofilestats(int frame, GLuint census)
+        {
+            if(!initialized() || !statsavailable() || statsfence) return false;
+            snapshotstats(false, false, false, frame, census);
+            return statsfence != NULL;
         }
 
         void pollstats()
         {
             if(!statsfence) return;
+            ProfileCPUTime profile(CPU_OVERHEAD, profilestatsframe != 0);
             GLenum status = clientWaitSync(statsfence, 0, 0);
             if(status == GL_TIMEOUT_EXPIRED) return;
             if(status != GL_WAIT_FAILED && collisionstatspending && collisiontimed)
@@ -199,6 +218,16 @@ namespace renderer
             glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &binding);
             glBindBuffer_(GL_COPY_READ_BUFFER, buffers[STATS]);
             glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, sizeof(stats), &stats);
+            if(profilestatsframe)
+            {
+                ProfileEffectCounts effects[PROFILE_EFFECT_COUNT];
+                if(profileeffectspending) glGetBufferSubData_(GL_COPY_READ_BUFFER, sizeof(stats), sizeof(effects), effects);
+                profilecounters(profilestatsframe, stats, profileeffectspending ? effects : NULL);
+                profilestatsframe = 0;
+                profileeffectspending = false;
+                glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(binding));
+                return;
+            }
             glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(binding));
             if(collisionstatspending)
             {

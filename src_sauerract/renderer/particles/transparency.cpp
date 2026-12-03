@@ -411,6 +411,8 @@ namespace renderer
             GLuint scenedepth = config.depthFormat ? (msaalight ? msdepthtex : gdepthtex) : snapshot ? targets.snapshotDepth : 0;
             pass.depth = pass.reduced ? targets.depthRanges : scenedepth;
 
+            ProfileCPUTime cpu(CPU_RENDER);
+            ProfileGPU profile(PROFILE_TRANSPARENCY);
             const bool total = begintiming(TOTAL_TRANSPARENCY_TIMING);
             GLint viewport[4], scissorbox[4], depthfunc, active, vao, program;
             GLboolean depthwrite = GL_FALSE;
@@ -436,22 +438,25 @@ namespace renderer
             glViewport(0, 0, pass.width, pass.height);
             const bool reducing = !rangesprepared && pass.reduced;
             const bool copying = !depthprepared && snapshot;
-            const bool timeddepth = (reducing || copying) && begintiming(DEPTH_REDUCTION_TIMING);
-            if(reducing)
             {
-                glDisablei_(GL_BLEND, 0);
-                preparereduceddepth(pass.width, pass.height, farlayer);
-                glDepthMask(GL_FALSE);
-                glEnablei_(GL_BLEND, 0);
+                ProfileGPU profile(PROFILE_DEPTH, -1, reducing || copying);
+                const bool timeddepth = (reducing || copying) && begintiming(DEPTH_REDUCTION_TIMING);
+                if(reducing)
+                {
+                    glDisablei_(GL_BLEND, 0);
+                    preparereduceddepth(pass.width, pass.height, farlayer);
+                    glDepthMask(GL_FALSE);
+                    glEnablei_(GL_BLEND, 0);
+                }
+                if(copying)
+                {
+                    glBindFramebuffer_(GL_READ_FRAMEBUFFER, framebuffer.draw);
+                    glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, targets.snapshot);
+                    glBlitFramebuffer_(0, 0, vieww, viewh, 0, 0, vieww, viewh, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+                    glBindFramebuffer_(GL_READ_FRAMEBUFFER, framebuffer.read);
+                }
+                endtiming(DEPTH_REDUCTION_TIMING, timeddepth);
             }
-            if(copying)
-            {
-                glBindFramebuffer_(GL_READ_FRAMEBUFFER, framebuffer.draw);
-                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, targets.snapshot);
-                glBlitFramebuffer_(0, 0, vieww, viewh, 0, 0, vieww, viewh, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-                glBindFramebuffer_(GL_READ_FRAMEBUFFER, framebuffer.read);
-            }
-            endtiming(DEPTH_REDUCTION_TIMING, timeddepth);
             depthprepared = true;
 
             glDepthMask(GL_FALSE);
@@ -508,6 +513,11 @@ namespace renderer
             glUseProgram_(program);
             endtiming(TOTAL_TRANSPARENCY_TIMING, total);
             return true;
+        }
+
+        size_t detail::transparencybytes()
+        {
+            return targets.bytes;
         }
 
         void detail::reporttransparency()

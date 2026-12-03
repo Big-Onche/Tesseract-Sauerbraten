@@ -1330,6 +1330,7 @@ int main(int argc, char **argv)
         menuprocess();
         tryedit();
 
+        if(!minimized && renderer::particles::gpuparticlesprofile) renderer::particles::beginprofileframe(frames + 1);
         if(lastmillis) game::updateworld();
 
         checksleep(lastmillis);
@@ -1344,7 +1345,11 @@ int main(int argc, char **argv)
         updateparticles();
         updatesounds();
 
-        if(minimized) continue;
+        if(minimized)
+        {
+            if(renderer::particles::detail::profilecollecting) renderer::particles::endprofileframe(false);
+            continue;
+        }
 
         renderer::particles::pollstats();
         gl_setupframe(!mainmenu);

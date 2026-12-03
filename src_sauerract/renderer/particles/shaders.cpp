@@ -13,14 +13,14 @@ namespace renderer
             "trailreset", "trailcollect", "trailprefix", "trailscatter",
             "vertex", "fragment", "collisiondebugvertex", "collisiondebugfragment", "lighting", "shadowvertex", "shadowfragment",
             "shadowdebugvertex", "shadowdebugfragment", "shadowmaskvertex", "shadowmaskfragment", "scenedepth", "depthreduce", "composition",
-            "distortionfragment", "distortionreconstruct", "distortionresolve"
+            "distortionfragment", "distortionreconstruct", "distortionresolve", "profilecensus"
         };
 
         enum { SHARED_SOURCE = 0, FIRST_KERNEL_SOURCE, VERTEX_SOURCE = FIRST_KERNEL_SOURCE + NUM_KERNELS, FRAGMENT_SOURCE,
                DEBUG_VERTEX_SOURCE, DEBUG_FRAGMENT_SOURCE, LIGHTING_SOURCE, SHADOW_VERTEX_SOURCE, SHADOW_FRAGMENT_SOURCE,
                SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, SHADOW_MASK_VERTEX_SOURCE, SHADOW_MASK_FRAGMENT_SOURCE,
                SCENE_DEPTH_SOURCE, DEPTH_REDUCE_SOURCE, COMPOSITION_SOURCE, DISTORTION_FRAGMENT_SOURCE,
-               DISTORTION_RECONSTRUCT_SOURCE, DISTORTION_RESOLVE_SOURCE, NUM_SOURCES };
+               DISTORTION_RECONSTRUCT_SOURCE, DISTORTION_RESOLVE_SOURCE, PROFILE_CENSUS_SOURCE, NUM_SOURCES };
         static_assert(sizeof(sourcenames) / sizeof(sourcenames[0]) == NUM_SOURCES, "Invalid particle shader stage list");
         static char *sources[NUM_SOURCES] = {};
 
@@ -94,6 +94,7 @@ namespace renderer
                 compilerawgraphicsprogram("gpuparticle_billboards", vertex, sizeof(vertex) / sizeof(vertex[0]),
                                           fragment, sizeof(fragment) / sizeof(fragment[0]));
             if(!programs.drawprogram) return false;
+            programs.drawisolation = glGetUniformLocation_(programs.drawprogram, "particleProfileIsolation");
             if(trailsavailable())
             {
                 programs.trailspawnclock = glGetUniformLocation_(programs.kernels[SPAWN], "trailClock");
@@ -167,6 +168,8 @@ namespace renderer
                 const char *distortionfragment[] = { vertexversion, defines, distortiondefines, sources[SHARED_SOURCE],
                                                     sources[SCENE_DEPTH_SOURCE], sources[DISTORTION_FRAGMENT_SOURCE] };
                 programs.distortiondraw = compilerawgraphicsprogram("gpuparticle_distortion_draw", distortionvertex, 5, distortionfragment, 6);
+                if(programs.distortiondraw)
+                    programs.distortionisolation = glGetUniformLocation_(programs.distortiondraw, "particleProfileIsolation");
                 const char *reconstruct[] = { vertexversion, sources[SCENE_DEPTH_SOURCE], sources[DISTORTION_RECONSTRUCT_SOURCE] };
                 programs.distortionreconstruct = compilerawgraphicsprogram("gpuparticle_distortion_reconstruct", maskvertex, 2, reconstruct, 3);
                 loopi(2)
@@ -244,6 +247,21 @@ namespace renderer
                 return false;
             }
             return true;
+        }
+
+        GLuint detail::compileprofilecensus()
+        {
+            if(!sources[PROFILE_CENSUS_SOURCE]) return 0;
+            const char *version = glcomputeversion >= 430 ? "#version 430\n" :
+                "#version 420\n#extension GL_ARB_compute_shader : require\n#extension GL_ARB_shader_storage_buffer_object : require\n";
+            char layout[256];
+            formatstring(layout, "#define GPU_PARTICLE_WORKGROUP_SIZE %d\n#define BATCH_COUNT %d\n#define DEPTH_BINS %d\n"
+                                 "#define CURVE_SAMPLES %d\n#define COLLISION_EVENT_CAPACITY %d\n"
+                                 "#define LEGACY_STREAK %du\n#define LEGACY_ICON %du\n#define LEGACY_ICON_GREY %du\n#define LEGACY_MUZZLE_HAZE %du\n",
+                         poolworkgroupsize(), END_BATCHES, DEPTH_BINS, CURVE_SAMPLES, MAX_COLLISION_EVENTS, PART_STREAK,
+                         PART_HUD_ICON, PART_HUD_ICON_GREY, PART_HAZE_MUZZLE_FLASH);
+            const char *parts[] = { version, layout, sources[SHARED_SOURCE], sources[PROFILE_CENSUS_SOURCE] };
+            return compilecomputeprogram("gpuparticle_profile_census", parts, sizeof(parts)/sizeof(parts[0]));
         }
 
         void detail::releaseprograms()

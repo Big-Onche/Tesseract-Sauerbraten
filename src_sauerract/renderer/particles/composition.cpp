@@ -101,6 +101,7 @@ namespace renderer
             glUniform1f_(glGetUniformLocation_(program, "particleDebugScale"), max(ldrscale, 1e-6f));
 
             // The resolve, reconstruction and HDR blend share one draw and one GPU interval.
+            ProfileGPU profile(PROFILE_COMPOSE);
             const bool reconstructing = pass.reduced && begintiming(RECONSTRUCTION_TIMING);
             const bool composing = begintiming(COMPOSITION_TIMING);
             glDrawArrays(GL_TRIANGLES, 0, 3);

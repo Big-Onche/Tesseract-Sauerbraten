@@ -839,6 +839,9 @@
     <ClCompile Include="..\renderer\particles\debug.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="..\renderer\particles\profiler.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\renderer\bvh.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

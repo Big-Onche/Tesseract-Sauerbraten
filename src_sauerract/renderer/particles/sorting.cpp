@@ -34,8 +34,12 @@ namespace renderer
             glUniform1i_(programs.uniforms.fewlimit, min(maxparticles, fewparticles));
             glUniform3ui_(programs.uniforms.sortbatches, sortbatches[0], sortbatches[1], sortbatches[2]);
             glUniform3ui_(programs.uniforms.distortionbatches, distortionbatches[0], distortionbatches[1], distortionbatches[2]);
-            glDispatchCompute_(1, 1, 1);
-            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+            {
+                ProfileGPU profile(PROFILE_COMMANDS);
+                glDispatchCompute_(1, 1, 1);
+                if(profilecollecting) profilecountdispatch();
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+            }
 
             const int side = aliveside();
             bindbuffer(SOURCE_BINDING, Buffer(ALIVE_A + side));
@@ -43,10 +47,15 @@ namespace renderer
             bindbuffer(EXTRA_BINDING, KEYS);
             glUseProgram_(programs.kernels[SCATTER]);
             glUniform1i_(programs.uniforms.scatterSide, side);
-            glDispatchComputeIndirect_(0);
-            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+            {
+                ProfileGPU profile(PROFILE_SCATTER);
+                glDispatchComputeIndirect_(0);
+                if(profilecollecting) profilecountdispatch();
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+            }
             if(sortbatches[0] || sortbatches[1] || sortbatches[2])
             {
+                ProfileGPU profile(PROFILE_SORT);
                 glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, buffers[SORT_JOBS]);
                 glUseProgram_(programs.kernels[SORT]);
                 const int capacity = poolcapacity();
@@ -54,11 +63,13 @@ namespace renderer
                 {
                     glUniform1i_(programs.uniforms.sortstage, stage);
                     glDispatchComputeIndirect_(stage*sizeof(DispatchCommand));
+                    if(profilecollecting) profilecountdispatch();
                     glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
                     if(run >= capacity) break;
                 }
                 glUniform1i_(programs.uniforms.sortstage, SORT_FINAL_STAGE);
                 glDispatchComputeIndirect_(SORT_FINAL_STAGE*sizeof(DispatchCommand));
+                if(profilecollecting) profilecountdispatch();
                 glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             }
         }

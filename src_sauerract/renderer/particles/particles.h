@@ -58,6 +58,12 @@ namespace renderer
                         physent *owner, bool trail, float opacity);
         void update(float seconds);
         void pollstats();
+        void beginprofileframe(int frame);
+        void endprofileframe(bool rendered = true);
+        void drawprofile(int width, int height, float scale);
+        extern int gpuparticlesprofile, gpuparticlesprofilehistory, gpuparticlesprofileinterval, gpuparticlesprofilegraph, gpuparticlesprofilememory;
+        extern int gpuparticlesprofileeffects, gpuparticlesprofilemaxeffects, gpuparticlesprofilex, gpuparticlesprofiley;
+        extern float gpuparticlesprofilescale, gpuparticlesprofilebudget;
         void render(int first, int end);
         bool begintransparencypass(bool newdepth);
         void cleanuptransparency();
@@ -386,7 +392,7 @@ namespace renderer
                 GLuint distortiondraw, distortionreconstruct, distortionresolve[2];
                 ShaderUniforms uniforms;
                 GLint deformationdraw, deformationshadow, deformationcull, deformationsimulate, drawdeformationwind, shadowdeformationwind;
-                GLint drawshadowmasks, shadowmasksavailable;
+                GLint drawshadowmasks, shadowmasksavailable, drawisolation, distortionisolation;
                 GLint trailspawnclock, trailsimclock, trailreset, trailcollectdebug, trailcollectclock;
                 GLint traildrawclock, trailrender, traildebug, trailviewport;
             };
@@ -591,6 +597,93 @@ namespace renderer
             ShadowStats shadowstats();
             GLuint shadowdebugtexture();
             float shadowdebuglayer();
+
+            // Particle profiler instrumentation
+            enum ProfilePass
+            {
+                PROFILE_UPDATE, PROFILE_UPLOAD, PROFILE_SPAWN, PROFILE_PREPARE, PROFILE_SIMULATE, PROFILE_COMMANDS,
+                PROFILE_SCATTER, PROFILE_SORT, PROFILE_TRAIL_PREPARE, PROFILE_LIGHT_UPLOAD, PROFILE_SHADOW_MASKS, PROFILE_SHADOWS,
+                PROFILE_SHADOW_CULL, PROFILE_SUN, PROFILE_LOCAL, PROFILE_SHADOW_FILTER, PROFILE_TRANSPARENCY, PROFILE_DEPTH,
+                PROFILE_BILLBOARDS, PROFILE_ALPHA, PROFILE_ADDITIVE, PROFILE_MULTIPLY, PROFILE_TRAILS, PROFILE_TRAIL_DRAW, PROFILE_COMPOSE,
+                PROFILE_DISTORT_ACCUM, PROFILE_DISTORT_DRAW, PROFILE_DISTORT_RECONSTRUCT, PROFILE_DISTORT_RESOLVE, PROFILE_GPU_COUNT
+            };
+            enum ProfileCPU { CPU_LEGACY, CPU_EMITTERS, CPU_QUEUE, CPU_DEFINITIONS, CPU_SIMULATION, CPU_RENDER, CPU_OVERHEAD, PROFILE_CPU_COUNT };
+            enum { PROFILE_EFFECT_COUNT = MAX_MATERIALS + MAX_EMITTERS };
+            struct ProfileEffectCounts
+            {
+                uint32_t live, visible, shadowenabled, collisionenabled, trailenabled, culled, padding[2];
+            };
+
+            int beginprofilegpu(ProfilePass pass, int material);
+            void endprofilegpu(int scope);
+            Uint64 profileoverheadticks();
+            void recordprofilecpu(ProfileCPU pass, Uint64 ticks, Uint64 overhead);
+            extern bool profilecollecting;
+            struct ProfileGPU
+            {
+                int scope;
+                explicit ProfileGPU(ProfilePass pass, int material = -1, bool enabled = true)
+                    : scope(profilecollecting && enabled ? beginprofilegpu(pass, material) : -1)
+                {
+                }
+                ~ProfileGPU()
+                {
+                    if(scope >= 0) endprofilegpu(scope);
+                }
+            };
+            struct ProfileCPUTime
+            {
+                ProfileCPU pass;
+                Uint64 start, overhead;
+                explicit ProfileCPUTime(ProfileCPU pass, bool enabled = true) : pass(pass),
+                    start(profilecollecting && enabled ? SDL_GetPerformanceCounter() : 0),
+                    overhead(start && pass != CPU_OVERHEAD ? profileoverheadticks() : 0)
+                {
+                }
+                ~ProfileCPUTime()
+                {
+                    if(start) recordprofilecpu(pass, SDL_GetPerformanceCounter() - start, overhead);
+                }
+            };
+            void profilecountdispatch(int count = 1);
+            void profileviewport(int width, int height, int mode);
+            void profilefilter(const char *name);
+            void profileisolate(const char *name);
+            void profilecapture(int frames);
+            void profileview(int view, int offset);
+            void profilesuspend();
+            void profileexport(const char *filename);
+            void profilereset();
+            void releaseprofiler();
+            void profileinvalidatecounters();
+            void profiledefinitionschanged();
+            void refreshprofileisolation();
+            void profilequeue(const QueuedEmission &request);
+            void profileinstances(int (&counts)[MAX_EMITTERS]);
+            GLuint compileprofilecensus();
+            void updateprofilecensus(const GPUEnvironment &environment);
+            bool requestprofilestats(int frame, GLuint census);
+            struct ProfileDraws
+            {
+                int scope = -1;
+                ProfilePass pass = PROFILE_GPU_COUNT;
+                void draw(ProfilePass label, int material);
+                void submitted();
+                void close();
+                ~ProfileDraws()
+                {
+                    if(scope >= 0) endprofilegpu(scope);
+                }
+            };
+            void profilecounters(int frame, const PoolStats &stats, const ProfileEffectCounts *effects);
+            const GLsizeiptr (&poolallocations())[NUM_BUFFERS];
+            size_t transparencybytes();
+            size_t distortionbytes();
+            size_t lightingbytes();
+            size_t shadowmaskbytes();
+            extern bool profileisolationactive;
+            bool profilevisiblematerial(int material);
+            void uploadprofileisolation(GLuint program, GLint uniform);
 
             // Diagnostic counters, fences and GPU timers
             enum TimingPass

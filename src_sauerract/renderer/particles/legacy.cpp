@@ -56,6 +56,7 @@ namespace renderer
         bool emitlegacy(int type, const vec &origin, const vec &direction, int fade, int color, float size, int gravity, int age, int icon,
                         physent *owner, bool trail, float opacity)
         {
+            ProfileCPUTime cpu(CPU_LEGACY);
             if(!initialized() || type < 0 || type > PART_LENS_FLARE) return false;
             const Definitions &definitions = currentdefinitions();
             int id = definitions.legacy[type];

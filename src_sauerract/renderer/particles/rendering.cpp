@@ -96,6 +96,9 @@ namespace renderer
             while(first < end && visiblebatchmaterial(first, definitions) < 0) ++first;
             if(first == end) return;
             const bool direct = pass.mode == PARTICLE_DIRECT;
+            ProfileCPUTime cpu(CPU_RENDER, direct && !drawtex);
+            ProfileGPU profile(PROFILE_TRANSPARENCY, -1, direct);
+            if(profilecollecting) profileviewport(direct ? vieww : pass.width, direct ? viewh : pass.height, pass.mode);
             const bool total = direct && begintiming(TOTAL_TRANSPARENCY_TIMING);
             const bool transparent = direct && begintiming(TRANSPARENT_TIMING);
 
@@ -169,6 +172,7 @@ namespace renderer
             glDepthMask(GL_FALSE);
             glDisable(GL_CULL_FACE);
             glUseProgram_(programs.drawprogram);
+            if(profileisolationactive) uploadprofileisolation(programs.drawprogram, programs.drawisolation);
             bool trails = false;
             for(int batch = first; batch < end && !trails; ++batch) trails = traildrawable(batch);
             if(trailsavailable())
@@ -236,13 +240,15 @@ namespace renderer
                     bindbuffer(DEAD_BINDING, TRAIL_DRAW);
                     bindbuffer(DEST_BINDING, TRAIL_SORTED);
                 }
+                ProfileGPU profile(phase ? PROFILE_TRAILS : PROFILE_BILLBOARDS);
                 TimingPass timer = phase ? TRAIL_TIMING : LIGHTING_TIMING;
                 bool timed = (phase || illuminated) && begintiming(timer);
+                ProfileDraws draws;
                 for(int batch = first; batch < end; ++batch)
                 {
                     if(phase ? !traildrawable(batch) : !particledrawable(batch)) continue;
                     int material = visiblebatchmaterial(batch, definitions);
-                    if(material < 0) continue;
+                    if(material < 0 || (profileisolationactive && !profilevisiblematerial(material))) continue;
                     const MaterialDefinition &entry = definitions.materials[material];
                     if(!entry.tex || !entry.tex->id ||
                        (phase && (entry.gpu.lighting > LIGHT_EMISSIVE || entry.gpu.blend == BLEND_MULTIPLY))) continue;
@@ -289,8 +295,16 @@ namespace renderer
                     }
                     glUniform1i_(programs.uniforms.lightingmode, mode);
                     glUniform1i_(programs.uniforms.batch, batch);
+                    if(profilecollecting && !drawtex)
+                    {
+                        const ProfilePass drawpass = phase ? PROFILE_TRAIL_DRAW : entry.gpu.blend == BLEND_ALPHA ? PROFILE_ALPHA :
+                            entry.gpu.blend == BLEND_ADDITIVE ? PROFILE_ADDITIVE : PROFILE_MULTIPLY;
+                        draws.draw(drawpass, material);
+                    }
                     glDrawArraysIndirect_(GL_TRIANGLES, reinterpret_cast<const void *>(size_t(batch) * sizeof(DrawCommand)));
+                    if(profilecollecting) draws.submitted();
                 }
+                draws.close();
                 endtiming(timer, timed);
             }
 
