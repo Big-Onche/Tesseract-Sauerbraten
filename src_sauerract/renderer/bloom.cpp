@@ -6,6 +6,7 @@
 ////////////////////////////////////////////////
 
 #include "hdr.h"
+#include "profiler.h"
 
 namespace renderer
 {
@@ -86,16 +87,16 @@ namespace renderer
     {
         if(!preparebloom(width, height)) return false;
 
-        timer *extracttimer = begintimer("bloom extraction");
+        profiling::Timer extracttimer("bloom extraction", profiling::POST_PROCESSING);
         if(!bindtarget(brighttex, brightw, brighth, "bloom mask"))
         {
-            endtimer(extracttimer);
+            extracttimer.end();
             return false;
         }
         Shader *maskshader = useshaderbyname("bloommask");
         if(!maskshader)
         {
-            endtimer(extracttimer);
+            extracttimer.end();
             return false;
         }
         maskshader->set();
@@ -103,13 +104,13 @@ namespace renderer
         bindrect(GL_TEXTURE0, hdrtex);
         glActiveTexture_(GL_TEXTURE0);
         screenquad(width, height);
-        endtimer(extracttimer);
+        extracttimer.end();
 
-        timer *blurtimer = begintimer("bloom blur");
+        profiling::Timer blurtimer("bloom blur", profiling::POST_PROCESSING);
         Shader *blurshader = useshaderbyname("bloomblur");
         if(!blurshader)
         {
-            endtimer(blurtimer);
+            blurtimer.end();
             return false;
         }
         const bool wideflags[NUM_BLOOM_MIPS] = { true, false, true, false, true };
@@ -121,7 +122,7 @@ namespace renderer
             LOCALPARAMF(blurParams, 1.0f, wideflags[i] ? 1.0f : 0.0f, float(sourcew)/max(sourceh, 1), 0.0f);
             if(!bindtarget(bloomtemp[i], mipw[i], miph[i], "horizontal bloom blur"))
             {
-                endtimer(blurtimer);
+                blurtimer.end();
                 return false;
             }
             bindrect(GL_TEXTURE0, source);
@@ -132,7 +133,7 @@ namespace renderer
             LOCALPARAMF(blurParams, 0.0f, wideflags[i] ? 1.0f : 0.0f, float(mipw[i])/max(miph[i], 1), 0.0f);
             if(!bindtarget(bloomtex[i], mipw[i], miph[i], "vertical bloom blur"))
             {
-                endtimer(blurtimer);
+                blurtimer.end();
                 return false;
             }
             bindrect(GL_TEXTURE0, bloomtemp[i]);
@@ -143,7 +144,7 @@ namespace renderer
             sourcew = mipw[i];
             sourceh = miph[i];
         }
-        endtimer(blurtimer);
+        blurtimer.end();
         return true;
     }
 

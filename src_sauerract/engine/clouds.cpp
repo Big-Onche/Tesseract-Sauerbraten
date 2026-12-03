@@ -2,6 +2,7 @@
 
 #include "FastNoiseLite.h"
 #include "engine.h"
+#include "../renderer/profiler.h"
 
 extern GLuint hdrfbo, mshdrfbo;
 extern int atmo;
@@ -65,6 +66,7 @@ namespace volumetricClouds
     };
     GLuint vcdebugquery[VC_DEBUG_QUERY_COUNT] = { 0, 0, 0 };
     GLuint vcdebugtimestampquery[VC_DEBUG_QUERY_COUNT][VC_DEBUG_TIMESTAMPS] = { { 0 } };
+    unsigned int vcglobalframes[VC_DEBUG_QUERY_COUNT] = {};
     int vcdebugquerycycle = 0, vcdebugquerywaiting = 0, vcdebugcpustart = 0;
     int vcdebugtimestampcycle = 0, vcdebugtimestampwaiting = 0, vcdebugtimestampactive = -1;
     int vcdebugpassmask[VC_DEBUG_QUERY_COUNT] = { 0, 0, 0 };
@@ -392,15 +394,16 @@ namespace volumetricClouds
     {
         loopi(VC_DEBUG_QUERY_COUNT) if(vcdebugtimestampwaiting&(1<<i))
         {
-            GLint available = 0;
-            glGetQueryObjectiv_(vcdebugtimestampquery[i][1], GL_QUERY_RESULT_AVAILABLE, &available);
-            if(!available) continue;
+            if(!renderer::profiling::queryready(vcdebugtimestampquery[i][1])) continue;
 
-            GLuint64EXT totalstart = 0, totalend = 0;
-            glGetQueryObjectui64v_(vcdebugtimestampquery[i][0], GL_QUERY_RESULT, &totalstart);
-            glGetQueryObjectui64v_(vcdebugtimestampquery[i][1], GL_QUERY_RESULT, &totalend);
-            vcdebugms = max(float(totalend - totalstart) * 1.0e-6f, 0.0f);
-            updatebudgetcontroller(vcdebugms);
+            const uint64_t totalstart = renderer::profiling::queryresult(vcdebugtimestampquery[i][0]),
+                           totalend = renderer::profiling::queryresult(vcdebugtimestampquery[i][1]);
+            if(totalend >= totalstart)
+            {
+                vcdebugms = float(totalend - totalstart)*1e-6f;
+                updatebudgetcontroller(vcdebugms);
+                if(vcglobalframes[i]) renderer::profiling::record(vcglobalframes[i], renderer::profiling::CLOUDS, vcdebugms);
+            }
             loopj(VC_DEBUG_PASS_COUNT) if(vcdebugpassmask[i]&(1<<j))
             {
                 GLuint64EXT passstart = 0, passend = 0;
@@ -433,22 +436,27 @@ namespace volumetricClouds
         vcdebugtimestamps = false;
         vcdebugcputimer = false;
         vcdebugtimestampactive = -1;
-        if(!debugvc && vcbudget <= 0.0f) return;
+        const unsigned int globalframe = renderer::profiling::recordingframe ? renderer::profiling::track(renderer::profiling::CLOUDS) : 0;
+        if(!globalframe && !debugvc && vcbudget <= 0.0f) return;
 
         polldebugtimer();
-        if(debugvc && hasTQ && glQueryCounter_)
+        if((debugvc || globalframe) && renderer::profiling::timestampsupported())
         {
-            if(!vcdebugtimestampquery[0][0]) glGenQueries_(VC_DEBUG_QUERY_COUNT * VC_DEBUG_TIMESTAMPS, &vcdebugtimestampquery[0][0]);
             if(!(vcdebugtimestampwaiting&(1<<vcdebugtimestampcycle)))
             {
                 vcdebugtimestampactive = vcdebugtimestampcycle;
+                GLuint *queries = vcdebugtimestampquery[vcdebugtimestampactive];
+                if(!queries[0]) glGenQueries_(2, queries);
+                if(debugvc && !queries[2]) glGenQueries_(VC_DEBUG_TIMESTAMPS - 2, queries + 2);
+                vcglobalframes[vcdebugtimestampactive] = globalframe;
                 vcdebugpassmask[vcdebugtimestampactive] = 0;
-                glQueryCounter_(vcdebugtimestampquery[vcdebugtimestampactive][0], GL_TIMESTAMP);
+                glQueryCounter_(queries[0], GL_TIMESTAMP);
                 vcdebugtimestamps = true;
                 return;
             }
         }
 
+        if(!debugvc && vcbudget <= 0.0f) return;
         if(hasTQ && !deferquery)
         {
             if(!vcdebugquery[0]) glGenQueries_(VC_DEBUG_QUERY_COUNT, vcdebugquery);
@@ -470,20 +478,19 @@ namespace volumetricClouds
 
     static void begindebugpass(VCDebugPass pass)
     {
-        if(!vcdebugtimestamps) return;
+        if(!vcdebugtimestamps || !debugvc) return;
         vcdebugpassmask[vcdebugtimestampactive] |= 1<<pass;
         glQueryCounter_(vcdebugtimestampquery[vcdebugtimestampactive][2 + 2*pass], GL_TIMESTAMP);
     }
 
     static void enddebugpass(VCDebugPass pass)
     {
-        if(!vcdebugtimestamps) return;
+        if(!vcdebugtimestamps || !debugvc) return;
         glQueryCounter_(vcdebugtimestampquery[vcdebugtimestampactive][2 + 2*pass + 1], GL_TIMESTAMP);
     }
 
     static void enddebugtimer()
     {
-        if(!debugvc && vcbudget <= 0.0f) return;
         if(vcdebugtimestamps)
         {
             glQueryCounter_(vcdebugtimestampquery[vcdebugtimestampactive][1], GL_TIMESTAMP);
@@ -511,7 +518,11 @@ namespace volumetricClouds
     static void cleanupdebugtimer()
     {
         if(vcdebugquery[0]) glDeleteQueries_(VC_DEBUG_QUERY_COUNT, vcdebugquery);
-        if(vcdebugtimestampquery[0][0]) glDeleteQueries_(VC_DEBUG_QUERY_COUNT * VC_DEBUG_TIMESTAMPS, &vcdebugtimestampquery[0][0]);
+        for(const auto &queries : vcdebugtimestampquery)
+        {
+            if(queries[0]) glDeleteQueries_(2, queries);
+            if(queries[2]) glDeleteQueries_(VC_DEBUG_TIMESTAMPS - 2, queries + 2);
+        }
         memset(vcdebugquery, 0, sizeof(vcdebugquery));
         memset(vcdebugtimestampquery, 0, sizeof(vcdebugtimestampquery));
         vcdebugquerywaiting = 0;

@@ -226,6 +226,8 @@
 		<Unit filename="../renderer/pbr.cpp" />
 		<Unit filename="../renderer/reflections.cpp" />
 		<Unit filename="../renderer/reflections.h" />
+		<Unit filename="../renderer/profiler.cpp" />
+		<Unit filename="../renderer/profiler.h" />
 		<Unit filename="../renderer/renderer.cpp" />
 		<Unit filename="../renderer/renderer.h" />
 		<Unit filename="../renderer/skylight.cpp" />

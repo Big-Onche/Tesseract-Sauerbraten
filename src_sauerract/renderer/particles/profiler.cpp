@@ -59,6 +59,7 @@ namespace renderer
             struct Frame
             {
                 int number, generation, time, level, effects;
+                unsigned int globalframe;
                 int width, height, fullwidth, fullheight, mode, dispatches;
                 int shadowprojections, shadowres, shadowslices, shadowquality, requestedshadowres, requestedshadowslices;
                 int lighting, deformation, oit, distortion, samples;
@@ -104,8 +105,8 @@ namespace renderer
             static std::vector<Frame> capture;
             static EffectRow effects[PROFILE_EFFECT_COUNT];
             static int generation = 1, captureleft, capturestart, effectsframe, counterfloor, lastcounterrequest = -2000;
-            static int lastrefresh = -2000, lastcensusrequest = -2000, statstime, skipped, nextset, page, effectoffset;
-            static bool checktimestamps = true, timestamps, censusattempted, censussampled, countersvalid, environmentallocated;
+            static int lastrefresh = -2000, lastcensusrequest = -2000, statstime, skipped, nextset, page, effectoffset, globalroot = -1;
+            static bool timestamps, censusattempted, censussampled, countersvalid, environmentallocated;
             static GLuint censusprogram, censusbuffer;
             static Uint64 frequency, cputicks[PROFILE_CPU_COUNT];
             static uint64_t requests[PROFILE_EFFECT_COUNT], sampledrequests[PROFILE_EFFECT_COUNT], previousrequests[PROFILE_EFFECT_COUNT];
@@ -172,9 +173,7 @@ namespace renderer
                         if(set.pending && (!oldest || set.frame.number < oldest->frame.number)) oldest = &set;
                     if(!oldest) return;
                     QuerySet &set = *oldest;
-                    GLint available = GL_FALSE;
-                    glGetQueryObjectiv_(set.queries[2*set.last + 1], GL_QUERY_RESULT_AVAILABLE, &available);
-                    if(!available) return;
+                    if(!profiling::queryready(set.queries[2*set.last + 1])) return;
 
                     // Timestamp query completion is ordered, so the final timestamp also gates every earlier pair.
                     set.pending = false;
@@ -184,9 +183,7 @@ namespace renderer
                     bool valid = true;
                     loopi(set.used)
                     {
-                        GLuint64EXT begin = 0, end = 0;
-                        glGetQueryObjectui64v_(set.queries[2*i], GL_QUERY_RESULT, &begin);
-                        glGetQueryObjectui64v_(set.queries[2*i + 1], GL_QUERY_RESULT, &end);
+                        const uint64_t begin = profiling::queryresult(set.queries[2*i]), end = profiling::queryresult(set.queries[2*i + 1]);
                         if(end < begin) valid = false;
                         elapsed[i] = exclusive[i] = end >= begin ? end - begin : 0;
                     }
@@ -210,22 +207,10 @@ namespace renderer
                         }
                     }
                     result.gpuvalid = true;
+                    if(result.globalframe && result.generation) profiling::record(result.globalframe, profiling::GPU_PARTICLES, result.totalgpu);
                     if(result.generation == generation) pushhistory(gpuhistory, result);
                     if(Frame *out = captured(result.number)) copygpu(*out, result);
                 }
-            }
-
-            bool hastimestamps()
-            {
-                if(checktimestamps)
-                {
-                    checktimestamps = false;
-                    GLint bits = 0;
-                    if(hasTQ && glQueryCounter_ && glGetQueryiv_ && glGenQueries_ && glDeleteQueries_ &&
-                       glGetQueryObjectiv_ && glGetQueryObjectui64v_) glGetQueryiv_(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &bits);
-                    timestamps = bits > 0;
-                }
-                return timestamps;
             }
 
             void collectmemory()
@@ -334,7 +319,8 @@ namespace renderer
             profilecollecting = true;
             censussampled = false;
 
-            if(hastimestamps())
+            timestamps = profiling::timestampsupported();
+            if(timestamps)
             {
                 const int need = level >= 2 || effectlevel ? MAX_SCOPES : BASIC_SCOPES;
                 loopi(QUERY_SETS)
@@ -362,6 +348,7 @@ namespace renderer
 
         int detail::beginprofilegpu(ProfilePass pass, int material)
         {
+            if(profiling::recordingframe && !frame.globalframe) frame.globalframe = profiling::track(profiling::GPU_PARTICLES);
             if(!recording || drawtex) return -1;
             QuerySet &set = *recording;
             if(frame.level < 2 && set.parent >= 0 && (material < 0 || !frame.effects)) return -1;
@@ -390,6 +377,19 @@ namespace renderer
             set.last = scope;
             set.parent = set.scopes[scope].parent;
             cputicks[CPU_OVERHEAD] += SDL_GetPerformanceCounter() - start;
+        }
+
+        int detail::beginglobalprofilegpu()
+        {
+            if(globalroot >= 0) return -1;
+            globalroot = profiling::begin(profiling::GPU_PARTICLES);
+            return globalroot;
+        }
+
+        void detail::endglobalprofilegpu(int scope)
+        {
+            profiling::end(scope);
+            globalroot = -1;
         }
 
         Uint64 detail::profileoverheadticks()
@@ -608,7 +608,6 @@ namespace renderer
             if(censusbuffer) glDeleteBuffers_(1, &censusbuffer);
             censusprogram = censusbuffer = 0;
             censusattempted = environmentallocated = timestamps = false;
-            checktimestamps = true;
             profilecollecting = false;
             recording = NULL;
             profileinvalidatecounters();

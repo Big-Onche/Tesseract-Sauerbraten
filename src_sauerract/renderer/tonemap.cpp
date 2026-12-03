@@ -6,6 +6,7 @@
 ////////////////////////////////////////////////
 
 #include "hdr.h"
+#include "profiler.h"
 
 namespace renderer
 {
@@ -171,17 +172,17 @@ namespace renderer
         if(drawtex || (eyeadaptvalid && lastadaptmillis == lastmillis)) return true;
         if(!prepareeyeadaptation(width, height)) return false;
 
-        timer *timer = begintimer("eye adaptation");
+        profiling::Timer timer("eye adaptation", profiling::POST_PROCESSING);
         Shader *luminanceshader = useshaderbyname("eyeluminance"), *reduceshader = useshaderbyname("eyereduce"),
                *adaptshader = useshaderbyname("eyeadapt");
         if(!luminanceshader || !reduceshader || !adaptshader)
         {
-            endtimer(timer);
+            timer.end();
             return false;
         }
 
         glBindFramebuffer_(GL_FRAMEBUFFER, eyefbo);
-        if(!attach(eyelumtex[0], "eye-adaptation luminance")) { endtimer(timer); return false; }
+        if(!attach(eyelumtex[0], "eye-adaptation luminance")) { timer.end(); return false; }
         glViewport(0, 0, eyelumw[0], eyelumh[0]);
         luminanceshader->set();
         bindrect(GL_TEXTURE0, hdrtex);
@@ -192,7 +193,7 @@ namespace renderer
         loopi(eyelevels - 1)
         {
             const int level = i + 1;
-            if(!attach(eyelumtex[level], "eye-adaptation reduction")) { endtimer(timer); return false; }
+            if(!attach(eyelumtex[level], "eye-adaptation reduction")) { timer.end(); return false; }
             glViewport(0, 0, eyelumw[level], eyelumh[level]);
             bindrect(GL_TEXTURE0, eyelumtex[i]);
             glActiveTexture_(GL_TEXTURE0);
@@ -200,7 +201,7 @@ namespace renderer
         }
 
         const int nextadapt = 1 - eyeadaptindex;
-        if(!attach(eyeadapttex[nextadapt], "eye-adaptation history")) { endtimer(timer); return false; }
+        if(!attach(eyeadapttex[nextadapt], "eye-adaptation history")) { timer.end(); return false; }
         glViewport(0, 0, 1, 1);
         adaptshader->set();
         const float elapsed = eyeadaptvalid ? max(lastmillis - lastadaptmillis, 0)/1000.0f : 0.0f;
@@ -225,7 +226,7 @@ namespace renderer
         }
 
         glActiveTexture_(GL_TEXTURE0);
-        endtimer(timer);
+        timer.end();
         return true;
     }
 
@@ -262,18 +263,18 @@ namespace renderer
 
     bool combinehdr(GLuint hdrtex, int width, int height)
     {
-        timer *timer = begintimer("bloom composition");
+        profiling::Timer timer("bloom composition", profiling::POST_PROCESSING);
         glBindFramebuffer_(GL_FRAMEBUFFER, tonefbo);
         if(!attach(compositetex, "HDR composite"))
         {
-            endtimer(timer);
+            timer.end();
             return false;
         }
         glViewport(0, 0, width, height);
         Shader *shader = useshaderbyname("combine");
         if(!shader)
         {
-            endtimer(timer);
+            timer.end();
             return false;
         }
         shader->set();
@@ -286,13 +287,13 @@ namespace renderer
         loopi(5) bindrect(GL_TEXTURE2 + i, bloommip(i));
         glActiveTexture_(GL_TEXTURE0);
         screenquad(width, height);
-        endtimer(timer);
+        timer.end();
         return true;
     }
 
     bool tonemaphdr(GLuint outfbo, int width, int height, int aatype)
     {
-        timer *timer = begintimer("tonemapping");
+        profiling::Timer timer("tonemapping", profiling::POST_PROCESSING);
         const char *shadername = "tonemap";
         switch(aatype)
         {
@@ -305,7 +306,7 @@ namespace renderer
         Shader *shader = useshaderbyname(shadername);
         if(!shader)
         {
-            endtimer(timer);
+            timer.end();
             return false;
         }
         shader->set();
@@ -332,7 +333,7 @@ namespace renderer
         glActiveTexture_(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_3D, 0);
         glActiveTexture_(GL_TEXTURE0);
-        endtimer(timer);
+        timer.end();
         return true;
     }
 

@@ -3,8 +3,11 @@
 #include "engine.h"
 #include "../renderer/hmm.h"
 #include "../renderer/particles/particles.h"
+#include "../renderer/profiler.h"
 #include "../renderer/reflections.h"
 #include "../renderer/volumetrics.h"
+
+#include <deque>
 
 void (APIENTRYP glGenSamplers_)(GLsizei, GLuint *) = NULL;
 void (APIENTRYP glDeleteSamplers_)(GLsizei, const GLuint *) = NULL;
@@ -1192,37 +1195,58 @@ struct timer
     enum { MAXQUERY = 4 };
 
     const char *name;
-    bool gpu;
+    bool gpu, active;
     GLuint query[MAXQUERY];
     int waiting;
     uint starttime;
     float result, print;
 };
-static vector<timer> timers;
+static std::deque<timer> timers;
 static vector<int> timerorder;
 static int timercycle = 0;
+static unsigned int timergeneration;
 
 extern int usetimers;
 
 timer *findtimer(const char *name, bool gpu)
 {
-    loopv(timers) if(!strcmp(timers[i].name, name) && timers[i].gpu == gpu)
+    loopi(int(timers.size())) if(!strcmp(timers[i].name, name) && timers[i].gpu == gpu)
     {
         timerorder.removeobj(i);
         timerorder.add(i);
         return &timers[i];
     }
-    timerorder.add(timers.length());
-    timer &t = timers.add();
+    timerorder.add(int(timers.size()));
+    timers.emplace_back();
+    timer &t = timers.back();
     t.name = name;
     t.gpu = gpu;
+    t.active = false;
     memset(t.query, 0, sizeof(t.query));
-    if(gpu) glGenQueries_(timer::MAXQUERY, t.query);
     t.waiting = 0;
     t.starttime = 0;
     t.result = -1;
     t.print = -1;
     return &t;
+}
+
+namespace renderer
+{
+    namespace profiling
+    {
+        LegacyResult legacyresult(const char *name)
+        {
+            if(!usetimers || inbetweenframes || deferquery) return {};
+            timer *t = findtimer(name, true);
+            t->active = true;
+            return { &t->result, timergeneration };
+        }
+
+        void LegacyResult::publish(float ms) const
+        {
+            if(value && generation == timergeneration) *value = ms;
+        }
+    }
 }
 
 timer *begintimer(const char *name, bool gpu)
@@ -1231,11 +1255,14 @@ timer *begintimer(const char *name, bool gpu)
     timer *t = findtimer(name, gpu);
     if(t->gpu)
     {
+        if(t->waiting & (1 << timercycle)) return NULL;
+        if(!t->query[0]) glGenQueries_(timer::MAXQUERY, t->query);
         deferquery++;
         glBeginQuery_(GL_TIME_ELAPSED_EXT, t->query[timercycle]);
         t->waiting |= 1<<timercycle;
     }
     else t->starttime = getclockmillis();
+    t->active = true;
     return t;
 }
 
@@ -1254,31 +1281,22 @@ void synctimers()
 {
     timercycle = (timercycle + 1) % timer::MAXQUERY;
 
-    loopv(timers)
+    for(timer &t : timers)
     {
-        timer &t = timers[i];
-        if(t.waiting&(1<<timercycle))
+        t.active = false;
+        if((t.waiting & (1 << timercycle)) && renderer::profiling::queryready(t.query[timercycle]))
         {
-            GLint available = 0;
-            while(!available)
-                glGetQueryObjectiv_(t.query[timercycle], GL_QUERY_RESULT_AVAILABLE, &available);
-            GLuint64EXT result = 0;
-            glGetQueryObjectui64v_(t.query[timercycle], GL_QUERY_RESULT, &result);
-            t.result = max(float(result) * 1e-6f, 0.0f);
+            t.result = float(renderer::profiling::queryresult(t.query[timercycle]))*1e-6f;
             t.waiting &= ~(1<<timercycle);
         }
-        else t.result = -1;
     }
 }
 
 void cleanuptimers()
 {
-    loopv(timers)
-    {
-        timer &t = timers[i];
-        if(t.gpu) glDeleteQueries_(timer::MAXQUERY, t.query);
-    }
-    timers.shrink(0);
+    ++timergeneration;
+    for(timer &t : timers) if(t.query[0]) glDeleteQueries_(timer::MAXQUERY, t.query);
+    timers.clear();
     timerorder.shrink(0);
 }
 
@@ -1303,7 +1321,7 @@ void printtimers(int conw, int conh)
     {
         timer &t = timers[timerorder[i]];
         if(t.print < 0 ? t.result >= 0 : totalmillis - lastprint >= 200) t.print = t.result;
-        if(t.print < 0 || (t.gpu && !(t.waiting&(1<<timercycle)))) continue;
+        if(t.print < 0 || !t.active) continue;
         draw_textf("%s%s %5.2f ms", conw-20*FONTH, conh-FONTH*3/2-offset*9*FONTH/8, t.name, t.gpu ? "" : " (cpu)", t.print);
         offset++;
     }
@@ -1742,6 +1760,7 @@ vec calcavatarpos(const vec &pos, float dist)
 void renderavatar()
 {
     if(isthirdperson()) return;
+    renderer::profiling::Scope gputimer(renderer::profiling::GBUFFER);
 
     matrix4 oldprojmatrix = nojittermatrix;
     projmatrix.perspective(curavatarfov, aspect, nearplane, farplane);
@@ -3031,6 +3050,7 @@ void gl_drawhud()
     lensFlares::debugview();
     renderer::reflections::drawprofiler();
     if(!hidehud && !mainmenu && renderer::particles::gpuparticlesprofile) renderer::particles::drawprofile(w, h, conscale);
+    if(!hidehud && !mainmenu && renderer::profiling::renderprofiler) renderer::profiling::draw(w, h, conscale);
 
     glDisable(GL_BLEND);
 
@@ -3059,6 +3079,8 @@ void gl_setupframe(bool force)
 void gl_drawframe()
 {
     synctimers();
+    if(renderer::profiling::renderprofiler) renderer::profiling::beginframe(!mainmenu);
+    else if(renderer::profiling::sessionactive) renderer::profiling::cleanup();
     // Advance once per displayed frame so every lighting pass shares the same bounded PCSS seed.
     static uint shadowframe = 0;
     GLOBALPARAMF(localpcssframe, float(shadowframe++ & 4095));
@@ -3072,6 +3094,7 @@ void gl_drawframe()
     else gl_drawview();
     UI::render();
     gl_drawhud();
+    if(renderer::profiling::recordingframe) renderer::profiling::endframe();
     if(renderer::particles::detail::profilecollecting) renderer::particles::endprofileframe();
 }
 
@@ -3079,6 +3102,7 @@ void cleanupgl()
 {
     clearminimap();
     renderer::hmm::cleanupgpu();
+    renderer::profiling::cleanup();
     cleanuptimers();
     cleanupscreenquad();
     gle::cleanup();

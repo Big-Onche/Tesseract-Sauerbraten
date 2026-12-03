@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/profiler.h"
 
 #define NUMCAUSTICS 32
 
@@ -80,6 +81,7 @@ void rendercaustics(float surface, float syl, float syr)
 
 void renderwaterfog(int mat, float surface)
 {
+    renderer::profiling::Scope profile(renderer::profiling::WATER);
     glDepthFunc(GL_NOTEQUAL);
     glDepthMask(GL_FALSE);
     glDepthRange(1, 1);
@@ -550,6 +552,7 @@ void renderwaterfalls()
     {
         vector<materialsurface> &surfs = waterfallsurfs[k];
         if(surfs.empty()) continue;
+        renderer::profiling::Scope profile(renderer::profiling::WATER);
 
         MatSlot &wslot = lookupmaterialslot(MAT_WATER+k);
 
@@ -601,6 +604,7 @@ void renderwater()
     {
         vector<materialsurface> &surfs = watersurfs[k];
         if(surfs.empty()) continue;
+        renderer::profiling::Scope profile(renderer::profiling::WATER);
 
         MatSlot &wslot = lookupmaterialslot(MAT_WATER+k);
 

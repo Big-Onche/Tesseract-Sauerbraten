@@ -9,6 +9,7 @@
  */
 
 #include "engine.h"
+#include "profiler.h"
 #include "volumetrics.h"
 #include "particles/particles.h"
 #include "skylight.h"
@@ -179,7 +180,7 @@ namespace renderer
                 Shader *shader = useshaderbyname(msaalight ? (shadowatlastarget == GL_TEXTURE_2D ? "cvolraymarchms2d" : "cvolraymarchmsrect") :
                                                              (shadowatlastarget == GL_TEXTURE_2D ? "cvolraymarch2d" : "cvolraymarchrect"));
                 if(!shader || shader->isnull()) return false;
-                timer *timer = begintimer("volumetric rendering");
+                profiling::Timer timer("volumetric rendering", profiling::VOLUMETRICS);
                 shader->set();
                 LOCALPARAM(worldmatrix, worldmatrix);
                 LOCALPARAM(camera, camera1->o);
@@ -224,7 +225,7 @@ namespace renderer
                 float sunscale = 2.0f*ldrscaleb*getdirectionallightscale()*getdirectionallightvisibility();
                 LOCALPARAMF(cvolSunColor, sun.x*sunscale, sun.y*sunscale, sun.z*sunscale);
                 screenquad(vieww, viewh);
-                endtimer(timer);
+                timer.end();
                 return true;
             }
 
@@ -234,7 +235,7 @@ namespace renderer
                 if(!bindhistorytargets(destination)) return false;
                 Shader *shader = useshaderbyname("cvoltemporal");
                 if(!shader || shader->isnull()) return false;
-                timer *timer = begintimer("volumetric temporal");
+                profiling::Timer timer("volumetric temporal", profiling::VOLUMETRICS);
                 shader->set();
                 LOCALPARAM(linearworldmatrix, linearworldmatrix);
                 LOCALPARAM(camera, camera1->o);
@@ -250,7 +251,7 @@ namespace renderer
                 bindrectangle(GL_TEXTURE3, historydepth[historyindex]);
                 glActiveTexture_(GL_TEXTURE0);
                 screenquad();
-                endtimer(timer);
+                timer.end();
                 historyindex = destination;
                 return true;
             }
@@ -261,14 +262,14 @@ namespace renderer
                 if(!bindtarget(filteredtexture, volumetricwidth, volumetricheight, "spatial filter")) return 0;
                 Shader *shader = useshaderbyname("cvolspatial");
                 if(!shader || shader->isnull()) return 0;
-                timer *timer = begintimer("volumetric filtering");
+                profiling::Timer timer("volumetric filtering", profiling::VOLUMETRICS);
                 shader->set();
                 LOCALPARAMF(cvolFilterParams, float(volumetricwidth), float(volumetricheight), 0.02f, 8.0f);
                 bindrectangle(GL_TEXTURE0, historytexture[historyindex]);
                 bindrectangle(GL_TEXTURE1, rawdebugtexture);
                 glActiveTexture_(GL_TEXTURE0);
                 screenquad();
-                endtimer(timer);
+                timer.end();
                 return filteredtexture;
             }
 
@@ -278,7 +279,7 @@ namespace renderer
                 Shader *shader = useshaderbyname(msaalight ? "cvolcompositems" : "cvolcomposite");
                 Shader *copyshader = useshaderbyname("cvolcopy");
                 if(!shader || shader->isnull() || !copyshader || copyshader->isnull()) return false;
-                timer *timer = begintimer("volumetric composition");
+                profiling::Timer timer("volumetric composition", profiling::VOLUMETRICS);
                 shader->set();
                 binddepth(GL_TEXTURE0);
                 glActiveTexture_(GL_TEXTURE1);
@@ -298,7 +299,7 @@ namespace renderer
                 copyshader->set();
                 bindrectangle(GL_TEXTURE0, compositetexture);
                 screenquad();
-                endtimer(timer);
+                timer.end();
                 return true;
             }
 
@@ -316,7 +317,7 @@ namespace renderer
         FVARFP(volextinction, 0.0f, 0.0025f, 0.1f, settingschanged());
         FVARFP(voldirectstrength, 0.0f, 2.0f, 32.0f, settingschanged());
         FVARFP(volindirectstrength, 0.0f, 1.0f, 32.0f, settingschanged());
-        FVARFP(vollocalstrength, 0.0f, 8.0f, 32.0f, settingschanged());
+        FVARFP(vollocalstrength, 0.0f, 8.0f, 128.0f, settingschanged());
         VARFP(volsteps, 4, 8, 128, settingschanged());
         FVARFP(volmaxdistance, 1.0f, 1536.0f, 65536.0f, settingschanged());
         FVARFP(volheight, -65536.0f, 256.0f, 65536.0f, settingschanged());
@@ -328,7 +329,7 @@ namespace renderer
         VARFP(voluniformdensity, 0, 0, 1, settingschanged());
         CVARFR(sunvolcolour, 0, settingschanged());
         // 0 = full, 1 = half on each axis, 2 = quarter on each axis.
-        VARFP(volresolution, 0, 0, 2, cleanupvolumetric());
+        VARFP(volresolution, 0, 1, 2, cleanupvolumetric());
         VARFP(voltemporal, 0, 1, 1, settingschanged());
         VARFP(volspatial, 0, 1, 1, settingschanged());
         // 0 final; 1 filtered volume; 2 raw scattering; 3 transmittance;

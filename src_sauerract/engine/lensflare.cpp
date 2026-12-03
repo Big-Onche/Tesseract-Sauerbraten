@@ -2,6 +2,7 @@
 // good ol' OG particles ones are still in header
 
 #include "engine.h"
+#include "../renderer/profiler.h"
 
 extern GLuint hdrfbo, mshdrfbo;
 
@@ -1174,6 +1175,7 @@ namespace lensFlares
             return;
         }
 
+        renderer::profiling::Scope gputimer(renderer::profiling::LENS_FLARES);
         if(renderSun)
         {
             if(!hardCenterVisible(getdirectionallightdir(), true, sunScreen, 1.0f))

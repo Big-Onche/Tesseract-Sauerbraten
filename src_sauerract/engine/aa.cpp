@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/profiler.h"
 
 extern int intel_texalpha_bug;
 
@@ -111,11 +112,11 @@ void resolvetqaa(GLuint outfbo)
 
 void dotqaa(GLuint outfbo = 0)
 {
-    timer *tqaatimer = begintimer("tqaa");
+    renderer::profiling::Timer tqaatimer("tqaa", renderer::profiling::POST_PROCESSING);
 
     resolvetqaa(outfbo);
 
-    endtimer(tqaatimer);
+    tqaatimer.end();
 }
 
 GLuint fxaafbo = 0, fxaatex = 0;
@@ -174,7 +175,7 @@ VARFP(fxaagreenluma, 0, 0, 1, cleanupfxaa());
 
 void dofxaa(GLuint outfbo = 0)
 {
-    timer *fxaatimer = begintimer("fxaa");
+    renderer::profiling::Timer fxaatimer("fxaa", renderer::profiling::POST_PROCESSING);
 
     glBindFramebuffer_(GL_FRAMEBUFFER, tqaa ? tqaafbo[0] : outfbo);
     fxaashader->set();
@@ -183,7 +184,7 @@ void dofxaa(GLuint outfbo = 0)
 
     if(tqaa) resolvetqaa(outfbo);
 
-    endtimer(fxaatimer);
+    fxaatimer.end();
 }
 
 GLuint smaaareatex = 0, smaasearchtex = 0, smaafbo[4] = { 0, 0, 0, 0 }, smaatex[5] = { 0, 0, 0, 0, 0 };
@@ -582,7 +583,7 @@ void viewsmaa()
 
 void dosmaa(GLuint outfbo = 0, bool split = false)
 {
-    timer *smaatimer = begintimer("smaa");
+    renderer::profiling::Timer smaatimer("smaa", renderer::profiling::POST_PROCESSING);
 
     int cleardepth = msaalight ? GL_DEPTH_BUFFER_BIT | (ghasstencil > 1 ? GL_STENCIL_BUFFER_BIT : 0) : 0;
     bool depthmask = smaadepthmask && (!tqaa || msaalight),
@@ -665,7 +666,7 @@ void dosmaa(GLuint outfbo = 0, bool split = false)
 
     if(tqaa) resolvetqaa(outfbo);
 
-    endtimer(smaatimer);
+    smaatimer.end();
 }
 
 void setupaa(int w, int h)

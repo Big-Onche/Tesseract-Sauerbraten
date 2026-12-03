@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/profiler.h"
 #include "../renderer/hmm.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/bvh.h"
@@ -344,7 +345,7 @@ void renderao()
         return;
     }
 
-    timer *aotimer = begintimer("ambient obscurance");
+    renderer::profiling::Timer aotimer("ambient obscurance", renderer::profiling::AMBIENT_OCCLUSION);
 
     if(msaasamples) glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msdepthtex);
     else glBindTexture(GL_TEXTURE_RECTANGLE, gdepthtex);
@@ -438,7 +439,7 @@ void renderao()
     glBindFramebuffer_(GL_FRAMEBUFFER, msaasamples ? msfbo : gfbo);
     glViewport(0, 0, vieww, viewh);
 
-    endtimer(aotimer);
+    aotimer.end();
 }
 
 void cleanupscale()
@@ -489,7 +490,7 @@ void doscale(GLuint outfbo)
 {
     if(!scaletex[0]) return;
 
-    timer *scaletimer = begintimer("scaling");
+    renderer::profiling::Timer scaletimer("scaling", renderer::profiling::POST_PROCESSING);
 
     if(gscalecubic)
     {
@@ -513,7 +514,7 @@ void doscale(GLuint outfbo)
         screenquad(gw, gh);
     }
 
-    endtimer(scaletimer);
+    scaletimer.end();
 }
 
 VARFP(glineardepth, 0, 0, 3, initwarning("g-buffer setup", INIT_LOAD, CHANGE_SHADERS));
@@ -943,7 +944,7 @@ void resolvemsaadepth(int w = vieww, int h = viewh)
 {
     if(!msaasamples || msaalight) return;
 
-    timer *resolvetimer = drawtex ? NULL : begintimer("msaa depth resolve");
+    renderer::profiling::Timer resolvetimer("msaa depth resolve", renderer::profiling::GBUFFER, !drawtex);
 
     if(msaadepthblit)
     {
@@ -984,14 +985,14 @@ void resolvemsaadepth(int w = vieww, int h = viewh)
         else glEnable(GL_DEPTH_TEST);
     }
 
-    endtimer(resolvetimer);
+    resolvetimer.end();
 }
 
 void resolvemsaacolor(int w = vieww, int h = viewh)
 {
     if(!msaalight) return;
 
-    timer *resolvetimer = drawtex ? NULL : begintimer("msaa resolve");
+    renderer::profiling::Timer resolvetimer("msaa resolve", renderer::profiling::POST_PROCESSING, !drawtex);
 
     glBindFramebuffer_(GL_READ_FRAMEBUFFER, mshdrfbo);
     glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, hdrfbo);
@@ -999,7 +1000,7 @@ void resolvemsaacolor(int w = vieww, int h = viewh)
 
     glBindFramebuffer_(GL_FRAMEBUFFER, hdrfbo);
 
-    endtimer(resolvetimer);
+    resolvetimer.end();
 }
 
 VARFP(hdrprec, 0, 2, 3, cleanupgbuffer());
@@ -3289,10 +3290,12 @@ static void renderlightbatches(Shader *s, int stencilref, bool transparent, floa
 
 void renderlights(float bsx1 = -1, float bsy1 = -1, float bsx2 = 1, float bsy2 = 1, const uint *tilemask = NULL, int stencilmask = 0, int msaapass = 0, bool transparent = false)
 {
-    renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_LIGHTS);
     lightdebug::scope lighttimer(lightdebug::LIGHTS);
     Shader *s = drawtex == DRAWTEX_MINIMAP ? deferredminimapshader : (msaapass <= 0 ? deferredlightshader : (msaapass > 1 ? deferredmsaasampleshader : deferredmsaapixelshader));
     if(!s || s == nullshader) return;
+    renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_LIGHTS);
+    const bool shared = renderer::profiling::recordingframe && profiletimer.share(renderer::profiling::LIGHTING);
+    renderer::profiling::Scope gputimer(renderer::profiling::LIGHTING, !shared);
 
     bool depth = true;
     if(!depthtestlights) { glDisable(GL_DEPTH_TEST); depth = false; }
@@ -4170,7 +4173,7 @@ void renderradiancehints()
     if(!useradiancehints()) return;
 
     timer *rhcputimer = begintimer("radiance hints", false);
-    timer *rhtimer = begintimer("radiance hints");
+    renderer::profiling::Timer rhtimer("radiance hints", renderer::profiling::RADIANCE_HINTS);
 
     rh.setup();
     rsm.setup();
@@ -4231,7 +4234,7 @@ void renderradiancehints()
 
     shadowmapping = 0;
 
-    endtimer(rhtimer);
+    rhtimer.end();
     endtimer(rhcputimer);
 }
 
@@ -4779,7 +4782,8 @@ void rendershadowatlas()
     renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_SHADOW);
     lightdebug::scope lighttimer(lightdebug::SHADOWATLAS);
     timer *smcputimer = begintimer("shadow map", false);
-    timer *smtimer = begintimer("shadow map");
+    const bool shared = renderer::profiling::recordingframe && profiletimer.share(renderer::profiling::SHADOWS, "shadow map");
+    renderer::profiling::Timer smtimer("shadow map", renderer::profiling::SHADOWS, true, shared);
 
     glBindFramebuffer_(GL_FRAMEBUFFER, shadowatlasfbo);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -4832,8 +4836,9 @@ void rendershadowatlas()
         batchlights();
     }
 
-    endtimer(smtimer);
+    smtimer.end();
     endtimer(smcputimer);
+    profiletimer.finish();
     if(!drawtex) renderer::particles::preparelighting();
 }
 
@@ -4852,6 +4857,8 @@ void workinoq()
         if((csminoq || sminoq) && !debugshadowatlas)
         {
             renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_EARLY_SHADOW);
+            const bool shared = renderer::profiling::recordingframe && profiletimer.share(renderer::profiling::SHADOWS);
+            renderer::profiling::Scope gputimer(renderer::profiling::SHADOWS, !shared);
             if(csminoq) rendercsmshadowmaps();
             if(sminoq) rendershadowmaps();
         }
@@ -4879,7 +4886,7 @@ void rendertransparent()
 
     if(!editmode && particlelayers && ghasstencil) renderparticles(PL_UNDER);
 
-    timer *transtimer = begintimer("transparent");
+    renderer::profiling::Timer transtimer("transparent", renderer::profiling::TRANSPARENCY);
 
     if(hasalphavas&4 || hasmats&4)
     {
@@ -5056,7 +5063,7 @@ void rendertransparent()
 
     if(ghasstencil) glDisable(GL_STENCIL_TEST);
 
-    endtimer(transtimer);
+    transtimer.end();
 
     if(editmode) return;
 
@@ -5173,7 +5180,8 @@ void rendergbuffer(bool depthclear)
 {
     renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_GBUFFER);
     timer *gcputimer = drawtex ? NULL : begintimer("g-buffer", false);
-    timer *gtimer = drawtex ? NULL : begintimer("g-buffer");
+    const bool shared = renderer::profiling::recordingframe && profiletimer.share(renderer::profiling::GBUFFER, "g-buffer");
+    renderer::profiling::Timer gtimer("g-buffer", renderer::profiling::GBUFFER, !drawtex, shared);
 
     preparegbuffer(depthclear);
 
@@ -5206,7 +5214,7 @@ void rendergbuffer(bool depthclear)
         //GLERROR;
     }
 
-    endtimer(gtimer);
+    gtimer.end();
     endtimer(gcputimer);
 }
 
@@ -5268,6 +5276,7 @@ void shademodelpreview(int x, int y, int w, int h, bool background, bool scissor
 
 void shadesky()
 {
+    renderer::profiling::Scope gputimer(renderer::profiling::SKY);
     glBindFramebuffer_(GL_FRAMEBUFFER, msaalight ? mshdrfbo : hdrfbo);
     glViewport(0, 0, vieww, viewh);
 

@@ -146,6 +146,7 @@ CLIENT_OBJS= \
 	renderer/particles/commands.o \
 	renderer/particles/debug.o \
 	renderer/particles/profiler.o \
+	renderer/profiler.o \
 	renderer/pbr.o \
 	renderer/reflections.o \
 	renderer/renderer.o \
@@ -536,6 +537,11 @@ renderer/impactfx.o: renderer/impactfx.h engine/particlerenderer.h engine/engine
 renderer/impactfx.o: shared/ents.h shared/command.h shared/glexts.h shared/glemu.h shared/iengine.h shared/igame.h
 renderer/impactfx.o: engine/world.h engine/octa.h engine/light.h engine/texture.h engine/bih.h engine/model.h
 engine/main.o engine/rendergl.o engine/renderlights.o engine/renderparticles.o engine/shader.o engine/world.o engine/worldio.o \
+engine/aa.o engine/clouds.o engine/grass.o engine/lensflare.o engine/rendergl.o engine/renderlights.o engine/renderva.o \
+engine/shader.o engine/stain.o engine/water.o renderer/bloom.o renderer/cortao.o renderer/hmm.o renderer/profiler.o \
+renderer/reflections.o renderer/tonemap.o renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): \
+    renderer/profiler.h
+
 renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): renderer/particles/particles.h renderer/bvh.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h

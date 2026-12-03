@@ -2,6 +2,7 @@
 #define SAUERRACT_RENDERER_HMM_H
 
 #include "../engine/engine.h"
+#include "profiler.h"
 
 #include <cstdint>
 #include <vector>
@@ -79,6 +80,8 @@ namespace renderer
 
             explicit profiletimer(profilestage stage, bool enabled = true);
             ~profiletimer();
+            bool share(profiling::Pass pass, const char *legacyname = NULL);
+            void finish();
         };
 
         void beginprofile();

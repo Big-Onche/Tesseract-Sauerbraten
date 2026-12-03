@@ -4,6 +4,7 @@
 // See packages/sauerract/cortao/LICENSE.md for the license.
 
 #include "cortao.h"
+#include "profiler.h"
 
 namespace renderer
 {
@@ -482,7 +483,7 @@ namespace renderer
             bool temporalactive = cortaotemporal && !drawtex;
             uint randomseed = temporalactive ? getrandomseed(temporalframe) : 0x6D2B79F5u;
 
-            timer *prepasstimer = begintimer("CORTAO prepass");
+            profiling::Timer prepasstimer("CORTAO prepass", profiling::AMBIENT_OCCLUSION);
             GLuint program = prepassprograms[multisample ? 1 : 0];
             glUseProgram_(program);
             bindinput(GL_TEXTURE0, inputtarget, depthtexture);
@@ -500,9 +501,9 @@ namespace renderer
             if(normalmatrixloc >= 0) glUniformMatrix3fv_(normalmatrixloc, 1, GL_FALSE, normalmatrix.a.v);
             glDispatchCompute_((width + 7)/8, (height + 7)/8, 1);
             glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-            endtimer(prepasstimer);
+            prepasstimer.end();
 
-            timer *maintimer = begintimer("CORTAO main pass");
+            profiling::Timer maintimer("CORTAO main pass", profiling::AMBIENT_OCCLUSION);
             program = mainprograms[quality];
             glUseProgram_(program);
             bindinput(GL_TEXTURE1, inputtarget, normaltexture);
@@ -531,11 +532,11 @@ namespace renderer
             if(normalmatrixloc >= 0) glUniformMatrix3fv_(normalmatrixloc, 1, GL_FALSE, normalmatrix.a.v);
             glDispatchCompute_((width + 15)/16, (height + 15)/16, 1);
             glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-            endtimer(maintimer);
+            maintimer.end();
 
             if(cortaofilter)
             {
-                timer *filtertimer = begintimer("CORTAO filter");
+                profiling::Timer filtertimer("CORTAO filter", profiling::AMBIENT_OCCLUSION);
                 program = filterprogram;
                 glUseProgram_(program);
                 bindinput(GL_TEXTURE2, GL_TEXTURE_2D, packedtexture);
@@ -546,10 +547,10 @@ namespace renderer
                 uniform1f(program, "uNormalSensitivity", cortaofilternormal);
                 glDispatchCompute_((width + 15)/16, (height + 15)/16, 1);
                 glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-                endtimer(filtertimer);
+                filtertimer.end();
             }
 
-            timer *temporaltimer = begintimer("CORTAO temporal resolve");
+            profiling::Timer temporaltimer("CORTAO temporal resolve", profiling::AMBIENT_OCCLUSION);
             program = temporalprogram;
             glUseProgram_(program);
             bindinput(GL_TEXTURE2, GL_TEXTURE_2D, packedtexture);
@@ -574,7 +575,7 @@ namespace renderer
             uniformmatrix4(program, "uPreviousViewFromCurrent", previousviewfromcurrent);
             glDispatchCompute_((width + 7)/8, (height + 7)/8, 1);
             glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
-            endtimer(temporaltimer);
+            temporaltimer.end();
 
             historyindex = writeindex;
             if(temporalactive)

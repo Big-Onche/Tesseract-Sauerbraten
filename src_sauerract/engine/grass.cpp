@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/profiler.h"
 
 namespace grass
 {
@@ -1698,9 +1699,10 @@ void render()
 
     emitGrassParticles(visibleva);
     emitBurnParticles(visibleva);
-    timer *cpuTimer = begintimer("grass", false), *gpuTimer = begintimer("grass");
+    timer *cpuTimer = begintimer("grass", false);
+    renderer::profiling::Timer gpuTimer("grass", renderer::profiling::GRASS);
     renderPatches(visibleva, false, 0, statsPtr);
-    endtimer(gpuTimer);
+    gpuTimer.end();
     endtimer(cpuTimer);
 
     if(grassstats && totalmillis - lastStatPrint >= 1000)

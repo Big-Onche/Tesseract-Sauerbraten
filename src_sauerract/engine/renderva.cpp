@@ -1,6 +1,7 @@
 // renderva.cpp: handles the occlusion and rendering of vertex arrays
 
 #include "engine.h"
+#include "../renderer/profiler.h"
 #include "../renderer/hmm.h"
 
 static inline void drawtris(GLsizei numindices, const GLvoid *indices, uint minvert, uint maxvert)
@@ -2634,6 +2635,7 @@ void renderdecals()
     vtxarray *decalva;
     for(decalva = visibleva; decalva; decalva = decalva->next) if(decalva->decaltris && decalva->occluded < OCCLUDE_BB) break;
     if(!decalva) return;
+    renderer::profiling::Scope profile(renderer::profiling::DECALS);
 
     decalrenderer cur;
 

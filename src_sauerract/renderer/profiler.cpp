@@ -1,0 +1,327 @@
+#include "../engine/engine.h"
+#include "profiler.h"
+
+#include <algorithm>
+
+namespace renderer
+{
+    namespace profiling
+    {
+        namespace
+        {
+            enum { QUERY_FRAMES = 8, MAX_SCOPES = 128, MAX_HISTORY = 600, HISTORY_SLOTS = MAX_HISTORY + QUERY_FRAMES, HUD_INTERVAL = 200 };
+
+            const char *const labels[] =
+            {
+                "World geometry / G-buffer", "Shadow maps", "Direct / deferred lighting", "Sky / atmosphere", "Radiance hints",
+                "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Reflections", "Water", "GPU particles", "Decals",
+                "Transparency", "Grass", "Lens flares", "Post-processing"
+            };
+            static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 32, "Invalid render profiler passes");
+
+            struct QueryFrame
+            {
+                GLuint queries[2*MAX_SCOPES];
+                Pass passes[MAX_SCOPES];
+                LegacyResult legacyresults[MAX_SCOPES];
+                unsigned int number, incomplete;
+                int used, allocated;
+            };
+
+            struct Sample
+            {
+                unsigned int number, valid;
+                float ms[PASS_COUNT];
+            };
+
+            struct Summary
+            {
+                float average, p95, p99;
+                int count;
+            };
+
+            QueryFrame queries[QUERY_FRAMES];
+            Sample history[HISTORY_SLOTS];
+            Summary summaries[FRAME];
+            QueryFrame *recording;
+            unsigned int serial, latestframe, activepasses, visiblepasses;
+            int head, pending, lastrefresh, displayedwindow;
+            float framems = -1;
+            bool timestampchecked, timestamps, dirty;
+
+            void poll()
+            {
+                while(pending)
+                {
+                    QueryFrame &frame = queries[head];
+                    // The final frame timestamp also gates every preceding scope in this batch.
+                    if(!queryready(frame.queries[1])) break;
+                    double elapsed[PASS_COUNT] = {};
+                    unsigned int valid = 0;
+                    loopi(frame.used)
+                    {
+                        const uint64_t start = queryresult(frame.queries[2*i]), finish = queryresult(frame.queries[2*i + 1]);
+                        const Pass pass = frame.passes[i];
+                        if(finish < start) frame.incomplete |= 1u << pass;
+                        else
+                        {
+                            const double ms = double(finish - start)*1e-6;
+                            elapsed[pass] += ms;
+                            valid |= 1u << pass;
+                            frame.legacyresults[i].publish(float(ms));
+                        }
+                    }
+                    valid &= ~frame.incomplete;
+                    loopi(PASS_COUNT) if(valid & (1u << i)) record(frame.number, Pass(i), elapsed[i]);
+                    head = (head + 1)%QUERY_FRAMES;
+                    --pending;
+                }
+            }
+        }
+
+        VARP(renderprofiler, 0, 0, 1);
+        VARP(renderprofilerhistory, 1, 120, MAX_HISTORY);
+
+        unsigned int recordingframe;
+        bool sessionactive;
+
+        bool timestampsupported()
+        {
+            if(!timestampchecked)
+            {
+                timestampchecked = true;
+                GLint bits = 0;
+                if(hasTQ && glQueryCounter_ && glGetQueryiv_ && glGenQueries_ && glDeleteQueries_ &&
+                   glGetQueryObjectiv_ && glGetQueryObjectui64v_) glGetQueryiv_(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &bits);
+                timestamps = bits > 0;
+            }
+            return timestamps;
+        }
+
+        bool queryready(unsigned int query)
+        {
+            GLint available = GL_FALSE;
+            glGetQueryObjectiv_(query, GL_QUERY_RESULT_AVAILABLE, &available);
+            return available != GL_FALSE;
+        }
+
+        uint64_t queryresult(unsigned int query)
+        {
+            GLuint64EXT value = 0;
+            glGetQueryObjectui64v_(query, GL_QUERY_RESULT, &value);
+            return value;
+        }
+
+        void beginframe(bool scene)
+        {
+            sessionactive = true;
+            if(!timestampsupported()) return;
+            poll();
+            if(!scene || pending == QUERY_FRAMES) return;
+
+            if(!++serial) ++serial;
+            Sample &sample = history[serial%HISTORY_SLOTS];
+            sample.number = serial;
+            sample.valid = 0;
+            recording = &queries[(head + pending)%QUERY_FRAMES];
+            recording->number = recordingframe = serial;
+            recording->used = 0;
+            recording->incomplete = activepasses = 0;
+            if(begin(FRAME) < 0)
+            {
+                recording = NULL;
+                recordingframe = 0;
+            }
+        }
+
+        void endframe()
+        {
+            if(!recording) return;
+            end(0);
+            ++pending;
+            visiblepasses = activepasses;
+            recording = NULL;
+            recordingframe = 0;
+        }
+
+        unsigned int track(Pass pass)
+        {
+            if(!recordingframe || drawtex) return 0;
+            activepasses |= 1u << pass;
+            return recordingframe;
+        }
+
+        void record(unsigned int frame, Pass pass, double ms)
+        {
+            if(!frame || !renderprofiler) return;
+            Sample &sample = history[frame%HISTORY_SLOTS];
+            if(sample.number != frame) return;
+            const unsigned int bit = 1u << pass;
+            if(sample.valid & bit) sample.ms[pass] += float(ms);
+            else
+            {
+                sample.ms[pass] = float(ms);
+                sample.valid |= bit;
+            }
+            if(pass == FRAME)
+            {
+                latestframe = frame;
+                framems = float(ms);
+            }
+            dirty = true;
+        }
+
+        int begin(Pass pass)
+        {
+            if(!recording || (pass != FRAME && !track(pass))) return -1;
+            if(recording->used >= MAX_SCOPES)
+            {
+                recording->incomplete |= 1u << pass;
+                return -1;
+            }
+            if(recording->used == recording->allocated)
+            {
+                const int count = min(16, MAX_SCOPES - recording->allocated);
+                glGenQueries_(2*count, recording->queries + 2*recording->allocated);
+                if(!recording->queries[2*recording->allocated]) return -1;
+                recording->allocated += count;
+            }
+            const int scope = recording->used++;
+            recording->passes[scope] = pass;
+            recording->legacyresults[scope] = {};
+            glQueryCounter_(recording->queries[2*scope], GL_TIMESTAMP);
+            return scope;
+        }
+
+        void end(int scope)
+        {
+            if(recording) glQueryCounter_(recording->queries[2*scope + 1], GL_TIMESTAMP);
+        }
+
+        Timer::Timer(const char *name, Pass pass, bool enabled, bool shared) : legacy(NULL), scope(-1)
+        {
+            if(!enabled || shared) return;
+            if(!recordingframe || drawtex) legacy = begintimer(name);
+            else
+            {
+                scope = begin(pass);
+                if(scope >= 0) recording->legacyresults[scope] = legacyresult(name);
+            }
+        }
+
+        Timer::~Timer()
+        {
+            end();
+        }
+
+        void Timer::end()
+        {
+            if(scope >= 0)
+            {
+                profiling::end(scope);
+                scope = -1;
+            }
+            if(legacy)
+            {
+                endtimer(legacy);
+                legacy = NULL;
+            }
+        }
+
+        void cleanup()
+        {
+            for(QueryFrame &frame : queries)
+            {
+                if(frame.allocated) glDeleteQueries_(2*frame.allocated, frame.queries);
+                memset(frame.queries, 0, sizeof(frame.queries));
+                frame.allocated = 0;
+            }
+            memset(history, 0, sizeof(history));
+            memset(summaries, 0, sizeof(summaries));
+            recording = NULL;
+            recordingframe = latestframe = activepasses = visiblepasses = 0;
+            head = pending = displayedwindow = 0;
+            framems = -1;
+            sessionactive = dirty = false;
+            timestampchecked = timestamps = false;
+        }
+
+        static void refresh()
+        {
+            if(displayedwindow == renderprofilerhistory && (!dirty || totalmillis - lastrefresh < HUD_INTERVAL)) return;
+            displayedwindow = renderprofilerhistory;
+            lastrefresh = totalmillis;
+            dirty = false;
+            loopi(FRAME)
+            {
+                float values[MAX_HISTORY];
+                double sum = 0;
+                int count = 0;
+                loopj(displayedwindow)
+                {
+                    const unsigned int number = latestframe - j;
+                    const Sample &sample = history[number%HISTORY_SLOTS];
+                    if(sample.number != number || !(sample.valid & (1u << i))) continue;
+                    values[count++] = sample.ms[i];
+                    sum += sample.ms[i];
+                }
+                if(count)
+                {
+                    std::sort(values, values + count);
+                    summaries[i] = { float(sum/count), values[(95*count + 99)/100 - 1], values[(99*count + 99)/100 - 1], count };
+                }
+                else summaries[i] = {};
+            }
+        }
+
+        void draw(int width, int height, float scale)
+        {
+            refresh();
+            const char *title = "\f2SAUERRACT  |  GLOBAL GPU PROFILER";
+            const unsigned int shown = recordingframe ? activepasses : visiblepasses;
+            int rows = 0;
+            float labelwidth = text_widthf("Render pass");
+            loopi(FRAME) if(shown & (1u << i))
+            {
+                labelwidth = max(labelwidth, text_widthf(labels[i]));
+                ++rows;
+            }
+            const float step = FONTH*1.05f, columnwidth = 3.2f*FONTH;
+            const float panelwidth = max(text_widthf(title), labelwidth + 3*columnwidth + FONTH);
+            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + 4)*step)));
+            const float x = width/units - panelwidth - FONTH/2.0f;
+            float y = FONTH/2.0f;
+            pushhudscale(units);
+            resethudshader();
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            draw_text(title, x, y);
+            y += step;
+            if(!timestamps) draw_text("GPU timestamps unavailable", x, y);
+            else if(framems < 0) draw_text("GPU timings pending", x, y);
+            else
+            {
+                const float firstcolumn = x + labelwidth + FONTH;
+                const float columns[] = { firstcolumn, firstcolumn + columnwidth, firstcolumn + 2*columnwidth };
+                draw_text("\f2Render pass", x, y);
+                draw_text("\f2AVG", columns[0], y);
+                draw_text("\f2P95", columns[1], y);
+                draw_text("\f2P99 (ms)", columns[2], y);
+                y += step;
+                loopi(FRAME) if(shown & (1u << i))
+                {
+                    const Summary &row = summaries[i];
+                    draw_text(labels[i], x, y);
+                    const float values[] = { row.average, row.p95, row.p99 };
+                    loopj(3)
+                    {
+                        if(row.count) draw_textf("%.2f", columns[j], y, values[j]);
+                        else draw_text("-", columns[j], y);
+                    }
+                    y += step;
+                }
+                draw_textf("\f2TOTAL GPU FRAME  \f7%.2f ms", x, y, framems);
+            }
+            pophudmatrix();
+        }
+    }
+}

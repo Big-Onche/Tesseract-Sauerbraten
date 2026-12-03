@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/profiler.h"
 #include "../renderer/hmm.h"
 
 struct stainvert
@@ -1133,6 +1134,7 @@ VARNP(stains, showstains, 0, 1, 1);
 bool renderstains(int sbuf, bool gbuf, int layer)
 {
     bool rendered = false;
+    int timing = -1;
     loopi(sizeof(stains)/sizeof(stains[0]))
     {
         stainrenderer &d = stains[i];
@@ -1147,12 +1149,14 @@ bool renderstains(int sbuf, bool gbuf, int layer)
         if(!rendered)
         {
             rendered = true;
+            if(renderer::profiling::recordingframe) timing = renderer::profiling::begin(renderer::profiling::DECALS);
             stainrenderer::setuprenderstate(sbuf, gbuf, layer);
         }
         d.render(sbuf);
     }
     if(!rendered) return false;
     stainrenderer::cleanuprenderstate(sbuf, gbuf, layer);
+    if(timing >= 0) renderer::profiling::end(timing);
     return true;
 }
 

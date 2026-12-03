@@ -3581,6 +3581,9 @@ namespace renderer
         {
             GLuint ids[2] = {};
             profilestage stage;
+            unsigned int globalframe;
+            profiling::Pass globalpass;
+            profiling::LegacyResult legacy;
         };
 
         struct profileframe
@@ -3615,10 +3618,13 @@ namespace renderer
             loopi(frame.used)
             {
                 const profilequery &query = frame.queries[i];
-                GLuint64EXT start = 0, end = 0;
-                glGetQueryObjectui64v_(query.ids[0], GL_QUERY_RESULT, &start);
-                glGetQueryObjectui64v_(query.ids[1], GL_QUERY_RESULT, &end);
-                if(end >= start) lastprofilens[query.stage] += end - start;
+                const uint64_t start = profiling::queryresult(query.ids[0]), end = profiling::queryresult(query.ids[1]);
+                if(end >= start)
+                {
+                    lastprofilens[query.stage] += end - start;
+                    if(query.globalframe) profiling::record(query.globalframe, query.globalpass, double(end - start)*1e-6);
+                    if(query.legacy.value) query.legacy.publish(float(end - start)*1e-6f);
+                }
                 else lastprofileincomplete |= 1u<<query.stage;
             }
         }
@@ -3672,12 +3678,31 @@ namespace renderer
             profilequery &query = currentprofile->queries[index];
             if(!query.ids[0]) glGenQueries_(2, query.ids);
             query.stage = stage;
+            query.globalframe = 0;
+            query.legacy = {};
             glQueryCounter_(query.ids[0], GL_TIMESTAMP);
         }
 
         profiletimer::~profiletimer()
         {
-            if(index >= 0) glQueryCounter_(currentprofile->queries[index].ids[1], GL_TIMESTAMP);
+            finish();
+        }
+
+        bool profiletimer::share(profiling::Pass pass, const char *legacyname)
+        {
+            if(index < 0 || !profiling::recordingframe) return false;
+            profilequery &query = currentprofile->queries[index];
+            query.globalpass = pass;
+            query.globalframe = profiling::track(pass);
+            if(query.globalframe && legacyname) query.legacy = profiling::legacyresult(legacyname);
+            return query.globalframe != 0;
+        }
+
+        void profiletimer::finish()
+        {
+            if(index < 0) return;
+            glQueryCounter_(currentprofile->queries[index].ids[1], GL_TIMESTAMP);
+            index = -1;
         }
 
         int boundaryindices(const vtxarray *va, int element)

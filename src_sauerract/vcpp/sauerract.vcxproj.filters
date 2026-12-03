@@ -169,6 +169,9 @@
     <ClCompile Include="..\renderer\particles\debug.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\profiler.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\particles\profiler.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
@@ -364,6 +367,9 @@
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\bvh.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\profiler.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\particles\particles.h">

@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "reflections.h"
+#include "profiler.h"
 #include "bvh.h"
 #include "skylight.h"
 
@@ -80,11 +81,11 @@ namespace renderer
             {
                 uint counters[PROFILE_COUNTER_COUNT];
                 int fullwidth, fullheight, tracewidth, traceheight, msaa, passmask;
-                uint bvhgeneration;
-                bool detailed, multisampled;
+                uint bvhgeneration, globalframe;
+                bool enabled, detailed, multisampled;
 
-                profileframe() : fullwidth(0), fullheight(0), tracewidth(0), traceheight(0), msaa(0), passmask(0), bvhgeneration(0), detailed(false),
-                                 multisampled(false)
+                profileframe() : fullwidth(0), fullheight(0), tracewidth(0), traceheight(0), msaa(0), passmask(0), bvhgeneration(0),
+                                 globalframe(0), enabled(false), detailed(false), multisampled(false)
                 {
                     memset(counters, 0, sizeof(counters));
                 }
@@ -95,7 +96,6 @@ namespace renderer
             profilestat profilestats[PROFILE_PASS_COUNT];
             profileframe profileframes[PROFILE_QUERY_COUNT], latestprofileframe;
             uint profilesamples = 0;
-            bool profiletimersupported = false;
 
             void resetprofilestats()
             {
@@ -104,9 +104,11 @@ namespace renderer
                 profilesamples = 0;
             }
 
-            void initprofilerresources(bool counters)
+            void initprofilerresources(int index, bool passes, bool counters)
             {
-                if(!profilequeries[0][0]) glGenQueries_(PROFILE_QUERY_COUNT*PROFILE_TIMESTAMPS, &profilequeries[0][0]);
+                GLuint *queries = profilequeries[index];
+                if(!queries[0]) glGenQueries_(2, queries);
+                if(passes && !queries[2]) glGenQueries_(PROFILE_TIMESTAMPS - 2, queries + 2);
                 if(counters && !profilebuffers[0])
                 {
                     glGenBuffers_(PROFILE_QUERY_COUNT, profilebuffers);
@@ -121,16 +123,13 @@ namespace renderer
 
             void pollprofiler()
             {
-                if(!profilequeries[0][0]) return;
                 loopi(PROFILE_QUERY_COUNT) if(profilequerywaiting&(1<<i))
                 {
-                    GLint available = 0;
-                    glGetQueryObjectiv_(profilequeries[i][1], GL_QUERY_RESULT_AVAILABLE, &available);
-                    if(!available) continue;
+                    if(!profiling::queryready(profilequeries[i][1])) continue;
 
                     GLuint64EXT timestamp[PROFILE_TIMESTAMPS] = { 0 };
-                    glGetQueryObjectui64v_(profilequeries[i][0], GL_QUERY_RESULT, &timestamp[0]);
-                    glGetQueryObjectui64v_(profilequeries[i][1], GL_QUERY_RESULT, &timestamp[1]);
+                    timestamp[0] = profiling::queryresult(profilequeries[i][0]);
+                    timestamp[1] = profiling::queryresult(profilequeries[i][1]);
                     profileframe &frame = profileframes[i];
                     loopj(PROFILE_TOTAL) if(frame.passmask&(1<<j))
                     {
@@ -140,7 +139,11 @@ namespace renderer
                                         float(timestamp[3 + 2*j] - timestamp[2 + 2*j])*1.0e-6f : 0.0f;
                         profilestats[j].add(elapsed);
                     }
-                    float total = timestamp[1] >= timestamp[0] ? float(timestamp[1] - timestamp[0])*1.0e-6f : 0.0f;
+                    const bool valid = timestamp[1] >= timestamp[0];
+                    float total = valid ? float(timestamp[1] - timestamp[0])*1e-6f : 0.0f;
+                    if(frame.globalframe && valid) profiling::record(frame.globalframe, profiling::REFLECTIONS, total);
+                    profilequerywaiting &= ~(1<<i);
+                    if(!frame.enabled) continue;
                     profilestats[PROFILE_TOTAL].add(total);
                     if(frame.detailed)
                     {
@@ -150,7 +153,6 @@ namespace renderer
                     }
                     latestprofileframe = frame;
                     ++profilesamples;
-                    profilequerywaiting &= ~(1<<i);
                 }
             }
 
@@ -158,11 +160,14 @@ namespace renderer
             {
                 profilequeryactive = -1;
                 profilepassmask = 0;
-                if(!profilert) return;
+                const unsigned int globalframe = profiling::recordingframe ? profiling::track(profiling::REFLECTIONS) : 0;
+                if(!profilert && !globalframe) return;
                 pollprofiler();
-                profiletimersupported = hasTQ && glQueryCounter_ && (!profilertdetail || (glBindBufferBase_ && glGetBufferSubData_));
-                if(!profiletimersupported || (profilequerywaiting&(1<<profilequerycycle))) return;
-                initprofilerresources(profilertdetail != 0);
+                const bool timestamps = profiling::timestampsupported();
+                const bool enabled = profilert && (!profilertdetail || (glBindBufferBase_ && glGetBufferSubData_));
+                if(!timestamps || (!globalframe && !enabled) || (profilequerywaiting&(1<<profilequerycycle))) return;
+                const bool detailed = enabled && profilertdetail;
+                initprofilerresources(profilequerycycle, enabled, detailed);
                 profilequeryactive = profilequerycycle;
                 profileframe &frame = profileframes[profilequeryactive];
                 frame = profileframe();
@@ -172,7 +177,9 @@ namespace renderer
                 frame.traceheight = traceheight;
                 frame.msaa = msaasamples;
                 frame.bvhgeneration = worldbvh::generation();
-                frame.detailed = profilertdetail != 0;
+                frame.globalframe = globalframe;
+                frame.enabled = enabled;
+                frame.detailed = detailed;
                 frame.multisampled = msaalight != 0;
                 if(frame.detailed)
                 {
@@ -187,14 +194,14 @@ namespace renderer
 
             void beginprofilerpass(ProfilePass pass)
             {
-                if(profilequeryactive < 0 || pass >= PROFILE_TOTAL) return;
+                if(profilequeryactive < 0 || !profileframes[profilequeryactive].enabled || pass >= PROFILE_TOTAL) return;
                 profilepassmask |= 1<<pass;
                 glQueryCounter_(profilequeries[profilequeryactive][2 + 2*pass], GL_TIMESTAMP);
             }
 
             void endprofilerpass(ProfilePass pass)
             {
-                if(profilequeryactive < 0 || pass >= PROFILE_TOTAL) return;
+                if(profilequeryactive < 0 || !profileframes[profilequeryactive].enabled || pass >= PROFILE_TOTAL) return;
                 glQueryCounter_(profilequeries[profilequeryactive][3 + 2*pass], GL_TIMESTAMP);
                 if(pass == PROFILE_TRACE && glMemoryBarrier_)
                     glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
@@ -214,7 +221,11 @@ namespace renderer
 
             void cleanupprofiler()
             {
-                if(profilequeries[0][0]) glDeleteQueries_(PROFILE_QUERY_COUNT*PROFILE_TIMESTAMPS, &profilequeries[0][0]);
+                for(const auto &queries : profilequeries)
+                {
+                    if(queries[0]) glDeleteQueries_(2, queries);
+                    if(queries[2]) glDeleteQueries_(PROFILE_TIMESTAMPS - 2, queries + 2);
+                }
                 if(profilebuffers[0]) glDeleteBuffers_(PROFILE_QUERY_COUNT, profilebuffers);
                 memset(profilequeries, 0, sizeof(profilequeries));
                 memset(profilebuffers, 0, sizeof(profilebuffers));
@@ -363,7 +374,7 @@ namespace renderer
             {
                 bool diagnostic = debugrt != 0;
                 bindtarget(tracefbo[diagnostic ? 1 : 0], tracewidth, traceheight);
-                bool detailed = profilertdetail && profilequeryactive >= 0;
+                bool detailed = profilequeryactive >= 0 && profileframes[profilequeryactive].detailed;
                 static Shader *hitShaders[2][2] = { { NULL, NULL }, { NULL, NULL } };
                 static uint hitShaderStackSizes[2][2] = { { 0, 0 }, { 0, 0 } };
                 static bool hitShaderCounts[2][2] = { { false, false }, { false, false } };
@@ -639,7 +650,7 @@ namespace renderer
             int linecount = 0, pending = 0;
             loopi(PROFILE_QUERY_COUNT) if(profilequerywaiting&(1<<i)) ++pending;
             formatstring(lines[linecount++], "Penteract RT profiler  samples %u  pending %d  window %d", profilesamples, pending, profilertwindow);
-            bool supported = hasTQ && glQueryCounter_ && (!profilertdetail || (glBindBufferBase_ && glGetBufferSubData_));
+            bool supported = profiling::timestampsupported() && (!profilertdetail || (glBindBufferBase_ && glGetBufferSubData_));
             if(!supported)
                 formatstring(lines[linecount++], "GPU timestamps/counter readback unavailable on this backend");
             else if(!profilesamples) formatstring(lines[linecount++], "Waiting for an active RT reflections frame");

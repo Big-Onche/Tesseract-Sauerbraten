@@ -1,6 +1,7 @@
 // shader.cpp: OpenGL GLSL shader management
 
 #include "engine.h"
+#include "../renderer/profiler.h"
 #include "../renderer/particles/particles.h"
 
 Shader *Shader::lastshader = NULL;
@@ -1475,7 +1476,7 @@ void renderpostfx(GLuint outfbo)
 {
     if(postfxpasses.empty()) return;
 
-    timer *postfxtimer = begintimer("postfx");
+    renderer::profiling::Timer postfxtimer("postfx", renderer::profiling::POST_PROCESSING);
     loopv(postfxpasses)
     {
         postfxpass &p = postfxpasses[i];
@@ -1523,7 +1524,7 @@ void renderpostfx(GLuint outfbo)
             postfxtexs[tex].used = p.outputbind;
         }
     }
-    endtimer(postfxtimer);
+    postfxtimer.end();
 }
 
 static bool addpostfx(const char *name, int outputbind, int outputscale, uint inputs, uint freeinputs, const vec4 &params)

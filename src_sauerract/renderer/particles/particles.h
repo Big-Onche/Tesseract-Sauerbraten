@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../bvh.h"
+#include "../profiler.h"
 
 struct vec;
 struct vec2;
@@ -618,19 +619,23 @@ namespace renderer
 
             int beginprofilegpu(ProfilePass pass, int material);
             void endprofilegpu(int scope);
+            int beginglobalprofilegpu();
+            void endglobalprofilegpu(int scope);
             Uint64 profileoverheadticks();
             void recordprofilecpu(ProfileCPU pass, Uint64 ticks, Uint64 overhead);
             extern bool profilecollecting;
             struct ProfileGPU
             {
-                int scope;
+                int scope, globalscope;
                 explicit ProfileGPU(ProfilePass pass, int material = -1, bool enabled = true)
-                    : scope(profilecollecting && enabled ? beginprofilegpu(pass, material) : -1)
+                    : scope(profilecollecting && enabled ? beginprofilegpu(pass, material) : -1),
+                      globalscope(profiling::recordingframe && enabled && !profilecollecting ? beginglobalprofilegpu() : -1)
                 {
                 }
                 ~ProfileGPU()
                 {
                     if(scope >= 0) endprofilegpu(scope);
+                    if(globalscope >= 0) endglobalprofilegpu(globalscope);
                 }
             };
             struct ProfileCPUTime
