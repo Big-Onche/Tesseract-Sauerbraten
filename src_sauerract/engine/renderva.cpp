@@ -196,13 +196,13 @@ static inline void findvisiblevas(vector<vtxarray *> &vas)
     {
         vtxarray &v = *vas[i];
         int prevvfc = v.curvfc;
-        ivec visiblemin(v.o), visiblemax(v.o.x + v.size, v.o.y + v.size, v.o.z + v.size);
-        visiblemin.min(v.geommin);
-        visiblemax.max(v.geommax);
+        // A visibility rejection skips the entire branch, including child arrays.
+        ivec visiblemin = ivec(v.o).min(v.geommin).min(v.bbmin);
+        ivec visiblemax = ivec(v.o).add(v.size).max(v.geommax).max(v.bbmax);
         v.curvfc = fullvis ? VFC_FULL_VISIBLE : isvisiblebb(visiblemin, ivec(visiblemax).sub(visiblemin));
         if(v.curvfc != VFC_NOT_VISIBLE)
         {
-            if(pvsoccluded(v.geommin, v.geommax))
+            if(pvsoccluded(visiblemin, visiblemax))
             {
                 v.curvfc += PVS_FULL_VISIBLE - VFC_FULL_VISIBLE;
                 continue;
