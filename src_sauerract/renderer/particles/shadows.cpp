@@ -62,7 +62,7 @@ namespace renderer
 
         void addlocalshadow(const vec &origin, float radius, const vec &direction, int spot, const vec2 &atlas)
         {
-            if(!wantscasters || gpuparticleshadowquality != 3 || locals >= gpuparticleshadowmaxlights) return;
+            if(!wantscasters || locals >= gpuparticleshadowmaxlights) return;
             int faces = spot ? 1 : 6;
             if(localprojections + faces > MAX_LOCAL_PROJECTIONS) return;
             localprojections += faces;

@@ -2659,6 +2659,10 @@ void gl_drawview()
         GLERROR;
     }
 
+    // Blend transparent geometry and particles over the shadowed volume using their existing depth and coverage.
+    rendervolumetric(fogmat != MAT_AIR);
+    GLERROR;
+
     renderer::particles::renderdistortion();
     rendertransparent();
     renderer::hmm::endprofile();
@@ -2673,9 +2677,6 @@ void gl_drawview()
     renderer::particles::drawcollisiondebug();
     renderer::particles::drawshadowdebug();
     rendersounddebug();
-    GLERROR;
-
-    rendervolumetric(fogmat != MAT_AIR);
     GLERROR;
 
     renderer::hmm::renderdebug();

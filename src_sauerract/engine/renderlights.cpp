@@ -2984,11 +2984,15 @@ void renderer::particles::collectlighting(bool forward, bool local)
     }
 
     if(!forward && !local) return;
+    const bool allLocalShadows = local && gpuparticleshadowquality == 3;
+    const bool volumetricShadows = local && volumetric;
     // lightorder contains projected bounds and relevance ordering, before opaque depth/query rejection.
     loopv(lightorder)
     {
         const lightinfo &l = lights[lightorder[i]];
-        if(l.radius <= 0 || (l.color.iszero() && l.secondarycolor.iszero()) || (!forward && l.shadowmap < 0)) continue;
+        // Quality 2 uses the local shadow budget for volumetric lights. Quality 3 also includes other shadowed lights.
+        bool castsLocalShadow = l.shadowmap >= 0 && (allLocalShadows || (volumetricShadows && (l.flags & L_VOLUMETRIC)));
+        if(l.radius <= 0 || (l.color.iszero() && l.secondarycolor.iszero()) || (!forward && !castsLocalShadow)) continue;
         const lightshaderparams &p = getlightparams(l);
         if(forward)
         {
@@ -2997,7 +3001,7 @@ void renderer::particles::collectlighting(bool forward, bool local)
                             l.shadowmap >= 0 ? vec4(p.shadowoffset.x, p.shadowoffset.y, 1, 0) : zero, p.emitter, p.emitterx, p.emittery };
             addlight(light, vec4(l.sx1, l.sy1, l.sx2, l.sy2), l.o, l.radius);
         }
-        if(local && l.shadowmap >= 0) addlocalshadow(l.o, l.radius, l.dir, l.spot, p.shadowoffset);
+        if(castsLocalShadow) addlocalshadow(l.o, l.radius, l.dir, l.spot, p.shadowoffset);
     }
 }
 

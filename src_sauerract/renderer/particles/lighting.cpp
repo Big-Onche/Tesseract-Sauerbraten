@@ -117,7 +117,7 @@ namespace renderer
                 lightoverflow.resize(tilecount);
                 for(auto &overflow : lightoverflow) overflow.clear();
             }
-            collectlighting(wantsforward, wantscasters && gpuparticleshadowquality == 3 && gpuparticleshadowmaxlights > 0);
+            collectlighting(wantsforward, wantscasters && gpuparticleshadowquality >= 2 && gpuparticleshadowmaxlights > 0);
             if(wantsforward && !framelights.empty())
             {
                 constexpr int fields = sizeof(Light)/sizeof(vec4);

@@ -167,10 +167,7 @@ namespace renderer
 
             void binddepth(GLenum unit)
             {
-                // Tesseract has no late transparent-depth attachment. The
-                // explicit fallback is opaque G-buffer depth: transparent
-                // color is fogged to the opaque surface behind it, never by
-                // sampling a nonexistent texture.
+                // The volume uses opaque depth before transparent draws update the G-buffer.
                 glActiveTexture_(unit);
                 glBindTexture(msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, msaalight ? msdepthtex : gdepthtex);
             }
@@ -189,7 +186,7 @@ namespace renderer
                 binddepth(GL_TEXTURE0);
                 glActiveTexture_(GL_TEXTURE1);
                 glBindTexture(msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, msaalight ? msnormaltex : gnormaltex);
-                bindvolumetriclighting(2, 3, 7, csmcount, rhcount);
+                glActiveTexture_(GL_TEXTURE0);
                 LOCALPARAMF(cvolFullSize, float(vieww), float(viewh), 1.0f/max(vieww, 1), 1.0f/max(viewh, 1));
                 LOCALPARAMF(cvolLowSize, float(volumetricwidth), float(volumetricheight), float(vieww)/volumetricwidth,
                             float(viewh)/volumetricheight);
