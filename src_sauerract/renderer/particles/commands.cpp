@@ -80,7 +80,7 @@ namespace renderer
 
         // Optical shadows and transmittance
         VARFP(gpuparticleshadows, 0, 1, 1, { if(!gpuparticleshadows) cleanupshadowmap(); });
-        VARP(gpuparticleshadowres, 128, 256, 2048);
+        VARP(gpuparticleshadowres, 512, 512, 2048);
         VARP(gpuparticleshadowslices, 2, 2, 16);
         VARP(gpuparticleshadowquality, 0, 2, 3);
         VARP(gpuparticleshadowmaxlights, 0, 4, MAX_LOCAL_SHADOWS);
