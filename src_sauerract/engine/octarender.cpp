@@ -728,30 +728,6 @@ void reduceslope(ivec &n)
     while(!((n.x|n.y|n.z)&1)) n.shr(1);
 }
 
-// [rotation][dimension]
-extern const vec orientation_tangent[8][3] =
-{
-    { vec(0,  1,  0), vec( 1, 0,  0), vec( 1,  0, 0) },
-    { vec(0,  0, -1), vec( 0, 0, -1), vec( 0,  1, 0) },
-    { vec(0, -1,  0), vec(-1, 0,  0), vec(-1,  0, 0) },
-    { vec(0,  0,  1), vec( 0, 0,  1), vec( 0, -1, 0) },
-    { vec(0, -1,  0), vec(-1, 0,  0), vec(-1,  0, 0) },
-    { vec(0,  1,  0), vec( 1, 0,  0), vec( 1,  0, 0) },
-    { vec(0,  0, -1), vec( 0, 0, -1), vec( 0,  1, 0) },
-    { vec(0,  0,  1), vec( 0, 0,  1), vec( 0, -1, 0) },
-};
-extern const vec orientation_bitangent[8][3] =
-{
-    { vec(0,  0, -1), vec( 0, 0, -1), vec( 0,  1, 0) },
-    { vec(0, -1,  0), vec(-1, 0,  0), vec(-1,  0, 0) },
-    { vec(0,  0,  1), vec( 0, 0,  1), vec( 0, -1, 0) },
-    { vec(0,  1,  0), vec( 1, 0,  0), vec( 1,  0, 0) },
-    { vec(0,  0, -1), vec( 0, 0, -1), vec( 0,  1, 0) },
-    { vec(0,  0,  1), vec( 0, 0,  1), vec( 0, -1, 0) },
-    { vec(0,  1,  0), vec( 1, 0,  0), vec( 1,  0, 0) },
-    { vec(0, -1,  0), vec(-1, 0,  0), vec(-1,  0, 0) },
-};
-
 void addtris(VSlot &vslot, int orient, const sortkey &key, vertex *verts, int *index, int numverts, int convex, int tj)
 {
     int edge = orient*(MAXFACEVERTS+1);
@@ -832,7 +808,7 @@ void addtris(VSlot &vslot, int orient, const sortkey &key, vertex *verts, int *i
                     vt.norm.lerp(v1.norm, v2.norm, offset);
                     vt.tangent.lerp(v1.tangent, v2.tangent, offset);
                     if(v1.tangent.w != v2.tangent.w)
-                        vt.tangent.w = orientation_bitangent[vslot.rotation][dimension(orient)].scalartriple(vt.norm.tonormal(), vt.tangent.tonormal()) < 0 ? 0 : 255;
+                        vt.tangent.w = vec(tgen).scalartriple(vt.norm.tonormal(), vt.tangent.tonormal()) < 0 ? 0 : 255;
                     int i2 = vc.addvert(vt);
                     if(i2 < 0) return;
                     vc.hmmtjoints.add(i2);
@@ -895,27 +871,19 @@ void addgrasstri(int face, vertex *verts, int numv, ushort texture, int layer)
 void calctexgen(const VSlot &vslot, int dim, vec4 &sgen, vec4 &tgen)
 {
     Texture *tex = vslot.slot->sts.empty() ? notexture : vslot.slot->sts[0].t;
-    const texrotation &r = texrotations[vslot.rotation];
-    float k = TEX_SCALE/vslot.scale,
-          xs = r.flipx ? -tex->xs : tex->xs,
-          ys = r.flipy ? -tex->ys : tex->ys,
-          sk = k/xs, tk = k/ys,
-          soff = -(r.swapxy ? vslot.offset.y : vslot.offset.x)/xs,
-          toff = -(r.swapxy ? vslot.offset.x : vslot.offset.y)/ys;
+    vec2 s, t;
+    texrotationmatrix(vslot.rotation, s, t);
+    vec2 offset = texrotationoffset(vslot, s, t);
+    float k = TEX_SCALE/vslot.scale, sk = k/tex->xs, tk = k/tex->ys;
+    float tsign = dim <= 1 ? -1.0f : 1.0f;
     static const int si[] = { 1, 0, 0 }, ti[] = { 2, 2, 1 };
     int sdim = si[dim], tdim = ti[dim];
-    sgen = vec4(0, 0, 0, soff);
-    tgen = vec4(0, 0, 0, toff);
-    if(r.swapxy)
-    {
-        sgen[tdim] = dim <= 1 ? -sk : sk;
-        tgen[sdim] = tk;
-    }
-    else
-    {
-        sgen[sdim] = sk;
-        tgen[tdim] = dim <= 1 ? -tk : tk;
-    }
+    sgen = vec4(0, 0, 0, -offset.x/tex->xs);
+    tgen = vec4(0, 0, 0, -offset.y/tex->ys);
+    sgen[sdim] = s.x*sk;
+    sgen[tdim] = s.y*sk*tsign;
+    tgen[sdim] = t.x*tk;
+    tgen[tdim] = t.y*tk*tsign;
 }
 
 ushort encodenormal(const vec &n)
@@ -970,6 +938,7 @@ void addcubeverts(VSlot &vslot, int orient, int size, vec *pos, int convex, usho
     int dim = dimension(orient);
     vec4 sgen, tgen;
     calctexgen(vslot, dim, sgen, tgen);
+    vec tangent = vec(sgen).normalize(), bitangent = vec(tgen).normalize();
     vertex verts[MAXFACEVERTS];
     int index[MAXFACEVERTS];
     vec normals[MAXFACEVERTS];
@@ -980,19 +949,19 @@ void addcubeverts(VSlot &vslot, int orient, int size, vec *pos, int convex, usho
         v.tc = vec(sgen.dot(v.pos), tgen.dot(v.pos), float(dim));
         if(vinfo && vinfo[k].norm)
         {
-            vec n = decodenormal(vinfo[k].norm), t = orientation_tangent[vslot.rotation][dim];
+            vec n = decodenormal(vinfo[k].norm), t = tangent;
             t.project(n).normalize();
             v.norm = bvec(n);
-            v.tangent = bvec4(bvec(t), orientation_bitangent[vslot.rotation][dim].scalartriple(n, t) < 0 ? 0 : 255);
+            v.tangent = bvec4(bvec(t), bitangent.scalartriple(n, t) < 0 ? 0 : 255);
         }
         else if(texture != DEFAULT_SKY)
         {
             if(!k) guessnormals(pos, numverts, normals);
             const vec &n = normals[k];
-            vec t = orientation_tangent[vslot.rotation][dim];
+            vec t = tangent;
             t.project(n).normalize();
             v.norm = bvec(n);
-            v.tangent = bvec4(bvec(t), orientation_bitangent[vslot.rotation][dim].scalartriple(n, t) < 0 ? 0 : 255);
+            v.tangent = bvec4(bvec(t), bitangent.scalartriple(n, t) < 0 ? 0 : 255);
         }
         else
         {

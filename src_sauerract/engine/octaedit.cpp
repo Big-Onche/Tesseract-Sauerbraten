@@ -2231,16 +2231,24 @@ void vdelta(uint *body)
 }
 COMMAND(vdelta, "e");
 
-void vrotate(int *n)
+static void edittexrotation(int rotation)
 {
     if(noedit()) return;
     VSlot ds;
     ds.changed = 1<<VSLOT_ROTATION;
-    ds.rotation = usevdelta ? *n : clamp(*n, 0, 7);
+    ds.rotation = rotation;
     mpeditvslot(usevdelta, ds, allfaces, sel, true);
 }
+
+void vrotate(int *n)
+{
+    edittexrotation(clamp(*n, usevdelta ? -7 : 0, 7));
+}
+
 COMMAND(vrotate, "i");
-ICOMMAND(getvrotate, "i", (int *tex), intret(lookupvslot(*tex, false).rotation));
+ICOMMAND(vrotatedeg, "f", (float *degrees), edittexrotation(encodetexangle(*degrees, usevdelta)));
+ICOMMAND(getvrotate, "i", (int *tex), intret(max(lookupvslot(*tex, false).rotation, 0)));
+ICOMMAND(getvrotatedeg, "i", (int *tex), floatret(texrotationdegrees(lookupvslot(*tex, false).rotation)));
 
 void voffset(int *x, int *y)
 {
@@ -2863,18 +2871,9 @@ void rendertexturepanel(int w, int h)
                     detail = &lookupvslot(vslot.detail);
                     detailtex = detail->slot->sts.empty() ? notexture : detail->slot->sts[0].t;
                 }
-                float sx = min(1.0f, tex->xs/(float)tex->ys), sy = min(1.0f, tex->ys/(float)tex->xs);
                 int x = w*1800/h-s-50, r = s;
                 vec2 tc[4] = { vec2(0, 0), vec2(1, 0), vec2(1, 1), vec2(0, 1) };
-                float xoff = vslot.offset.x, yoff = vslot.offset.y;
-                if(vslot.rotation)
-                {
-                    const texrotation &r = texrotations[vslot.rotation];
-                    if(r.swapxy) { swap(xoff, yoff); loopk(4) swap(tc[k].x, tc[k].y); }
-                    if(r.flipx) { xoff *= -1; loopk(4) tc[k].x *= -1; }
-                    if(r.flipy) { yoff *= -1; loopk(4) tc[k].y *= -1; }
-                }
-                loopk(4) { tc[k].x = tc[k].x/sx - xoff/tex->xs; tc[k].y = tc[k].y/sy - yoff/tex->ys; }
+                calctexpreview(vslot, *tex, tc);
                 glBindTexture(GL_TEXTURE_2D, tex->id);
                 loopj(glowtex ? 3 : 2)
                 {

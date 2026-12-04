@@ -459,6 +459,102 @@ extern const texrotation texrotations[8] =
     {  true,  true,  true }, // 7: flipped transpose
 };
 
+// Custom angles use a reserved negative range of the existing saved rotation field.
+// Old readers clamp these values to preset 0. Store angles in thousandths of a degree.
+static constexpr int TEX_ANGLE_BASE = 1000000, TEX_ANGLE_TURN = 360000, TEX_ANGLE_QUARTER = TEX_ANGLE_TURN/4;
+
+static bool istexangle(int rotation)
+{
+    return rotation <= -TEX_ANGLE_BASE && rotation > -TEX_ANGLE_BASE - 2*TEX_ANGLE_TURN;
+}
+
+int validtexrotation(int rotation)
+{
+    return istexangle(rotation) ? rotation : clamp(rotation, 0, 7);
+}
+
+static int texangleunits(int rotation)
+{
+    static const int presetangles[] = { 0, 1, 2, 3, 0, 2, 3, 1 };
+    return rotation < 0 ? (-rotation - TEX_ANGLE_BASE) % TEX_ANGLE_TURN : presetangles[rotation]*TEX_ANGLE_QUARTER;
+}
+
+static bool texrotationmirrored(int rotation)
+{
+    return rotation < 0 ? rotation <= -TEX_ANGLE_BASE - TEX_ANGLE_TURN : rotation >= 4;
+}
+
+static int packtexangle(int angle, bool mirror = false, bool delta = false)
+{
+    angle %= TEX_ANGLE_TURN;
+    if(angle < 0) angle += TEX_ANGLE_TURN;
+    if(!delta && angle % TEX_ANGLE_QUARTER == 0)
+    {
+        static const int mirroredpresets[] = { 4, 7, 5, 6 };
+        int quarter = angle/TEX_ANGLE_QUARTER;
+        return mirror ? mirroredpresets[quarter] : quarter;
+    }
+    return -(TEX_ANGLE_BASE + (mirror ? TEX_ANGLE_TURN : 0) + angle);
+}
+
+int encodetexangle(float degrees, bool delta)
+{
+    // Test the exponent directly since client builds may enable finite-math optimizations.
+    uint bits;
+    memcpy(&bits, &degrees, sizeof(bits));
+    if((bits & 0x7F800000U) == 0x7F800000U) degrees = 0;
+    return packtexangle(int(roundf(fmodf(degrees, 360.0f)*1000.0f)), false, delta);
+}
+
+float texrotationdegrees(int rotation)
+{
+    return texangleunits(rotation)/1000.0f;
+}
+
+void texrotationmatrix(int rotation, vec2 &s, vec2 &t)
+{
+    if(rotation < 0)
+    {
+        int angle = texangleunits(rotation);
+        float c, sn;
+        if(angle % 1000 == 0)
+        {
+            const vec2 &cs = sincos360[angle/1000];
+            c = cs.x;
+            sn = cs.y;
+        }
+        else
+        {
+            float radians = angle*(RAD/1000.0f);
+            c = cosf(radians);
+            sn = sinf(radians);
+        }
+        s = vec2(c, sn);
+        if(texrotationmirrored(rotation)) s.neg();
+        t = vec2(-sn, c);
+        return;
+    }
+    const texrotation &r = texrotations[rotation];
+    float sx = r.flipx ? -1.0f : 1.0f, sy = r.flipy ? -1.0f : 1.0f;
+    s = r.swapxy ? vec2(0, sx) : vec2(sx, 0);
+    t = r.swapxy ? vec2(sy, 0) : vec2(0, sy);
+}
+
+vec2 texrotationoffset(const VSlot &vslot, const vec2 &s, const vec2 &t)
+{
+    vec2 offset(vslot.offset.x, vslot.offset.y);
+    return vslot.rotation < 0 ? offset : vec2(s.dot(offset), t.dot(offset));
+}
+
+void calctexpreview(const VSlot &vslot, const Texture &tex, vec2 (&tc)[4])
+{
+    vec2 s, t;
+    texrotationmatrix(vslot.rotation, s, t);
+    vec2 offset = texrotationoffset(vslot, s, t);
+    float sx = min(1.0f, tex.xs/float(tex.ys)), sy = min(1.0f, tex.ys/float(tex.xs));
+    loopi(4) tc[i] = vec2(s.dot(tc[i])/sx - offset.x/tex.xs, t.dot(tc[i])/sy - offset.y/tex.ys);
+}
+
 void texrotate(ImageData &s, int numrots, int type = TEX_DIFFUSE)
 {
     if(numrots>=1 && numrots<=7)
@@ -2237,7 +2333,7 @@ static void clampvslotoffset(VSlot &dst, Slot *slot = NULL)
         Texture *t = slot->sts[0].t;
         int xs = t->xs, ys = t->ys;
         if(t->type & Texture::MIRROR) { xs *= 2; ys *= 2; }
-        if(texrotations[dst.rotation].swapxy) swap(xs, ys);
+        if(dst.rotation >= 0 && texrotations[dst.rotation].swapxy) swap(xs, ys);
         dst.offset.x %= xs; if(dst.offset.x < 0) dst.offset.x += xs;
         dst.offset.y %= ys; if(dst.offset.y < 0) dst.offset.y += ys;
     }
@@ -2306,7 +2402,12 @@ static void mergevslot(VSlot &dst, const VSlot &src, int diff, Slot *slot = NULL
     }
     if(diff & (1<<VSLOT_ROTATION))
     {
-        dst.rotation = clamp(dst.rotation + src.rotation, 0, 7);
+        if(dst.rotation < 0 || istexangle(src.rotation))
+        {
+            int angle = istexangle(src.rotation) ? texangleunits(src.rotation) : clamp(src.rotation, -7, 7)*TEX_ANGLE_QUARTER;
+            dst.rotation = packtexangle(texangleunits(dst.rotation) + angle, texrotationmirrored(dst.rotation));
+        }
+        else dst.rotation = clamp(dst.rotation + clamp(src.rotation, -7, 7), 0, 7);
         if(!dst.offset.iszero()) clampvslotoffset(dst, slot);
     }
     if(diff & (1<<VSLOT_OFFSET))
@@ -2490,7 +2591,8 @@ bool unpackvslot(ucharbuf &buf, VSlot &dst, bool delta)
                 break;
             case VSLOT_ROTATION:
                 dst.rotation = getint(buf);
-                if(!delta) dst.rotation = clamp(dst.rotation, 0, 7);
+                if(!delta) dst.rotation = validtexrotation(dst.rotation);
+                else if(!istexangle(dst.rotation)) dst.rotation = clamp(dst.rotation, -7, 7);
                 break;
             case VSLOT_OFFSET:
                 dst.offset.x = getint(buf);
@@ -2696,14 +2798,21 @@ void texoffset_(int *xoffset, int *yoffset)
 }
 COMMANDN(texoffset, texoffset_, "ii");
 
-void texrotate_(int *rot)
+static void settexrotation(int rotation)
 {
     if(!defslot) return;
     Slot &s = *defslot;
-    s.variants->rotation = clamp(*rot, 0, 7);
+    s.variants->rotation = rotation;
     propagatevslot(s.variants, 1<<VSLOT_ROTATION);
 }
+
+void texrotate_(int *rot)
+{
+    settexrotation(clamp(*rot, 0, 7));
+}
+
 COMMANDN(texrotate, texrotate_, "i");
+ICOMMAND(texrotatedeg, "f", (float *degrees), settexrotation(encodetexangle(*degrees)));
 
 void texscale(float *scale)
 {
@@ -2713,6 +2822,18 @@ void texscale(float *scale)
     propagatevslot(s.variants, 1<<VSLOT_SCALE);
 }
 COMMAND(texscale, "f");
+
+// Set the width of one texture repeat in world units, retaining the image aspect ratio.
+ICOMMAND(texsize, "f", (float *width),
+{
+    if(!defslot || defslot->sts.empty() || *width <= 0) return;
+    Slot &s = *defslot;
+    if(!s.loaded) s.load();
+    const Texture *tex = s.sts[0].t;
+    if(!tex || tex == notexture || tex->xs <= 0) return;
+    float scale = *width/tex->xs*TEX_SCALE;
+    texscale(&scale);
+});
 
 void texlayer(int *layer)
 {

@@ -3029,16 +3029,7 @@ namespace UI
 
             SETSHADER(hudrgb);
             vec2 tc[4] = { vec2(0, 0), vec2(1, 0), vec2(1, 1), vec2(0, 1) };
-            int xoff = vslot.offset.x, yoff = vslot.offset.y;
-            if(vslot.rotation)
-            {
-                const texrotation &r = texrotations[vslot.rotation];
-                if(r.swapxy) { swap(xoff, yoff); loopk(4) swap(tc[k].x, tc[k].y); }
-                if(r.flipx) { xoff *= -1; loopk(4) tc[k].x *= -1; }
-                if(r.flipy) { yoff *= -1; loopk(4) tc[k].y *= -1; }
-            }
-            float xt = min(1.0f, t->xs/float(t->ys)), yt = min(1.0f, t->ys/float(t->xs));
-            loopk(4) { tc[k].x = tc[k].x/xt - float(xoff)/t->xs; tc[k].y = tc[k].y/yt - float(yoff)/t->ys; }
+            calctexpreview(vslot, *t, tc);
             glBindTexture(GL_TEXTURE_2D, t->id);
             if(slot.loaded) gle::color(vslot.colorscale);
             else gle::colorf(1, 1, 1);

@@ -1626,13 +1626,9 @@ static void changetexgen(renderstate &cur, int orient, Slot &slot, VSlot &vslot)
              cur.texgenvslot->rotation != vslot.rotation || cur.texgenvslot->scale != vslot.scale ||
              cur.texgenvslot->offset != vslot.offset || cur.texgenvslot->scroll != vslot.scroll))
         {
-            const texrotation &r = texrotations[vslot.rotation];
-            float xs = r.flipx ? -tex->xs : tex->xs,
-                  ys = r.flipy ? -tex->ys : tex->ys;
-            vec2 scroll(vslot.scroll);
-            if(r.swapxy) swap(scroll.x, scroll.y);
-            scroll.x *= cur.texgenmillis*tex->xs/xs;
-            scroll.y *= cur.texgenmillis*tex->ys/ys;
+            vec2 s, t;
+            texrotationmatrix(vslot.rotation, s, t);
+            vec2 scroll = vec2(s.dot(vslot.scroll), t.dot(vslot.scroll)).mul(cur.texgenmillis);
             if(cur.texgenscroll != scroll)
             {
                 cur.texgenscroll = scroll;
