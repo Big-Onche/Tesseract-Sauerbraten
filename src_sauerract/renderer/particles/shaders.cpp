@@ -226,7 +226,7 @@ namespace renderer
                 { programs.drawprogram, "particleBrightness", programs.uniforms.brightness },
                 { programs.drawprogram, "particleLightingMode", programs.uniforms.lightingmode },
                 { programs.drawprogram, "particleLightingQuality", programs.uniforms.lightingquality },
-                { programs.drawprogram, "particleLightingNearDistance", programs.uniforms.lightingneardistance },
+                { programs.drawprogram, "particleLightingBlendRange", programs.uniforms.lightingblendrange },
                 { programs.drawprogram, "particleViewport", programs.uniforms.viewport },
                 { programs.drawprogram, "sunlightcolor", programs.uniforms.suncolor },
                 { programs.drawprogram, "particleBatch", programs.uniforms.batch },

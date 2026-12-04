@@ -103,7 +103,7 @@ namespace renderer
         extern int gpuparticlecollisiondebug;
         extern int gpuparticleslighting;
         extern int gpuparticleslightingquality;
-        extern float gpuparticleslightingneardistance, gpuparticlesunscale;
+        extern float gpuparticleslightingneardistance, gpuparticleslightingfadedistance, gpuparticlesunscale;
         extern int gpuparticlesmaxlights;
         extern int gpuparticleshadows;
         extern int gpuparticleshadowres;
@@ -382,7 +382,7 @@ namespace renderer
                 GLint sortcamera, sortdirection, camerafrustum, legacylimit, fewlimit, viewprojection, right, up, ldrscale, batch, camera, fogcolor;
                 GLint fogdensity;
                 GLint sortbatches, distortionbatches, sortstage;
-                GLint depthprojection, lightingmode, lightingquality, lightingneardistance, viewport, suncolor;
+                GLint depthprojection, lightingmode, lightingquality, lightingblendrange, viewport, suncolor;
                 GLint radialfog, depthscale, depthformat, multisample, soft, brightness;
                 GLint transparency, sceneviewscale, oitdepth, alphathreshold;
                 GLint collisionview, collisionworld, collisionviewport, collisiondepthscale, collisiondepthmode, debugview, debugscale;

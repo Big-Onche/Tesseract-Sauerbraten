@@ -268,7 +268,8 @@ namespace renderer
                 bindshadowmap();
                 glActiveTexture_(GL_TEXTURE0);
                 uploadlightingglobals(cascades, hints, filter, rectangle);
-                glUniform1f_(programs.uniforms.lightingneardistance, gpuparticleslightingneardistance);
+                glUniform2f_(programs.uniforms.lightingblendrange, gpuparticleslightingneardistance,
+                             gpuparticleslightingneardistance + gpuparticleslightingfadedistance);
             }
             glBindVertexArray_(vao);
             glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, buffers[DRAW]);
