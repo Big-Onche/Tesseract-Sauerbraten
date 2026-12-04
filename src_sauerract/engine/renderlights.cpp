@@ -5164,8 +5164,8 @@ void preparegbuffer(bool depthclear)
     GLOBALPARAM(bvhcamera, camera1->o);
     float hmmdrawdistance = max(hmmdistance, 0.0f), hmmblend = min(max(hmmfadedistance, 0.0f), hmmdrawdistance);
     GLOBALPARAMF(hmmfade, hmmdrawdistance, hmmblend > 0.0f ? 1.0f/hmmblend : 0.0f);
-    GLOBALPARAMF(hmmscale, hmmscale);
-    GLOBALPARAMF(bvhhmmfade, hmmdrawdistance, hmmblend > 0.0f ? 1.0f/hmmblend : 0.0f, hmmscale);
+    GLOBALPARAMF(hmmscale, hmmglobalscale);
+    GLOBALPARAMF(bvhhmmfade, hmmdrawdistance, hmmblend > 0.0f ? 1.0f/hmmblend : 0.0f, hmmglobalscale);
     GLOBALPARAMF(millis, lastmillis/1000.0f);
     GLOBALPARAMF(rtreflectionactive, renderer::reflections::active() ? 1.0f : 0.0f);
 

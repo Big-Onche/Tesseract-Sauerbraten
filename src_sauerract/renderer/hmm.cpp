@@ -46,7 +46,9 @@ extern int filltjoints;
 
 static constexpr int maxmeshquality = 2;
 static constexpr int defaultmaxtris = 4096;
-static constexpr float defaultthreshold = 0.04f;
+static constexpr int defaultmaxtexsize = 512;
+static constexpr int maxheightmapdimension = 1 << 13;
+static constexpr float maxglobalthreshold = 1.0f/Slot::defaulthmmthreshold;
 
 namespace renderer
 {
@@ -62,11 +64,12 @@ namespace renderer
 VARFP(hmm, 0, 0, 1, { if(filltjoints) renderer::hmm::refresh(); else allchanged(); });
 VARFP(hmmquality, 0, maxmeshquality, maxmeshquality, renderer::hmm::generationchanged(true));
 VARFP(hmmmaxtris, 256, defaultmaxtris, 1<<20, renderer::hmm::generationchanged(true));
-FVARFP(hmmthreshold, 0.0f, defaultthreshold, 1.0f, renderer::hmm::generationchanged(true));
-FVARFP(hmmscale, 0.0f, 1.0f, 8.0f, renderer::hmm::scalechanged());
+VARFP(hmmmaxtexsize, 16, defaultmaxtexsize, maxheightmapdimension, renderer::hmm::generationchanged(true));
+FVARFP(hmmglobalthreshold, 0.0f, 1.0f, maxglobalthreshold, renderer::hmm::generationchanged(true));
+FVARFP(hmmglobalscale, 0.0f, 1.0f, 8.0f, renderer::hmm::scalechanged());
 VARF(hmmqualitypending, 0, maxmeshquality, maxmeshquality, renderer::hmm::pendinggenerationchanged());
 VARF(hmmmaxtrispending, 2, defaultmaxtris, 1<<20, renderer::hmm::pendinggenerationchanged());
-FVARF(hmmthresholdpending, 0.0f, defaultthreshold, 1.0f, renderer::hmm::pendinggenerationchanged());
+FVARF(hmmglobalthresholdpending, 0.0f, 1.0f, maxglobalthreshold, renderer::hmm::pendinggenerationchanged());
 FVARP(hmmdistance, 0.0f, 256.0f, 1.0e6f);
 FVARP(hmmfadedistance, 0.0f, 192.0f, 1.0e6f);
 FVARP(hmmhysteresis, 0.0f, 0.0f, 1.0e6f);
@@ -336,8 +339,8 @@ namespace renderer
 
                 void updatescale()
                 {
-                    vec lo = vec(bounds.offsetmin).mul(hmmscale).add(bounds.bbmin);
-                    vec hi = vec(bounds.offsetmax).mul(hmmscale).add(bounds.bbmax);
+                    vec lo = vec(bounds.offsetmin).mul(hmmglobalscale).add(bounds.bbmin);
+                    vec hi = vec(bounds.offsetmax).mul(hmmglobalscale).add(bounds.bbmax);
                     bbmin = ivec(int(floorf(lo.x)), int(floorf(lo.y)), int(floorf(lo.z)));
                     bbmax = ivec(int(ceilf(hi.x)), int(ceilf(hi.y)), int(ceilf(hi.z)));
                 }
@@ -936,13 +939,15 @@ namespace renderer
                 }
             }
 
-            static options currentoptions(int quality)
+            static options currentoptions(const Slot *slot = NULL)
             {
-                int divisor = 1 << (maxmeshquality - quality);
+                int divisor = 1 << (maxmeshquality - hmmquality);
+                float threshold = slot ? slot->hmmthreshold : Slot::defaulthmmthreshold;
                 options result;
                 // The error threshold also reduces refinement on sources that stop before the triangle cap.
-                result.maxerror = min(hmmthreshold*divisor, 1.0f);
+                result.maxerror = min(threshold*hmmglobalthreshold*divisor, 1.0f);
                 result.maxtriangles = hmmmaxtris/divisor;
+                result.displacementscale = (slot ? slot->hmmscale : Slot::defaulthmmscale)*hmmglobalscale;
                 return result;
             }
 
@@ -998,13 +1003,14 @@ namespace renderer
                 if(!::hmm || !vslot.slot || !vslot.slot->shader || !vslot.scroll.iszero()) return false;
                 const Slot &slot = *vslot.slot;
                 Texture *diffuse = diffusetexture(slot);
-                return depthtexture(slot) >= 0 && diffuse && diffuse != notexture && findmaterialparam(slot, vslot, "parallaxscale");
+                return slot.hmmscale > 0 && depthtexture(slot) >= 0 && diffuse && diffuse != notexture &&
+                       findmaterialparam(slot, vslot, "parallaxscale");
             }
 
             static constexpr uint hmmcacheversion = 3, samplingversion = 3;
             static constexpr size_t hmmcacheheaderwords = 13;
             static constexpr size_t sourcecachelimit = 64 << 20, inputqueuelimit = 64 << 20;
-            static constexpr uint maxheightmapdimension = 1 << 13, maxsourcetriangles = 1 << 20;
+            static constexpr uint maxsourcetriangles = 1 << 20;
             static constexpr uint64_t fnvoffset = 14695981039346656037ULL;
 
             struct sourceentry
@@ -1057,7 +1063,7 @@ namespace renderer
             // The render thread owns resource lookup, cache indexing and file I/O.
             // Workers only fill their assigned source meshes while the queue is frozen.
             static std::map<std::string, std::shared_ptr<sourceentry>> sourcecache;
-            static std::unordered_map<std::string, std::weak_ptr<sourceentry>> sourcesbyname;
+            static std::map<std::pair<std::string, float>, std::weak_ptr<sourceentry>> sourcesbyname;
             static std::set<std::string> failedsources;
             static std::unordered_map<const VSlot *, std::shared_ptr<sourceentry>> regionsources;
             static std::vector<sourceinput> sourceinputs;
@@ -1093,7 +1099,7 @@ namespace renderer
 
             static bool validheightmap(int width, int height)
             {
-                return width > 0 && height > 0 && uint(width) <= maxheightmapdimension && uint(height) <= maxheightmapdimension;
+                return width > 0 && height > 0 && width <= maxheightmapdimension && height <= maxheightmapdimension;
             }
 
             static heightfield imagefield(const uchar *pixels, int width, int height, int pitch, int bpp)
@@ -1511,19 +1517,31 @@ namespace renderer
                 return image.data && !image.compressed && validheightmap(image.w, image.h) && image.bpp > 0;
             }
 
-            static std::shared_ptr<sourceentry> resolvesourcemesh(const std::string &name, const ImageData &image)
+            static bool prepareheightmap(ImageData &image)
+            {
+                if(!validheightmap(image)) return false;
+                int extent = max(image.w, image.h);
+                if(extent > hmmmaxtexsize)
+                {
+                    int width = max((image.w*hmmmaxtexsize + extent/2)/extent, 1);
+                    int height = max((image.h*hmmmaxtexsize + extent/2)/extent, 1);
+                    scaleimage(image, width, height);
+                }
+                return true;
+            }
+
+            static std::shared_ptr<sourceentry> resolvesourcemesh(const std::string &name, const ImageData &image, const options &settings)
             {
                 size_t separator = !name.empty() && name[0] == '<' ? name.find_last_of('>') + 1 : 0;
                 std::string resource = name.substr(separator);
                 int quality = hmmquality;
-                options settings = currentoptions(quality);
                 uint64_t settingshash = hashword(fnvoffset, samplingversion);
                 settingshash = hashword(settingshash, hmmcacheversion);
                 settingshash = hashword(settingshash, floatbits(settings.maxerror));
                 settingshash = hashword(settingshash, uint(settings.maxtriangles));
-                settingshash = hashword(settingshash, floatbits(hmmthreshold));
                 settingshash = hashword(settingshash, uint(hmmmaxtris));
                 settingshash = hashword(settingshash, uint(quality));
+                settingshash = hashword(settingshash, uint(hmmmaxtexsize));
                 settingshash = hashbytes(settingshash, name.data(), separator);
                 std::string filename = hmmcachefilename(resource, quality, settingshash);
                 std::string resolved;
@@ -1586,15 +1604,17 @@ namespace renderer
                 }
                 buildstats.files[filename] = entry->diskbytes;
                 entry->lastuse = ++sourceclock;
-                sourcesbyname[name] = entry;
+                sourcesbyname[{ name, settings.maxerror }] = entry;
                 buildstats.loading += SDL_GetTicks() - started;
                 return entry;
             }
 
-            static std::shared_ptr<sourceentry> preparesourcemesh(const std::string &name, const Slot *slot = NULL, const Slot::Tex *tex = NULL)
+            static std::shared_ptr<sourceentry> preparesourcemesh(const Slot &slot, const Slot::Tex &tex)
             {
+                std::string name = materialfilename(slot, tex);
                 if(failedsources.count(name)) return NULL;
-                auto alias = sourcesbyname.find(name);
+                options settings = currentoptions(&slot);
+                auto alias = sourcesbyname.find({ name, settings.maxerror });
                 if(alias != sourcesbyname.end())
                 {
                     if(auto entry = alias->second.lock())
@@ -1610,14 +1630,14 @@ namespace renderer
 
                 uint started = SDL_GetTicks();
                 ImageData image;
-                bool loaded = slot ? loadtexturedata(*slot, *tex, image, false) : loadtexturedata(name.c_str(), image, false);
+                bool loaded = loadtexturedata(slot, tex, image, false);
                 buildstats.loading += SDL_GetTicks() - started;
-                if(!loaded || !validheightmap(image))
+                if(!loaded || !prepareheightmap(image))
                 {
                     failedsources.insert(name);
                     return NULL;
                 }
-                auto entry = resolvesourcemesh(name, image);
+                auto entry = resolvesourcemesh(name, image, settings);
                 image.cleanup();
                 if(queuedbytes >= inputqueuelimit) generateheightmaps();
                 return entry;
@@ -1631,7 +1651,7 @@ namespace renderer
                 {
                     const Slot &slot = *vslot.slot;
                     const Slot::Tex &tex = slot.sts[depthtexture(slot)];
-                    entry = preparesourcemesh(materialfilename(slot, tex), &slot, &tex);
+                    entry = preparesourcemesh(slot, tex);
                 }
                 regionsources.emplace(&vslot, std::move(entry));
             }
@@ -1888,7 +1908,7 @@ namespace renderer
                 Texture *diffuse = diffusetexture(slot);
                 const float *parallax = findmaterialparam(slot, vslot, "parallaxscale"), *tessscale = findmaterialparam(slot, vslot, "tessscale");
                 if(!diffuse || !parallax) return false;
-                float worldperuv = vslot.scale*(diffuse->xs + diffuse->ys)/(2.0f*TEX_SCALE);
+                float worldperuv = slot.hmmscale*vslot.scale*(diffuse->xs + diffuse->ys)/(2.0f*TEX_SCALE);
                 if(tessscale) worldperuv *= max(tessscale[0], 0.0f);
                 scale = parallax[0]*worldperuv;
                 bias = parallax[1]*worldperuv;
@@ -2110,9 +2130,9 @@ namespace renderer
                 return valid;
             }
 
-            static bool inspectheightmap(const char *filename, const ImageData &image)
+            static bool inspectheightmap(const char *filename, ImageData &image, const options &settings)
             {
-                if(!validheightmap(image))
+                if(!prepareheightmap(image))
                 {
                     conoutf(CON_ERROR, "HMM: unable to read heightmap %s", filename);
                     return false;
@@ -2120,12 +2140,11 @@ namespace renderer
                 uint start = SDL_GetTicks();
                 bool canceled = bakecanceled;
                 bakecanceled = false;
-                auto entry = resolvesourcemesh(filename, image);
+                auto entry = resolvesourcemesh(filename, image, settings);
                 generateheightmaps();
                 bakecanceled = canceled;
                 if(entry->geometry.indices.empty()) return false;
 
-                options settings = currentoptions(hmmquality);
                 int pitch = image.pitch > 0 ? image.pitch : image.w*image.bpp;
                 heightfield field = imagefield(image.data, image.w, image.h, pitch, image.bpp);
                 if(!previewmesh(field, settings, entry->geometry, entry->stoppedby, start, inspectedmesh, &inspectedstats)) return false;
@@ -2137,7 +2156,7 @@ namespace renderer
             static bool generatefile(const char *filename)
             {
                 ImageData image;
-                return loadtexturedata(filename, image) && inspectheightmap(filename, image);
+                return loadtexturedata(filename, image) && inspectheightmap(filename, image, currentoptions());
             }
 
             static bool generatematerial(int vslotindex)
@@ -2163,7 +2182,7 @@ namespace renderer
                 }
                 const Slot::Tex &tex = slot.sts[depthindex];
                 ImageData image;
-                return loadtexturedata(slot, tex, image) && inspectheightmap(materialfilename(slot, tex).c_str(), image);
+                return loadtexturedata(slot, tex, image) && inspectheightmap(materialfilename(slot, tex).c_str(), image, currentoptions(&slot));
             }
 
             static void exportobj(const char *filename)
@@ -2204,7 +2223,7 @@ namespace renderer
             }
         }
 
-        options::options() : maxerror(defaultthreshold), displacementscale(1), maxtriangles(defaultmaxtris) {}
+        options::options() : maxerror(Slot::defaulthmmthreshold), displacementscale(Slot::defaulthmmscale), maxtriangles(defaultmaxtris) {}
 
         mesh::mesh() { clear(); }
 
@@ -2828,7 +2847,7 @@ namespace renderer
 
         static void setregionbounds(vtxarray &va, regioncache &cache)
         {
-            float margin = cache.margin*hmmscale;
+            float margin = cache.margin*hmmglobalscale;
             const vec &lo = cache.hmmmin, &hi = cache.hmmmaxbounds;
             cache.bbmin = ivec(int(floorf(lo.x - margin)), int(floorf(lo.y - margin)), int(floorf(lo.z - margin)));
             cache.bbmax = ivec(int(ceilf(hi.x + margin)), int(ceilf(hi.y + margin)), int(ceilf(hi.z + margin)));
@@ -3393,7 +3412,7 @@ namespace renderer
 
         uint64_t stainrevision()
         {
-            return activeregions && hmmscale > 0 ? shadowrevision : 0;
+            return activeregions && hmmglobalscale > 0 ? shadowrevision : 0;
         }
 
         static bool stainbounds(const vec &lo, const vec &hi, const vec &bbmin, const vec &bbmax)
@@ -3508,10 +3527,10 @@ namespace renderer
             if(mesh.draws.empty()) return false;
 
             vertices.move(mesh.vertices);
-            if(hmmscale != 1.0f) loopv(vertices)
+            if(hmmglobalscale != 1.0f) loopv(vertices)
             {
                 ::vertex &v = vertices[i];
-                v.pos.sub(v.basepos).mul(hmmscale).add(v.basepos);
+                v.pos.sub(v.basepos).mul(hmmglobalscale).add(v.basepos);
             }
             int offset = 0;
             loopi(va.texs)
@@ -3742,7 +3761,7 @@ namespace renderer
             if(found == regioncaches.end()) return 0;
             const regioncache &cache = found->second;
             if(cache.shadowrevision > previous.revision) return shadowboundsmask(cache.bbmin, cache.bbmax);
-            if(!cache.active || hmmscale == 0 ||
+            if(!cache.active || hmmglobalscale == 0 ||
                (previous.camera == current.camera && previous.distance == current.distance && previous.fade == current.fade)) return 0;
 
             // A camera move can change any vertex inside either displacement sphere.
@@ -4029,9 +4048,9 @@ namespace renderer
         static void scalechanged()
         {
             static float appliedscale = 1.0f;
-            if(!finitefloat(hmmscale)) hmmscale = 1.0f;
-            if(appliedscale == hmmscale) return;
-            appliedscale = hmmscale;
+            if(!finitefloat(hmmglobalscale)) hmmglobalscale = 1.0f;
+            if(appliedscale == hmmglobalscale) return;
+            appliedscale = hmmglobalscale;
             if(!conforming() || regioncaches.empty()) return;
             loopv(valist)
             {
@@ -4051,14 +4070,14 @@ namespace renderer
         static bool generationpending()
         {
             return hmmqualitypending != hmmquality || hmmmaxtrispending != hmmmaxtris ||
-                   hmmthresholdpending != hmmthreshold;
+                   hmmglobalthresholdpending != hmmglobalthreshold;
         }
 
         void cancelgeneration()
         {
             hmmqualitypending = hmmquality;
             hmmmaxtrispending = hmmmaxtris;
-            hmmthresholdpending = hmmthreshold;
+            hmmglobalthresholdpending = hmmglobalthreshold;
             removechange(generationchange);
         }
 
@@ -4066,12 +4085,15 @@ namespace renderer
         {
             static int appliedquality = maxmeshquality;
             static int appliedmaxtris = defaultmaxtris;
-            static float appliedthreshold = defaultthreshold;
-            if(!finitefloat(hmmthreshold)) hmmthreshold = appliedthreshold;
-            if(appliedquality == hmmquality && appliedmaxtris == hmmmaxtris && appliedthreshold == hmmthreshold) return;
+            static int appliedmaxtexsize = defaultmaxtexsize;
+            static float appliedthreshold = 1.0f;
+            if(!finitefloat(hmmglobalthreshold)) hmmglobalthreshold = appliedthreshold;
+            if(appliedquality == hmmquality && appliedmaxtris == hmmmaxtris && appliedmaxtexsize == hmmmaxtexsize &&
+               appliedthreshold == hmmglobalthreshold) return;
             if(appliedquality != hmmquality) appliedquality = hmmqualitypending = hmmquality;
             if(appliedmaxtris != hmmmaxtris) appliedmaxtris = hmmmaxtrispending = hmmmaxtris;
-            if(appliedthreshold != hmmthreshold) appliedthreshold = hmmthresholdpending = hmmthreshold;
+            appliedmaxtexsize = hmmmaxtexsize;
+            if(appliedthreshold != hmmglobalthreshold) appliedthreshold = hmmglobalthresholdpending = hmmglobalthreshold;
             if(!generationpending()) removechange(generationchange);
 
             // Join canceled boundary jobs before releasing their source meshes.
@@ -4089,13 +4111,13 @@ namespace renderer
             if(!generationpending()) return;
             hmmquality = hmmqualitypending;
             hmmmaxtris = hmmmaxtrispending;
-            hmmthreshold = hmmthresholdpending;
+            hmmglobalthreshold = hmmglobalthresholdpending;
             generationchanged(rebuild);
         }
 
         static void pendinggenerationchanged()
         {
-            if(!finitefloat(hmmthresholdpending)) hmmthresholdpending = hmmthreshold;
+            if(!finitefloat(hmmglobalthresholdpending)) hmmglobalthresholdpending = hmmglobalthreshold;
             if(!generationpending()) removechange(generationchange);
             else if(applydialog && conforming() && !valist.empty()) addchange(generationchange, CHANGE_HMM);
             else commitgeneration(true);
@@ -4298,7 +4320,7 @@ namespace renderer
                         const ::vertex &point = marker.first;
                         float dist = camera1->o.dist(point.basepos);
                         float fade = range > 0 ? clamp((hmmdistance - dist)/range, 0.0f, 1.0f) : float(dist <= hmmdistance);
-                        gle::attrib(vec().lerp(point.basepos, point.pos, fade*hmmscale));
+                        gle::attrib(vec().lerp(point.basepos, point.pos, fade*hmmglobalscale));
                         if(marker.second) gle::attribub(208, 96, 255, 255);
                         else gle::attribub(255, 224, 32, 255);
                     }
@@ -4312,7 +4334,7 @@ namespace renderer
 
         float displacementmargin()
         {
-            return ::hmm ? builddisplacementmargin*hmmscale : 0.0f;
+            return ::hmm ? builddisplacementmargin*hmmglobalscale : 0.0f;
         }
 
         const mesh &lastmesh() { return inspectedmesh; }

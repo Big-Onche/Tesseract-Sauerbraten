@@ -675,6 +675,7 @@ struct VSlot
 struct Slot
 {
     enum { OCTA, MATERIAL, DECAL };
+    static constexpr float defaulthmmthreshold = 0.04f, defaulthmmscale = 1.0f;
 
     struct Tex
     {
@@ -697,6 +698,7 @@ struct Slot
     VSlot *variants;
     bool loaded;
     uint texmask;
+    float hmmthreshold, hmmscale;
     char *grass;
     Texture *grasstex, *thumbnail;
 
@@ -731,6 +733,8 @@ struct Slot
         params.setsize(0);
         loaded = false;
         texmask = 0;
+        hmmthreshold = defaulthmmthreshold;
+        hmmscale = defaulthmmscale;
         DELETEA(grass);
         grasstex = NULL;
         thumbnail = NULL;
@@ -867,6 +871,7 @@ extern void savepng(const char *filename, ImageData &image, bool flip = false);
 extern void savetga(const char *filename, ImageData &image, bool flip = false);
 extern bool loaddds(const char *filename, ImageData &image, int force = 0);
 extern bool loadimage(const char *filename, ImageData &image);
+extern void scaleimage(ImageData &image, int width, int height);
 extern bool loadtexturedata(const char *name, ImageData &image, bool msg = true);
 extern bool loadtexturedata(const Slot &slot, const Slot::Tex &tex, ImageData &image, bool msg = true);
 extern void calctexgen(const VSlot &vslot, int dim, vec4 &sgen, vec4 &tgen);

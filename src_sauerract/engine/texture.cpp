@@ -2823,6 +2823,16 @@ void texscale(float *scale)
 }
 COMMAND(texscale, "f");
 
+ICOMMAND(hmmthreshold, "f", (float *threshold),
+{
+    if(defslot && defslot->type() == Slot::OCTA) defslot->hmmthreshold = clamp(*threshold, 0.0f, 1.0f);
+});
+
+ICOMMAND(hmmscale, "f", (float *scale),
+{
+    if(defslot && defslot->type() == Slot::OCTA) defslot->hmmscale = clamp(*scale, 0.0f, 8.0f);
+});
+
 // Set the width of one texture repeat in world units, retaining the image aspect ratio.
 ICOMMAND(texsize, "f", (float *width),
 {

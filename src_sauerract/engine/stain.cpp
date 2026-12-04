@@ -188,7 +188,7 @@ struct stainprojection
             if(v.offset.iszero()) continue;
             float distance = camera1->o.dist(v.base);
             float fade = invrange > 0.0f ? clamp((hmmdistance - distance)*invrange, 0.0f, 1.0f) : (distance <= hmmdistance ? 1.0f : 0.0f);
-            vec position = vec(v.offset).mul(fade*hmmscale).add(v.base);
+            vec position = vec(v.offset).mul(fade*hmmglobalscale).add(v.base);
             if(position != f.positions[k])
             {
                 f.positions[k] = position;
@@ -358,7 +358,7 @@ struct stainbuffer
             dirty = true;
         }
         const bool fadestale = projectioncamera != camera1->o || projectiondistance != hmmdistance ||
-                               projectionfade != hmmfadedistance || projectionscale != hmmscale;
+                               projectionfade != hmmfadedistance || projectionscale != hmmglobalscale;
         if(!fadestale && !dirty) return;
 
         // Expiration advances the draw base. Compact only after a substantial prefix has expired.
@@ -400,7 +400,7 @@ struct stainbuffer
         projectioncamera = camera1->o;
         projectiondistance = hmmdistance;
         projectionfade = hmmfadedistance;
-        projectionscale = hmmscale;
+        projectionscale = hmmglobalscale;
 
         if(rebuild || compact || projectedverts.size() > projectioncapacity)
         {

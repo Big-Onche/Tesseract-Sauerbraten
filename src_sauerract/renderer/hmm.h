@@ -8,7 +8,7 @@
 #include <vector>
 
 extern int hmm;
-extern float hmmdistance, hmmfadedistance, hmmscale;
+extern float hmmdistance, hmmfadedistance, hmmglobalscale;
 
 namespace renderer
 {
