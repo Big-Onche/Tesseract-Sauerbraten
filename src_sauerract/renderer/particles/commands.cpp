@@ -73,6 +73,7 @@ namespace renderer
         // Dynamic lighting
         VARP(gpuparticleslighting, 0, 1, 1);
         VARP(gpuparticleslightingquality, 0, 2, 3);
+        FVARP(gpuparticleslightingneardistance, 0, 16, 16384);
         FVARP(gpuparticlesunscale, 0, 1, 16);
         VARP(gpuparticlesmaxlights, 1, 8, 32);
 

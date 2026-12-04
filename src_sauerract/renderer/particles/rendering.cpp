@@ -253,7 +253,9 @@ namespace renderer
             glUniform1i_(programs.uniforms.multisample, multisample);
             glUniform1i_(programs.uniforms.soft, softparticles && depth);
             glUniform1i_(programs.uniforms.transparency, pass.mode);
-            glUniform1f_(programs.uniforms.alphathreshold, gpuparticlesalphathreshold);
+            const float unlitthreshold = gpuparticlesalphathreshold, litthreshold = max(unlitthreshold, 1.0f/255.0f);
+            float alphathreshold = unlitthreshold;
+            glUniform1f_(programs.uniforms.alphathreshold, alphathreshold);
             glUniform2f_(programs.uniforms.sceneviewscale, pass.reduced ? float(vieww)/pass.width : 1.0f,
                          pass.reduced ? float(viewh)/pass.height : 1.0f);
             glUniform2f_(programs.uniforms.oitdepth, 1.0f/clamp(farplane/16.0f, 64.0f, 512.0f), 1.0f/max(farplane, 1));
@@ -266,6 +268,7 @@ namespace renderer
                 bindshadowmap();
                 glActiveTexture_(GL_TEXTURE0);
                 uploadlightingglobals(cascades, hints, filter, rectangle);
+                glUniform1f_(programs.uniforms.lightingneardistance, gpuparticleslightingneardistance);
             }
             glBindVertexArray_(vao);
             glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, buffers[DRAW]);
@@ -305,6 +308,12 @@ namespace renderer
                         glBindTexture(GL_TEXTURE_2D, lasttexture);
                     }
                     int mode = drawtex ? LIGHT_UNLIT : lightingmode(entry.gpu);
+                    float threshold = mode >= LIGHT_DIFFUSE ? litthreshold : unlitthreshold;
+                    if(threshold != alphathreshold)
+                    {
+                        glUniform1f_(programs.uniforms.alphathreshold, threshold);
+                        alphathreshold = threshold;
+                    }
                     bool premultiplied = mode != LIGHT_UNLIT;
                     if(pass.mode != PARTICLE_WEIGHTED && (int(entry.gpu.blend) != lastblend || premultiplied != lastpremultiplied))
                     {
