@@ -21,8 +21,8 @@ namespace renderer
         extern int _sunvolcolour;
         extern bvec sunvolcolour;
         extern float volstrength, voldensity, volextinction, voldirectstrength, volindirectstrength, vollocalstrength, volmaxdistance,
-                     volheight, volthickness, volskydistance;
-        extern int volsteps, voluniformdensity, volresolution, voltemporal, volspatial, voldebug;
+                     volheight, volthickness, volskydistance, volresolutionscale;
+        extern int volsteps, voluniformdensity, voltemporal, volspatial, voldebug;
 
         namespace
         {
@@ -32,7 +32,7 @@ namespace renderer
                 previouscsmcount = -1, previousrhcount = -1;
             bool historyvalid = false, pipelineavailable = true;
             uint frameindex = 0;
-            matrix4 previousviewprojection, previousworldmatrix;
+            matrix4 previousviewprojection;
             vec previouscamera(0, 0, 0), previoussun(0, 0, 0), previoussuncolor(0, 0, 0), previousambient(0, 0, 0);
             locallight previousLocalLights[16];
             int previousLocalLightCount = -1;
@@ -43,9 +43,9 @@ namespace renderer
                 historyvalid = false;
             }
 
-            int resolutionshift()
+            bool hasdepthguide()
             {
-                return clamp(volresolution, 0, 2);
+                return hasAFBO && hasTF;
             }
 
             void allocaterectangle(GLuint &texture, int width, int height, GLenum format, bool linear)
@@ -126,8 +126,7 @@ namespace renderer
 
             bool prepareresources()
             {
-                int shift = resolutionshift(), width = max((vieww + (1<<shift) - 1)>>shift, 1),
-                    height = max((viewh + (1<<shift) - 1)>>shift, 1);
+                int width = max(int(ceilf(vieww*volresolutionscale)), 1), height = max(int(ceilf(viewh*volresolutionscale)), 1);
                 if(volumetricfbo && resourcewidth == vieww && resourceheight == viewh && volumetricwidth == width && volumetricheight == height)
                     return true;
 
@@ -136,8 +135,8 @@ namespace renderer
                 resourceheight = viewh;
                 volumetricwidth = width;
                 volumetricheight = height;
-                GLenum volumeformat = hasAFBO && hasTF ? GL_RGBA16F : GL_RGBA8;
-                GLenum depthformat = hasAFBO && hasTF && hasTRG ? GL_R32F : volumeformat;
+                GLenum volumeformat = hasdepthguide() ? GL_RGBA16F : GL_RGBA8;
+                GLenum depthformat = hasdepthguide() && hasTRG ? GL_R32F : volumeformat;
                 glGenFramebuffers_(1, &volumetricfbo);
                 allocaterectangle(rawtexture, width, height, volumeformat, false);
                 allocaterectangle(rawdebugtexture, width, height, volumeformat, false);
@@ -160,7 +159,6 @@ namespace renderer
                 historyindex = 0;
                 historyvalid = false;
                 previousviewprojection = camprojmatrix;
-                previousworldmatrix = linearworldmatrix;
                 previouscamera = camera1->o;
                 previousfovy = fovy;
                 return true;
@@ -173,24 +171,21 @@ namespace renderer
                 glBindTexture(msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, msaalight ? msdepthtex : gdepthtex);
             }
 
-            bool renderraymarch(int csmcount, int rhcount, const locallight *localLights, int localLightCount)
+            void setresolutionparams()
             {
-                if(!bindrawtargets()) return false;
-                particles::bindshadowmap();
-                Shader *shader = useshaderbyname(msaalight ? (shadowatlastarget == GL_TEXTURE_2D ? "cvolraymarchms2d" : "cvolraymarchmsrect") :
-                                                             (shadowatlastarget == GL_TEXTURE_2D ? "cvolraymarch2d" : "cvolraymarchrect"));
-                if(!shader || shader->isnull()) return false;
-                profiling::Timer timer("volumetric rendering", profiling::VOLUMETRICS);
-                shader->set();
-                LOCALPARAM(worldmatrix, worldmatrix);
+                LOCALPARAMF(cvolLowSize, float(volumetricwidth), float(volumetricheight), float(vieww)/volumetricwidth,
+                            float(viewh)/volumetricheight);
+            }
+
+            void setraymarchparams(int csmcount, int rhcount, const locallight *localLights, int localLightCount)
+            {
+                LOCALPARAM(linearworldmatrix, linearworldmatrix);
                 LOCALPARAM(camera, camera1->o);
                 binddepth(GL_TEXTURE0);
                 glActiveTexture_(GL_TEXTURE1);
                 glBindTexture(msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, msaalight ? msnormaltex : gnormaltex);
                 glActiveTexture_(GL_TEXTURE0);
-                LOCALPARAMF(cvolFullSize, float(vieww), float(viewh), 1.0f/max(vieww, 1), 1.0f/max(viewh, 1));
-                LOCALPARAMF(cvolLowSize, float(volumetricwidth), float(volumetricheight), float(vieww)/volumetricwidth,
-                            float(viewh)/volumetricheight);
+                setresolutionparams();
                 LOCALPARAMF(cvolMedium, voldensity, volextinction, volstrength, voluniformdensity ? 1.0f : 0.0f);
                 LOCALPARAMF(cvolLayer, volheight, max(volthickness, 1.0f), volmaxdistance, float(volsteps));
                 LOCALPARAMF(cvolSky, volskydistance, 0.0f, 0.0f, 0.0f);
@@ -219,11 +214,23 @@ namespace renderer
                     LOCALPARAMV(cvolLocalLightShadowParams, shadowParams, localLightCount);
                     LOCALPARAMV(cvolLocalLightShadowOffsetFlags, shadowOffsetFlags, localLightCount);
                 }
-                LOCALPARAMI(cvolFrame, frameindex++);
                 LOCALPARAM(cvolSunDirection, getdirectionallightdir());
                 const bvec &sun = _sunvolcolour ? sunvolcolour : getdirectionallightcolor();
                 float sunscale = 2.0f*ldrscaleb*getdirectionallightscale()*getdirectionallightvisibility();
                 LOCALPARAMF(cvolSunColor, sun.x*sunscale, sun.y*sunscale, sun.z*sunscale);
+            }
+
+            bool renderraymarch(int csmcount, int rhcount, const locallight *localLights, int localLightCount)
+            {
+                if(!bindrawtargets()) return false;
+                particles::bindshadowmap();
+                Shader *shader = useshaderbyname(msaalight ? (shadowatlastarget == GL_TEXTURE_2D ? "cvolraymarchms2d" : "cvolraymarchmsrect") :
+                                                             (shadowatlastarget == GL_TEXTURE_2D ? "cvolraymarch2d" : "cvolraymarchrect"));
+                if(!shader || shader->isnull()) return false;
+                profiling::Timer timer("volumetric rendering", profiling::VOLUMETRICS);
+                shader->set();
+                setraymarchparams(csmcount, rhcount, localLights, localLightCount);
+                LOCALPARAMI(cvolFrame, frameindex++);
                 screenquad(vieww, viewh);
                 timer.end();
                 return true;
@@ -238,13 +245,9 @@ namespace renderer
                 profiling::Timer timer("volumetric temporal", profiling::VOLUMETRICS);
                 shader->set();
                 LOCALPARAM(linearworldmatrix, linearworldmatrix);
-                LOCALPARAM(camera, camera1->o);
                 LOCALPARAM(cvolPreviousViewProjection, previousviewprojection);
-                LOCALPARAM(cvolPreviousWorldMatrix, previousworldmatrix);
-                LOCALPARAMF(cvolLowSize, float(volumetricwidth), float(volumetricheight), float(vieww)/volumetricwidth,
-                            float(viewh)/volumetricheight);
-                LOCALPARAMF(cvolTemporalParams, historyvalid && voltemporal ? 1.0f : 0.0f, 0.90f, float(volumetricwidth),
-                            float(volumetricheight));
+                setresolutionparams();
+                LOCALPARAMF(cvolTemporalParams, hasdepthguide() && historyvalid && voltemporal ? 1.0f : 0.0f, 0.90f);
                 bindrectangle(GL_TEXTURE0, rawtexture);
                 bindrectangle(GL_TEXTURE1, rawdebugtexture);
                 bindrectangle(GL_TEXTURE2, historytexture[historyindex]);
@@ -258,13 +261,13 @@ namespace renderer
 
             GLuint spatialfilter()
             {
-                if(!volspatial) return historytexture[historyindex];
+                if(!volspatial || !hasdepthguide()) return historytexture[historyindex];
                 if(!bindtarget(filteredtexture, volumetricwidth, volumetricheight, "spatial filter")) return 0;
                 Shader *shader = useshaderbyname("cvolspatial");
                 if(!shader || shader->isnull()) return 0;
                 profiling::Timer timer("volumetric filtering", profiling::VOLUMETRICS);
                 shader->set();
-                LOCALPARAMF(cvolFilterParams, float(volumetricwidth), float(volumetricheight), 0.02f, 8.0f);
+                setresolutionparams();
                 bindrectangle(GL_TEXTURE0, historytexture[historyindex]);
                 bindrectangle(GL_TEXTURE1, rawdebugtexture);
                 glActiveTexture_(GL_TEXTURE0);
@@ -273,24 +276,24 @@ namespace renderer
                 return filteredtexture;
             }
 
-            bool compose(GLuint volume)
+            bool compose(GLuint volume, int csmcount, int rhcount, const locallight *localLights, int localLightCount)
             {
                 if(!bindtarget(compositetexture, vieww, viewh, "HDR composition")) return false;
-                Shader *shader = useshaderbyname(msaalight ? "cvolcompositems" : "cvolcomposite");
+                Shader *shader = useshaderbyname(msaalight ? (shadowatlastarget == GL_TEXTURE_2D ? "cvolcompositems2d" : "cvolcompositemsrect") :
+                                                             (shadowatlastarget == GL_TEXTURE_2D ? "cvolcomposite2d" : "cvolcompositerect"));
                 Shader *copyshader = useshaderbyname("cvolcopy");
                 if(!shader || shader->isnull() || !copyshader || copyshader->isnull()) return false;
                 profiling::Timer timer("volumetric composition", profiling::VOLUMETRICS);
                 shader->set();
-                binddepth(GL_TEXTURE0);
-                glActiveTexture_(GL_TEXTURE1);
+                // The fallback ray uses the same scene and light inputs as the low-resolution raymarch.
+                setraymarchparams(csmcount, rhcount, localLights, localLightCount);
+                glActiveTexture_(GL_TEXTURE8);
                 glBindTexture(msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, msaalight ? mshdrtex : hdrtex);
-                bindrectangle(GL_TEXTURE2, volume);
-                bindrectangle(GL_TEXTURE3, rawtexture);
-                bindrectangle(GL_TEXTURE4, rawdebugtexture);
-                bindrectangle(GL_TEXTURE5, historyvalidity[historyindex]);
-                LOCALPARAMF(cvolCompositeScale, float(volumetricwidth), float(volumetricheight), float(volumetricwidth)/vieww,
-                            float(volumetricheight)/viewh);
-                LOCALPARAMF(cvolCompositeParams, volmaxdistance, 0.0f, 0.0f, 0.0f);
+                bindrectangle(GL_TEXTURE9, volume);
+                bindrectangle(GL_TEXTURE10, rawtexture);
+                bindrectangle(GL_TEXTURE11, rawdebugtexture);
+                bindrectangle(GL_TEXTURE12, historyvalidity[historyindex]);
+                LOCALPARAMI(cvolHasGuide, hasdepthguide() ? 1 : 0);
                 LOCALPARAMI(cvolDebug, voldebug);
                 glActiveTexture_(GL_TEXTURE0);
                 screenquad();
@@ -328,8 +331,7 @@ namespace renderer
         FVARFR(volskydistance, 0.0f, 0.35f, 1.0f, settingschanged());
         VARFP(voluniformdensity, 0, 0, 1, settingschanged());
         CVARFR(sunvolcolour, 0, settingschanged());
-        // 0 = full, 1 = half on each axis, 2 = quarter on each axis.
-        VARFP(volresolution, 0, 1, 2, cleanupvolumetric());
+        FVARFP(volresolutionscale, 0.125f, 0.25f, 1.0f, cleanupvolumetric());
         VARFP(voltemporal, 0, 1, 1, settingschanged());
         VARFP(volspatial, 0, 1, 1, settingschanged());
         // 0 final; 1 filtered volume; 2 raw scattering; 3 transmittance;
@@ -380,7 +382,7 @@ namespace renderer
                 return false;
             }
             GLuint filtered = spatialfilter();
-            if(!filtered || !compose(filtered))
+            if(!filtered || !compose(filtered, csmcount, rhcount, localLights, localLightCount))
             {
                 cleanup();
                 pipelineavailable = false;
@@ -392,7 +394,6 @@ namespace renderer
             }
 
             previousviewprojection = camprojmatrix;
-            previousworldmatrix = linearworldmatrix;
             previouscamera = camera1->o;
             previousfovy = fovy;
             previoussun = sun;
