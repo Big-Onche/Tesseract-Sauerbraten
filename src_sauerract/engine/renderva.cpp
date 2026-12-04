@@ -1086,22 +1086,23 @@ void rendershadowmapworld()
 {
     gle::enablevertex();
     gle::enabletexcoord1();
-    vtxarray *prev = NULL;
+    GLuint vbuf = 0, ebuf = 0;
     int previoushmm = -1;
     for(vtxarray *va = shadowva; va; va = va->rnext) if(va->texs && va->shadowmask&(1<<shadowside))
     {
-        if(!prev || va->vbuf != prev->vbuf)
+        const renderer::hmm::shadowgeometry geometry = renderer::hmm::getshadowgeometry(*va);
+        if(geometry.vbuf != vbuf)
         {
-            gle::bindvbo(va->vbuf);
-            gle::bindebo(va->ebuf);
+            gle::bindvbo(vbuf = geometry.vbuf);
             const vertex *ptr = 0;
             gle::vertexpointer(sizeof(vertex), ptr->pos.v);
             gle::texcoord1pointer(sizeof(vertex), ptr->basepos.v, GL_FLOAT, 3);
         }
+        if(geometry.ebuf != ebuf) gle::bindebo(ebuf = geometry.ebuf);
 
         if(!smnodraw)
         {
-            bool hmmactive = renderer::hmm::active(va);
+            bool hmmactive = hmmshadowmaps && renderer::hmm::active(va);
             if(hmmactive != previoushmm)
             {
                 if(hmmactive) SETSHADER(hmmworldshadow);
@@ -1113,18 +1114,18 @@ void rendershadowmapworld()
                 renderer::hmm::drawshadowindices(va);
                 renderer::hmm::drawinstances(va, 0, va->texs, renderer::hmm::INSTANCE_SHADOW);
             }
-            else if(va->tris)
+            else if(geometry.tris)
             {
-                drawvatris(va, 3*va->tris, 0);
+                glDrawRangeElements_(GL_TRIANGLES, va->minvert, geometry.maxvert, 3*geometry.tris, GL_UNSIGNED_INT, (uint *)0 + geometry.offset);
+                glde++;
                 if(renderer::hmm::profile)
                 {
-                    renderer::hmm::profile->shadowtris += va->tris;
+                    renderer::hmm::profile->shadowtris += geometry.tris;
                     ++renderer::hmm::profile->shadowdraws;
                 }
             }
         }
         xtravertsva += va->verts;
-        prev = va;
     }
     gle::disablevertex();
     gle::disabletexcoord1();
@@ -1135,21 +1136,21 @@ void rendershadowmapworld()
     {
         SETSHADER(smworldrigid);
         gle::enablevertex();
-        vtxarray *prev = NULL;
+        GLuint skybuf = 0;
         for(vtxarray *va = shadowva; va; va = va->rnext) if(va->sky && va->shadowmask&(1<<shadowside))
         {
-            if(!prev || va->vbuf != prev->vbuf)
+            const renderer::hmm::shadowgeometry geometry = renderer::hmm::getshadowgeometry(*va);
+            if(geometry.vbuf != vbuf)
             {
-                gle::bindvbo(va->vbuf);
-                gle::bindebo(va->skybuf);
+                gle::bindvbo(vbuf = geometry.vbuf);
                 const vertex *ptr = 0;
                 gle::vertexpointer(sizeof(vertex), ptr->pos.v);
-                gle::texcoord1pointer(sizeof(vertex), ptr->basepos.v, GL_FLOAT, 3);
             }
+            if(va->skybuf != skybuf) gle::bindebo(skybuf = va->skybuf);
 
             if(!smnodraw)
             {
-                drawvaskytris(va);
+                drawtris(va->sky, (ushort *)0 + va->skyoffset, va->minvert, geometry.maxvert);
                 if(renderer::hmm::profile)
                 {
                     renderer::hmm::profile->shadowtris += va->sky/3;
@@ -1157,8 +1158,6 @@ void rendershadowmapworld()
                 }
             }
             xtravertsva += va->sky/3;
-
-            prev = va;
         }
     }
 
@@ -1232,7 +1231,7 @@ struct renderstate
     bool colormask, depthmask;
     int alphaing;
     bool shadowing;
-    GLuint vbuf;
+    GLuint vbuf, ebuf;
     bool vattribs, vquery;
     vec colorscale;
     float alphascale;
@@ -1247,7 +1246,7 @@ struct renderstate
     vec2 texgenscroll;
     int texgenorient, texgenmillis;
 
-    renderstate() : colormask(true), depthmask(true), alphaing(0), vbuf(0), vattribs(false), vquery(false), colorscale(1, 1, 1),
+    renderstate() : colormask(true), depthmask(true), alphaing(0), vbuf(0), ebuf(0), vattribs(false), vquery(false), colorscale(1, 1, 1),
         alphascale(0), refractscale(0), refractcolor(1, 1, 1), blend(false), blendx(-1),
         blendy(-1), globals(-1), tmu(-1), layertexture(-1), layermask(-1), slot(NULL), texgenslot(NULL), vslot(NULL), texgenvslot(NULL),
         texgenscroll(0, 0), texgenorient(-1), texgenmillis(lastmillis)
@@ -1260,7 +1259,7 @@ static inline void disablevbuf(renderstate &cur)
 {
     gle::clearvbo();
     gle::clearebo();
-    cur.vbuf = 0;
+    cur.vbuf = cur.ebuf = 0;
 }
 
 static inline void enablevquery(renderstate &cur)
@@ -1305,17 +1304,20 @@ struct geombatch
 {
     const elementset &es;
     VSlot &vslot;
-    int offset;
+    uint offset;
+    GLuint vbuf, ebuf;
     vtxarray *va;
     int next, batch;
-    geombatch(const elementset &es, int offset, vtxarray *va)
-      : es(es), vslot(lookupvslot(es.texture)), offset(offset), va(va), next(-1), batch(-1)
+    geombatch(const elementset &es, uint offset, GLuint vbuf, GLuint ebuf, vtxarray *va)
+      : es(es), vslot(lookupvslot(es.texture)), offset(offset), vbuf(vbuf), ebuf(ebuf), va(va), next(-1), batch(-1)
     {}
 
     int compare(const geombatch &b) const
     {
-        if(va->vbuf < b.va->vbuf) return -1;
-        if(va->vbuf > b.va->vbuf) return 1;
+        if(vbuf < b.vbuf) return -1;
+        if(vbuf > b.vbuf) return 1;
+        if(ebuf < b.ebuf) return -1;
+        if(ebuf > b.ebuf) return 1;
         if(es.layer&LAYER_BOTTOM)
         {
             if(!(b.es.layer&LAYER_BOTTOM)) return 1;
@@ -1346,16 +1348,19 @@ struct geombatch
 static vector<geombatch> geombatches;
 static int firstbatch = -1, numbatches = 0;
 
-static void mergetexs(renderstate &cur, vtxarray *va, elementset *texs = NULL, int numtexs = 0, int offset = 0)
+static void mergetexs(renderstate &cur, vtxarray *va, const elementset *texs = NULL, int numtexs = 0, uint offset = 0, bool shadow = false)
 {
+    const renderer::hmm::shadowgeometry geometry = shadow ? renderer::hmm::getshadowgeometry(*va)
+        : renderer::hmm::shadowgeometry{ va->vbuf, va->ebuf, va->eoffset, va->maxvert, va->tris, va->blendtris, va->texelems };
+    offset += geometry.offset;
     if(!texs)
     {
-        texs = va->texelems;
+        texs = geometry.elements;
         numtexs = va->texs;
         if(cur.alphaing)
         {
             texs += va->texs + va->blends;
-            offset += 3*(va->tris + va->blendtris);
+            offset += 3*(geometry.tris + geometry.blendtris);
             numtexs = va->alphaback;
             if(cur.alphaing > 1) numtexs += va->alphafront + va->refract;
         }
@@ -1367,17 +1372,17 @@ static void mergetexs(renderstate &cur, vtxarray *va, elementset *texs = NULL, i
         numbatches = numtexs;
         loopi(numtexs-1)
         {
-            geombatches.add(geombatch(texs[i], offset, va)).next = i+1;
+            geombatches.add(geombatch(texs[i], offset, geometry.vbuf, geometry.ebuf, va)).next = i+1;
             offset += texs[i].length;
         }
-        geombatches.add(geombatch(texs[numtexs-1], offset, va));
+        geombatches.add(geombatch(texs[numtexs-1], offset, geometry.vbuf, geometry.ebuf, va));
         return;
     }
 
     int prevbatch = -1, curbatch = firstbatch, curtex = 0;
     do
     {
-        geombatch &b = geombatches.add(geombatch(texs[curtex], offset, va));
+        geombatch &b = geombatches.add(geombatch(texs[curtex], offset, geometry.vbuf, geometry.ebuf, va));
         offset += texs[curtex].length;
         int dir = -1;
         while(curbatch >= 0)
@@ -1448,11 +1453,10 @@ static inline void disablevattribs(renderstate &cur, bool all = true)
     cur.vattribs = false;
 }
 
-static void changevbuf(renderstate &cur, int pass, vtxarray *va)
+static void changevbuf(renderstate &cur, int pass, GLuint vbuf, GLuint ebuf)
 {
-    gle::bindvbo(va->vbuf);
-    gle::bindebo(va->ebuf);
-    cur.vbuf = va->vbuf;
+    gle::bindvbo(cur.vbuf = vbuf);
+    gle::bindebo(cur.ebuf = ebuf);
 
     vertex *vdata = (vertex *)0;
     gle::vertexpointer(sizeof(vertex), vdata->pos.v);
@@ -1464,6 +1468,11 @@ static void changevbuf(renderstate &cur, int pass, vtxarray *va)
         gle::texcoord0pointer(sizeof(vertex), vdata->tc.v, GL_FLOAT, 3);
         gle::tangentpointer(sizeof(vertex), vdata->tangent.v, GL_BYTE);
     }
+}
+
+static void changevbuf(renderstate &cur, int pass, vtxarray *va)
+{
+    changevbuf(cur, pass, va->vbuf, va->ebuf);
 }
 
 static void changebatchtmus(renderstate &cur, int pass, geombatch &b)
@@ -1690,7 +1699,7 @@ static void renderbatch(renderstate &cur, int pass, geombatch &b)
         if(len)
         {
             const elementset &es = curbatch->es;
-            const uint *indices = (uint *)0 + curbatch->va->eoffset + curbatch->offset;
+            const uint *indices = (uint *)0 + curbatch->offset;
             int boundary = 0;
             if(renderer::hmm::profile && instancepass == renderer::hmm::INSTANCE_GBUFFER)
             {
@@ -1753,7 +1762,7 @@ static void renderbatches(renderstate &cur, int pass)
         geombatch &b = geombatches[curbatch];
         curbatch = b.next;
 
-        if(cur.vbuf != b.va->vbuf) changevbuf(cur, pass, b.va);
+        if(cur.vbuf != b.vbuf || cur.ebuf != b.ebuf) changevbuf(cur, pass, b.vbuf, b.ebuf);
         if(pass == RENDERPASS_GBUFFER || pass == RENDERPASS_RSM || pass == RENDERPASS_SMALPHA || pass == RENDERPASS_SHADOW)
             changebatchtmus(cur, pass, b);
         if(cur.vslot != &b.vslot || cur.layertexture != b.es.layertexture || cur.layermask != b.es.layer)
@@ -1858,7 +1867,7 @@ void renderva(renderstate &cur, vtxarray *va, int pass = RENDERPASS_GBUFFER, boo
             break;
 
         case RENDERPASS_SMALPHA:
-            mergetexs(cur, va);
+            mergetexs(cur, va, NULL, 0, 0, true);
             if(!batchgeom && geombatches.length()) renderbatches(cur, pass);
             break;
 
@@ -2018,7 +2027,7 @@ void rendergeom()
         }
         if(geombatches.length()) renderbatches(cur, RENDERPASS_GBUFFER);
 
-        maskgbuffer("cnd");
+        maskgbuffer("cnds");
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);
     }
@@ -2047,6 +2056,7 @@ int dynamicshadowvas()
 
 int hmmshadowvas()
 {
+    if(!hmmshadowmaps) return 0;
     int vis = 0;
     for(vtxarray *va = shadowva; va; va = va->rnext) if(renderer::hmm::active(va)) vis |= va->shadowmask;
     return vis;
@@ -2320,7 +2330,7 @@ bool renderexplicitsky(bool outline)
     }
     else if(editmode)
     {
-        maskgbuffer("cnd");
+        maskgbuffer("cnds");
     }
     else
     {

@@ -95,6 +95,12 @@ void drawlighttimers()
 
 int gw = -1, gh = -1;
 GLuint gfbo = 0, gdepthtex = 0, gcolortex = 0, gnormaltex = 0, gglowtex = 0, gdepthrb = 0, gstencilrb = 0;
+static GLuint hmmshadowoffsettex = 0, mshmmshadowoffsettex = 0;
+
+static bool usehmmshadowoffset()
+{
+    return hmm && !hmmshadowmaps && maxdrawbufs >= 5 && hasAFBO && hasTF;
+}
 bool gdepthinit = false;
 int scalew = -1, scaleh = -1;
 GLuint scalefbo[2] = { 0, 0 }, scaletex[2] = { 0, 0 };
@@ -606,7 +612,7 @@ ICOMMAND(usepacknorm, "", (), intret(usepacknorm() ? 1 : 0));
 
 void maskgbuffer(const char *mask)
 {
-    GLenum drawbufs[4];
+    GLenum drawbufs[5];
     int numbufs = 0;
     while(*mask) switch(*mask++)
     {
@@ -614,8 +620,46 @@ void maskgbuffer(const char *mask)
         case 'n': drawbufs[numbufs++] = GL_COLOR_ATTACHMENT1; break;
         case 'd': if(gdepthformat) drawbufs[numbufs++] = GL_COLOR_ATTACHMENT3; break;
         case 'g': drawbufs[numbufs++] = GL_COLOR_ATTACHMENT2; break;
+        case 's':
+            if(usehmmshadowoffset())
+            {
+                // The shadow offset shader output stays at location 4 in every G-buffer layout.
+                while(numbufs < 4) drawbufs[numbufs++] = GL_NONE;
+                drawbufs[numbufs++] = GL_COLOR_ATTACHMENT4;
+            }
+            break;
     }
     glDrawBuffers_(numbufs, drawbufs);
+}
+
+static void setuphmmshadowoffset(bool multisampled, int w, int h)
+{
+    GLuint &tex = multisampled ? mshmmshadowoffsettex : hmmshadowoffsettex;
+    GLenum target = multisampled ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+    if(!tex) glGenTextures(1, &tex);
+    if(multisampled)
+    {
+        glBindTexture(target, tex);
+        glTexImage2DMultisample_(target, msaasamples, GL_RGBA16F, w, h, GL_TRUE);
+    }
+    else createtexture(tex, w, h, NULL, 3, 0, GL_RGBA16F, target);
+    glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT4, target, tex, 0);
+}
+
+static void preparehmmshadowoffset(bool multisampled, bool clear)
+{
+    if(!usehmmshadowoffset()) return;
+    if(!(multisampled ? mshmmshadowoffsettex : hmmshadowoffsettex))
+    {
+        setuphmmshadowoffset(multisampled, gw, gh);
+        clear = true;
+    }
+    if(clear)
+    {
+        glDrawBuffer(GL_COLOR_ATTACHMENT4);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
 }
 
 extern int hdrprec, gscale;
@@ -623,6 +667,7 @@ extern int hdrprec, gscale;
 void cleanupmsbuffer()
 {
     if(msfbo) { glDeleteFramebuffers_(1, &msfbo); msfbo = 0; }
+    if(mshmmshadowoffsettex) { glDeleteTextures(1, &mshmmshadowoffsettex); mshmmshadowoffsettex = 0; }
     if(msdepthtex) { glDeleteTextures(1, &msdepthtex); msdepthtex = 0; }
     if(mscolortex) { glDeleteTextures(1, &mscolortex); mscolortex = 0; }
     if(msnormaltex) { glDeleteTextures(1, &msnormaltex); msnormaltex = 0; }
@@ -701,6 +746,7 @@ void setupmsbuffer(int w, int h)
     glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D_MULTISAMPLE, msnormaltex, 0);
     if(msaalight) glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D_MULTISAMPLE, msglowtex, 0);
     if(gdepthformat) glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_TEXTURE_2D_MULTISAMPLE, msdepthtex, 0);
+    if(mshmmshadowoffsettex) setuphmmshadowoffset(true, w, h);
 
     if(glCheckFramebufferStatus_(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
     {
@@ -865,6 +911,7 @@ void setupgbuffer()
         glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_RECTANGLE, gnormaltex, 0);
         glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_RECTANGLE, gglowtex, 0);
         if(gdepthformat) glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_TEXTURE_RECTANGLE, gdepthtex, 0);
+        if(hmmshadowoffsettex) setuphmmshadowoffset(false, gw, gh);
 
         if(glCheckFramebufferStatus_(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         {
@@ -922,6 +969,7 @@ void cleanupgbuffer()
     renderer::particles::detail::cleanupdistortion();
     renderer::cleanup();
     if(gfbo) { glDeleteFramebuffers_(1, &gfbo); gfbo = 0; }
+    if(hmmshadowoffsettex) { glDeleteTextures(1, &hmmshadowoffsettex); hmmshadowoffsettex = 0; }
     if(gdepthtex) { glDeleteTextures(1, &gdepthtex); gdepthtex = 0; }
     if(gcolortex) { glDeleteTextures(1, &gcolortex); gcolortex = 0; }
     if(gnormaltex) { glDeleteTextures(1, &gnormaltex); gnormaltex = 0; }
@@ -2774,6 +2822,13 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
     glActiveTexture_(GL_TEXTURE3);
     if(msaapass) glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msdepthtex);
     else glBindTexture(GL_TEXTURE_RECTANGLE, gdepthtex);
+    GLuint shadowoffset = usehmmshadowoffset() ? (msaapass ? mshmmshadowoffsettex : hmmshadowoffsettex) : 0;
+    GLOBALPARAMF(hmmshadowoffsetactive, shadowoffset ? 1.0f : 0.0f);
+    if(shadowoffset)
+    {
+        glActiveTexture_(GL_TEXTURE16);
+        glBindTexture(msaapass ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, shadowoffset);
+    }
     glActiveTexture_(GL_TEXTURE4);
     glBindTexture(shadowatlastarget, shadowatlastex);
     if(usesmcomparemode()) setsmcomparemode(); else setsmnoncomparemode();
@@ -4509,7 +4564,7 @@ void rendershadowmaps(int offset = 0)
             int dynmask = smcache <= 1 ? batcheddynamicmodels() | dynamicshadowvas() : 0;
             sm.hmmstate = renderer::hmm::captureshadowstate();
             cached = sm.cached;
-            if(cached)
+            if(cached && cached->hmmstate.displaced == sm.hmmstate.displaced)
             {
                 int hmmchanges = 0;
                 if(!debugshadowatlas && renderer::hmm::conforming() && !(cached->hmmstate == sm.hmmstate))
@@ -5015,7 +5070,8 @@ void rendertransparent()
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             if(scissor) glDisable(GL_SCISSOR_TEST);
         }
-        maskgbuffer("cndg");
+        preparehmmshadowoffset(msaalight != 0, true);
+        maskgbuffer("cndgs");
 
         if(wireframe && editmode) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 
@@ -5094,7 +5150,8 @@ VAR(gcolorclear, 0, 1, 1);
 
 void preparegbuffer(bool depthclear)
 {
-    glBindFramebuffer_(GL_FRAMEBUFFER, msaasamples && (msaalight || !drawtex) ? msfbo : gfbo);
+    bool multisampled = msaasamples && (msaalight || !drawtex);
+    glBindFramebuffer_(GL_FRAMEBUFFER, multisampled ? msfbo : gfbo);
     glViewport(0, 0, vieww, viewh);
 
     if(drawtex && gdepthinit)
@@ -5113,7 +5170,8 @@ void preparegbuffer(bool depthclear)
     else maskgbuffer("cnd");
     if(gcolorclear) glClearColor(0, 0, 0, 0);
     glClear((depthclear ? GL_DEPTH_BUFFER_BIT : 0)|(gcolorclear ? GL_COLOR_BUFFER_BIT : 0)|(depthclear && ghasstencil && (!msaasamples || msaalight || ghasstencil > 1) ? GL_STENCIL_BUFFER_BIT : 0));
-    if(gdepthformat && gdepthclear) maskgbuffer("cnd");
+    preparehmmshadowoffset(multisampled, depthclear);
+    maskgbuffer("cnds");
     if(drawtex && gdepthinit) glDisable(GL_SCISSOR_TEST);
     gdepthinit = true;
 
@@ -5194,6 +5252,7 @@ void rendergbuffer(bool depthclear)
     GLERROR;
     renderdecals();
     GLERROR;
+    maskgbuffer("cnds");
     rendermapmodels();
     GLERROR;
 
@@ -5213,6 +5272,7 @@ void rendergbuffer(bool depthclear)
         //renderavatar();
         //GLERROR;
     }
+    maskgbuffer("cnds");
 
     gtimer.end();
     endtimer(gcputimer);

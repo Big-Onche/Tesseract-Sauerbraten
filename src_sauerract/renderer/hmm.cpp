@@ -62,6 +62,7 @@ namespace renderer
 }
 
 VARFP(hmm, 0, 0, 1, { if(filltjoints) renderer::hmm::refresh(); else allchanged(); });
+VARP(hmmshadowmaps, 0, 0, 1);
 VARFP(hmmquality, 0, maxmeshquality, maxmeshquality, renderer::hmm::generationchanged(true));
 VARFP(hmmmaxtris, 256, defaultmaxtris, 1<<20, renderer::hmm::generationchanged(true));
 VARFP(hmmmaxtexsize, 16, defaultmaxtexsize, maxheightmapdimension, renderer::hmm::generationchanged(true));
@@ -459,8 +460,8 @@ namespace renderer
                 std::shared_ptr<regionjob> job;
                 GLuint buffers[3] = {};
                 GLuint authoredvbo = 0, authoredebo = 0;
-                int authoredoffset = 0;
-                uint authoredmax = 0, hmmmax = 0;
+                int authoredtris = 0, authoredblendtris = 0;
+                uint authoredoffset = 0, authoredmax = 0, hmmmax = 0;
                 size_t instancecount = 0, partialtiles = 0, boundaryindices = 0, gpumemory = 0, uploaded = 0;
                 ivec bbmin, bbmax, authoredmin, authoredmaxbounds;
                 vec hmmmin, hmmmaxbounds;
@@ -2865,6 +2866,8 @@ namespace renderer
             cache.authoredebo = va->ebuf;
             cache.authoredoffset = va->eoffset;
             cache.authoredmax = va->maxvert;
+            cache.authoredtris = va->tris;
+            cache.authoredblendtris = va->blendtris;
             cache.authoredmin = cache.bbmin = va->geommin;
             cache.authoredmaxbounds = cache.bbmax = va->geommax;
 
@@ -3748,11 +3751,28 @@ namespace renderer
         shadowstate captureshadowstate()
         {
             shadowstate state;
+            if(!hmmshadowmaps) return state;
+            state.displaced = true;
             state.camera = camera1->o;
             state.revision = shadowrevision;
             state.distance = hmmdistance;
             state.fade = min(hmmfadedistance, hmmdistance);
             return state;
+        }
+
+        shadowgeometry getshadowgeometry(const vtxarray &va)
+        {
+            if(!hmmshadowmaps)
+            {
+                auto found = regioncaches.find(&va);
+                if(found != regioncaches.end() && found->second.active)
+                {
+                    const regioncache &cache = found->second;
+                    return { cache.authoredvbo, cache.authoredebo, cache.authoredoffset, cache.authoredmax, cache.authoredtris,
+                             cache.authoredblendtris, cache.authored.data() };
+                }
+            }
+            return { va.vbuf, va.ebuf, va.eoffset, va.maxvert, va.tris, va.blendtris, va.texelems };
         }
 
         int shadowchanges(const vtxarray *va, const shadowstate &previous, const shadowstate &current)

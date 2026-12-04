@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <vector>
 
-extern int hmm;
+extern int hmm, hmmshadowmaps;
 extern float hmmdistance, hmmfadedistance, hmmglobalscale;
 
 namespace renderer
@@ -46,15 +46,27 @@ namespace renderer
             vec camera = vec(0, 0, 0);
             uint64_t revision = 0;
             float distance = 0, fade = 0;
+            bool displaced = false;
 
             bool operator==(const shadowstate &other) const
             {
-                return revision == other.revision && camera == other.camera && distance == other.distance && fade == other.fade;
+                return displaced == other.displaced && revision == other.revision && camera == other.camera &&
+                       distance == other.distance && fade == other.fade;
             }
         };
 
         shadowstate captureshadowstate();
         int shadowchanges(const vtxarray *va, const shadowstate &previous, const shadowstate &current);
+
+        struct shadowgeometry
+        {
+            GLuint vbuf, ebuf;
+            uint offset, maxvert;
+            int tris, blendtris;
+            const elementset *elements;
+        };
+
+        shadowgeometry getshadowgeometry(const vtxarray &va);
 
         enum profilestage
         {
