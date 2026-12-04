@@ -42,7 +42,7 @@ namespace renderer
         ICOMMAND(gpuparticletrailsstats, "", (), requesttrailstats());
 
         // Physics simulation
-        VARP(gpuphysics, 0, 1, 1);
+        VARFP(gpuphysics, 0, 1, 1, { if(!gpuphysics) raytracing::require(raytracing::PARTICLE_COLLISIONS, false); });
         VARP(gpuphysicshz, 30, 60, 240);
         VARP(gpuphysicsmaxsubsteps, 1, 4, 16);
 
@@ -59,7 +59,7 @@ namespace renderer
         FVARP(gpuparticlewindturbulence, 0, 0, 10000);
 
         // World geometry collisions
-        VARP(gpuparticlecollisions, 0, 1, 1);
+        VARFP(gpuparticlecollisions, 0, 1, 1, { if(!gpuparticlecollisions) raytracing::require(raytracing::PARTICLE_COLLISIONS, false); });
 
         VARP(gpuparticlesdeformation, 0, 1, 1);
         VARP(gpuparticlesdeformationquality, 0, 2, 3);

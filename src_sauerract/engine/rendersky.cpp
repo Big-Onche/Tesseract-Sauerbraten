@@ -56,22 +56,6 @@ Texture *const *getskyboxfaces()
     return sky;
 }
 
-bool hastexturedskybox()
-{
-    loopi(6) if(!sky[i] || sky[i] == notexture) return false;
-    return true;
-}
-
-void bindskyboxtextures(int firstunit)
-{
-    loopi(6)
-    {
-        glActiveTexture_(GL_TEXTURE0 + firstunit + i);
-        glBindTexture(GL_TEXTURE_2D, (sky[i] && sky[i] != notexture ? sky[i] : notexture)->id);
-    }
-    glActiveTexture_(GL_TEXTURE0);
-}
-
 float getskyboxrotation()
 {
     return (spinsky*lastmillis/1000.0f + yawsky)*RAD;

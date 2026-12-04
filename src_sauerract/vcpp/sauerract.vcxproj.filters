@@ -175,7 +175,19 @@
     <ClCompile Include="..\renderer\particles\profiler.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
-    <ClCompile Include="..\renderer\bvh.cpp">
+    <ClCompile Include="..\renderer\raytracing\raytracing.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\raytracing\bvh.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\raytracing\scene.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\raytracing\dispatch.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\particles\collisionmaterials.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\renderer\pbr.cpp">
@@ -366,7 +378,10 @@
     <ClInclude Include="..\renderer\impactfx.h">
       <Filter>renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\renderer\bvh.h">
+    <ClInclude Include="..\renderer\raytracing\raytracing.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\raytracing\internal.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\profiler.h">

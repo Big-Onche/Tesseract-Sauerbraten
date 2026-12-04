@@ -2,9 +2,7 @@
 #include "../renderer/profiler.h"
 #include "../renderer/hmm.h"
 #include "../renderer/particles/particles.h"
-#include "../renderer/bvh.h"
 #include "../renderer/cortao.h"
-#include "../renderer/reflections.h"
 #include "../renderer/renderer.h"
 #include "../renderer/skylight.h"
 #include "../renderer/volumetrics.h"
@@ -1103,8 +1101,6 @@ void loadhdrshaders(int aa)
 void processhdr(GLuint outfbo, int aa)
 {
     if(msaalight) resolvemsaacolor();
-    renderer::reflections::render(hdrtex, vieww, viewh);
-    renderer::worldbvh::debugdraw();
     GLOBALPARAMF(hdrgamma, hdrgamma, 1.0f/hdrgamma);
     if(!renderer::processhdr(hdrtex, vieww, viewh, outfbo, aa)) fatal("HDR post-processing failed");
 }
@@ -1935,23 +1931,6 @@ vector<int> lightorder;
 hashset<lightbatch> lightbatcher(128);
 vector<lightbatch *> lightbatches;
 vector<shadowmapinfo> shadowmaps;
-
-int renderer::reflections::collectlights(renderer::reflections::tracelight *destination, int maximum)
-{
-    int count = 0;
-    loopv(lightorder)
-    {
-        if(count >= maximum) break;
-        const lightinfo &light = lights[lightorder[i]];
-        if(light.radius <= 0 || light.color.iszero()) continue;
-        tracelight &result = destination[count++];
-        result.positionInvRadiusSquared = vec4(light.o, 1.0f/(light.radius*light.radius));
-        result.color = vec4(vec(light.color).mul(2*ldrscaleb), light.nospec() ? 0.0f : 1.0f);
-        vec direction = light.spot > 0 ? vec(light.dir).safenormalize() : vec(0, 0, 0);
-        result.directionCone = vec4(direction, light.spot > 0 ? cos360(light.spot) : -2.0f);
-    }
-    return count;
-}
 
 void clearshadowcache()
 {
@@ -5219,13 +5198,10 @@ void preparegbuffer(bool depthclear)
     GLOBALPARAMF(ldrscale, ldrscale);
     GLOBALPARAMF(hdrgamma, hdrgamma, 1.0f/hdrgamma);
     GLOBALPARAM(camera, camera1->o);
-    GLOBALPARAM(bvhcamera, camera1->o);
     float hmmdrawdistance = max(hmmdistance, 0.0f), hmmblend = min(max(hmmfadedistance, 0.0f), hmmdrawdistance);
     GLOBALPARAMF(hmmfade, hmmdrawdistance, hmmblend > 0.0f ? 1.0f/hmmblend : 0.0f);
     GLOBALPARAMF(hmmscale, hmmglobalscale);
-    GLOBALPARAMF(bvhhmmfade, hmmdrawdistance, hmmblend > 0.0f ? 1.0f/hmmblend : 0.0f, hmmglobalscale);
     GLOBALPARAMF(millis, lastmillis/1000.0f);
-    GLOBALPARAMF(rtreflectionactive, renderer::reflections::active() ? 1.0f : 0.0f);
 
     GLERROR;
 
@@ -5403,7 +5379,6 @@ bool debuglights()
 
 void cleanuplights()
 {
-    renderer::worldbvh::cleanup();
     cleanupgbuffer();
     renderer::skylight::cleanup();
     cleanupao();

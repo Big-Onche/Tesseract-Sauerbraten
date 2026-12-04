@@ -45,7 +45,7 @@ namespace renderer
                 { "Legacy API", "Emitters", "Queue", "Definitions", "Simulation submission", "Render submission", "Profiler" };
             const char *const memorylabels[] =
             {
-                "Pool", "Alive/dead lists", "Emission", "Definitions", "Lifetime curves", "Collision BVH (shared)", "Optical shadows",
+                "Pool", "Alive/dead lists", "Emission", "Definitions", "Lifetime curves", "Ray tracing world BVH", "Optical shadows",
                 "Transparency", "Distortion", "Trails", "Indirect and sort commands", "Other particle buffers", "Profiler census/staging"
             };
             static_assert(sizeof(gpulabels)/sizeof(gpulabels[0]) == PROFILE_GPU_COUNT &&
@@ -223,7 +223,7 @@ namespace renderer
                 memory[MEM_EMISSION] = buffers[REQUESTS];
                 memory[MEM_CURVES] = buffers[EMITTERS] ? curves : 0;
                 memory[MEM_DEFINITIONS] = buffers[MATERIALS] + buffers[EMITTERS] - memory[MEM_CURVES];
-                memory[MEM_COLLISION] = worldbvh::collisionbytes();
+                memory[MEM_COLLISION] = raytracing::bytes();
                 memory[MEM_SHADOW] = uint64_t(shadow.memory*1048576.0) + shadowmaskbytes();
                 memory[MEM_OIT] = transparencybytes();
                 memory[MEM_DISTORTION] = distortionbytes();

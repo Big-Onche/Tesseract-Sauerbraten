@@ -127,7 +127,7 @@ static inline bool pvsoccluded(const ivec &bborigin, int size)
 extern bool hasVAO, hasTR, hasTSW, hasPBO, hasFBO, hasAFBO, hasDS, hasTF, hasCBF, hasS3TC, hasFXT1, hasLATC, hasRGTC, hasAF;
 extern bool hasFBB, hasFBMS, hasTMS, hasMSS, hasFBMSBS, hasUBO, hasMBR, hasDB2, hasDBB, hasTG, hasTQ, hasPF, hasTRG, hasTI, hasHFV;
 extern bool hasHFP, hasDBT, hasDC, hasDBGO, hasEGPU4, hasGPU4, hasGPU5, hasBFE, hasEAL, hasCR, hasOQ2, hasES2, hasES3, hasCB, hasCI;
-extern bool hasTS, hasCompute, hasSSBO, hasBindlessTexture;
+extern bool hasTS, hasCompute, hasSSBO;
 extern int glversion, glslversion, glcompat, glcomputeversion;
 extern int maxdrawbufs, maxdualdrawbufs;
 
@@ -759,8 +759,6 @@ extern void drawskybox(bool clear = false);
 extern void atmosphereDebugView();
 extern void skyDebugView();
 extern bool hasskybox();
-extern bool hastexturedskybox();
-extern void bindskyboxtextures(int firstunit);
 extern float getskyboxrotation();
 extern bool limitsky();
 extern bool renderexplicitsky(bool outline = false);

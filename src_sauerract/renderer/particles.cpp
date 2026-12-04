@@ -1,6 +1,5 @@
 #include "../engine/engine.h"
 #include "particles.h"
-#include "bvh.h"
 
 #include <stddef.h>
 #include <cmath>
@@ -31,7 +30,7 @@ namespace renderer
         enum Buffer { POOL, ALIVE_A, ALIVE_B, DEAD, COUNTERS, REQUESTS, DISPATCH, KEYS, SORTED, DRAW, MATERIALS, EMITTERS, STATS, ENVIRONMENT,
                       SHADOW_DRAW, SHADOW_CANDIDATES, SORT_JOBS, NUM_BUFFERS };
         enum { POOL_BINDING, SOURCE_BINDING, DEST_BINDING, DEAD_BINDING, COUNTER_BINDING, EXTRA_BINDING, MATERIAL_BINDING, EMITTER_BINDING,
-               NUM_BINDINGS, WORLD_BINDINGS = worldbvh::TRIANGLE_BINDING + 1, ENVIRONMENT_BINDING = 0 };
+               NUM_BINDINGS, WORLD_BINDINGS = raytracing::BINDING_COUNT, ENVIRONMENT_BINDING = 0 };
         enum { MIN_CAPACITY = 1024, MAX_WORKGROUP_SIZE = 256, MAX_REQUESTS = 8192, MAX_MATERIALS = 64, MAX_EMITTERS = 64,
                MAX_INSTANCES = 256, LEGACY_BATCHES = 32, DEPTH_BINS = 16, CURVE_SAMPLES = 32, MAX_COLLISION_EVENTS = 2048,
                SORT_TILE = 256, MAX_PARTICLE_CAPACITY = 4194304, SORT_MERGE_PASSES = 14, SORT_FINAL_STAGE = SORT_MERGE_PASSES + 1 };
@@ -75,7 +74,7 @@ namespace renderer
             float wind[3], windstrength;
             float windturbulence, timestep, padding[2];
             int32_t steps, maxsteps, enabled, collisiondebug;
-            uint32_t collisionmodes, worldroot, worldrevision, padding2;
+            uint32_t collisionmodes, padding1, worldrevision, padding2;
         };
 
         struct alignas(16) QueuedEmission
@@ -394,10 +393,10 @@ namespace renderer
         VARFP(gpuparticles, 0, 0, 1, reinitialize());
         VARFP(gpuparticlesmax, MIN_CAPACITY, 262144, MAX_PARTICLE_CAPACITY, { if(gpuparticles) reinitialize(); });
         VARFP(gpuparticlesdebug, 0, 0, 1, { if(gpuparticlesdebug && shadersready) report(); });
-        VARP(gpuphysics, 0, 1, 1);
+        VARFP(gpuphysics, 0, 1, 1, { if(!gpuphysics) raytracing::require(raytracing::PARTICLE_COLLISIONS, false); });
         VARP(gpuphysicshz, 30, 60, 240);
         VARP(gpuphysicsmaxsubsteps, 1, 4, 16);
-        VARP(gpuparticlecollisions, 0, 1, 1);
+        VARFP(gpuparticlecollisions, 0, 1, 1, { if(!gpuparticlecollisions) raytracing::require(raytracing::PARTICLE_COLLISIONS, false); });
         VARP(gpuparticlecollisiondebug, 0, 0, 1);
         VARP(gpuparticleslighting, 0, 1, 1);
         VARP(gpuparticleslightingquality, 0, 2, 3);
@@ -536,6 +535,7 @@ namespace renderer
             capacity = workgroupsize = maxdispatchgroups = aliveside = 0;
             clearpending();
             submitted = false;
+            raytracing::require(raytracing::PARTICLE_COLLISIONS, false);
             worldcollisioncapable = collisiondebugframe = collisionworldwarning = false;
             collisionstatsrequested = collisionstatspending = collisiontimed = false;
         }
@@ -715,6 +715,7 @@ namespace renderer
             physicsclock = 0;
             physicsphase = physicshz = 0;
             collisiondebugframe = false;
+            raytracing::require(raytracing::PARTICLE_COLLISIONS, false);
             memset(collisionuntil, 0, sizeof(collisionuntil));
             memset(batchuntil, 0, sizeof(batchuntil));
             memset(batchinstant, 0, sizeof(batchinstant));
@@ -1575,7 +1576,9 @@ namespace renderer
 
             workgroupsize = limits.workgroupsize;
             maxdispatchgroups = limits.groups;
-            worldcollisioncapable = glversion >= 430 && limits.bindings >= WORLD_BINDINGS && limits.computeblocks >= WORLD_BINDINGS;
+            worldcollisioncapable = limits.bindings >= WORLD_BINDINGS && limits.computeblocks >= NUM_BINDINGS + raytracing::BUFFER_COUNT &&
+                                    raytracing::supported();
+            if(worldcollisioncapable) raytracing::setsurfacedata(collisionsurfacedata);
             if(!compileprograms()) return fail("Could not compile or link the particle shaders");
             glGenVertexArrays_(1, &vao);
             if(!checkerror("Creating the billboard VAO") || !vao) return fail("Could not create the billboard VAO");
@@ -1926,9 +1929,9 @@ namespace renderer
 
         ICOMMAND(gpuparticlecollisionstats, "", (),
         {
-            conoutf(CON_INIT, "[GPU Particles] Shared collision BVH %s, generation %u, node and triangle buffers %.2f MiB, events %d",
-                    worldcollisioncapable && worldbvh::ready() ? "ready" : "unavailable", worldbvh::generation(),
-                    worldbvh::collisionbytes() / (1024.0 * 1024.0), MAX_COLLISION_EVENTS);
+            conoutf(CON_INIT, "[GPU Particles] World collision BVH %s, generation %u, node and triangle buffers %.2f MiB, events %d",
+                    worldcollisioncapable && raytracing::ready() ? "ready" : "unavailable", raytracing::generation(),
+                    raytracing::bytes() / (1024.0 * 1024.0), MAX_COLLISION_EVENTS);
             if(!initialized() || !statsavailable()) conoutf(CON_WARN, "[GPU Particles] Asynchronous GPU statistics unavailable");
             else collisionstatsrequested = true;
         });
@@ -1974,13 +1977,13 @@ namespace renderer
                 glUniform3f_(uniforms.collisiondepthscale, -float(farplane), -farplane/255.0f, -farplane/(255.0f*255.0f));
                 glUniform1i_(uniforms.collisiondepthmode, gdepthformat | (msaalight ? 4 : 0));
             }
-            if(usesworld && worldcollisioncapable && worldbvh::ready())
+            bool needsworld = usesworld && worldcollisioncapable;
+            raytracing::require(raytracing::PARTICLE_COLLISIONS, needsworld);
+            if(needsworld && raytracing::prepare())
             {
                 collisionworldwarning = false;
                 environment.collisionmodes |= COLLISION_WORLD;
-                environment.worldroot = worldbvh::root();
-                environment.worldrevision = worldbvh::generation();
-                worldbvh::bindcollision();
+                environment.worldrevision = raytracing::generation();
             }
             else if(usesworld && !collisionworldwarning)
             {
@@ -2019,7 +2022,8 @@ namespace renderer
                 if(!collisionqueries[0]) glGenQueries_(2, collisionqueries);
                 glQueryCounter_(collisionqueries[0], GL_TIMESTAMP);
             }
-            glDispatchComputeIndirect_(0);
+            if(environment.collisionmodes & COLLISION_WORLD) raytracing::dispatchindirect();
+            else glDispatchComputeIndirect_(0);
             if(timed) glQueryCounter_(collisionqueries[1], GL_TIMESTAMP);
             collisiondebugframe = environment.collisiondebug && environment.collisionmodes;
             if(uniformsize)
@@ -2051,6 +2055,7 @@ namespace renderer
             collisiondebugframe = false;
             if(!numrequests && !submitted)
             {
+                raytracing::require(raytracing::PARTICLE_COLLISIONS, false);
                 if(collisionstatsrequested && !statsfence)
                 {
                     conoutf(CON_INIT, "[GPU Particles] Collision frame idle. No simulation dispatched.");

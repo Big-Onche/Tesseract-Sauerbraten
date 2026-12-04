@@ -101,7 +101,8 @@ namespace renderer
             bool timed = begincollisiontiming();
             {
                 ProfileGPU profile(PROFILE_SIMULATE);
-                glDispatchComputeIndirect_(0);
+                if(environment.collisionmodes & COLLISION_WORLD) raytracing::dispatchindirect();
+                else glDispatchComputeIndirect_(0);
                 if(profilecollecting) profilecountdispatch();
             }
             endcollisiontiming(timed);
@@ -127,6 +128,7 @@ namespace renderer
             setcollisiondebugframe(false);
             if(!hasemissions() && !submitted)
             {
+                raytracing::require(raytracing::PARTICLE_COLLISIONS, false);
                 idlecollisionstats();
                 return;
             }

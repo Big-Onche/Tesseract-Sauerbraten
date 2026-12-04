@@ -123,7 +123,11 @@ CLIENT_OBJS= \
 	renderer/bloom.o \
 	renderer/hmm.o \
 	renderer/impactfx.o \
-	renderer/bvh.o \
+	renderer/raytracing/raytracing.o \
+	renderer/raytracing/bvh.o \
+	renderer/raytracing/scene.o \
+	renderer/raytracing/dispatch.o \
+	renderer/particles/collisionmaterials.o \
 	renderer/cortao.o \
 	renderer/particles/particles.o \
 	renderer/particles/pool.o \
@@ -148,7 +152,6 @@ CLIENT_OBJS= \
 	renderer/particles/profiler.o \
 	renderer/profiler.o \
 	renderer/pbr.o \
-	renderer/reflections.o \
 	renderer/renderer.o \
 	renderer/skylight.o \
 	renderer/tonemap.o \
@@ -220,7 +223,7 @@ $(filter renderer/%,$(CLIENT_OBJS)): $(filter engine/%,$(CLIENT_PCH))
 $(filter game/%,$(CLIENT_OBJS)): $(filter game/%,$(CLIENT_PCH))
 
 engine/octaedit.o engine/octarender.o engine/renderlights.o engine/rendersky.o engine/world.o \
-renderer/reflections.o renderer/skylight.o renderer/volumetrics.o: renderer/skylight.h
+renderer/skylight.o renderer/volumetrics.o: renderer/skylight.h
 
 $(filter-out standalone/shared/%,$(SERVER_PCH)): $(filter standalone/shared/%,$(SERVER_PCH))
 $(SERVER_PCH): standalone/%.h.gch: %.h
@@ -539,10 +542,15 @@ renderer/impactfx.o: engine/world.h engine/octa.h engine/light.h engine/texture.
 engine/main.o engine/rendergl.o engine/renderlights.o engine/renderparticles.o engine/shader.o engine/world.o engine/worldio.o \
 engine/aa.o engine/clouds.o engine/grass.o engine/lensflare.o engine/rendergl.o engine/renderlights.o engine/renderva.o \
 engine/shader.o engine/stain.o engine/water.o renderer/bloom.o renderer/cortao.o renderer/hmm.o renderer/profiler.o \
-renderer/reflections.o renderer/tonemap.o renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): \
+renderer/tonemap.o renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): \
     renderer/profiler.h
 
-renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): renderer/particles/particles.h renderer/bvh.h
+renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): renderer/particles/particles.h
+engine/main.o engine/octarender.o $(filter renderer/raytracing/% renderer/particles/%,$(CLIENT_OBJS)): renderer/raytracing/raytracing.h
+$(filter renderer/raytracing/%,$(CLIENT_OBJS)): renderer/raytracing/internal.h
+renderer/raytracing/bvh.o: $(wildcard thirdparty/tinybvh/tiny_bvh*.h)
+renderer/raytracing/scene.o: renderer/hmm.h
+renderer/raytracing/raytracing.o: engine/geometryprofile.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h
 shared/cube.h.gch: shared/command.h shared/glexts.h shared/glemu.h

@@ -2,7 +2,7 @@
 
 #include "engine.h"
 #include "geometryprofile.h"
-#include "../renderer/bvh.h"
+#include "../renderer/raytracing/raytracing.h"
 #include "../renderer/skylight.h"
 #include "../renderer/hmm.h"
 
@@ -28,7 +28,7 @@ namespace geometryprofile
             "rebuild", "world setup", "deferred lighting shaders", "clearing progress display", "clear VAs", "environment map setup",
             "entity registration",
             "T-joint edge collection", "T-joint matching", "octree and VAs", "cube geometry collection",
-            "VA batching", "world buffer allocation/upload", "world BVH", "materials and bounds", "post-load",
+            "VA batching", "world buffer allocation/upload", "ray tracing scene", "materials and bounds", "post-load",
             "HMM registration", "HMM resource preparation", "HMM generation workers", "HMM worker join", "HMM edge policy",
             "HMM tile classification and instances", "HMM boundary processing", "HMM clipping samples", "HMM projection/correction samples",
             "HMM cache and bounds", "HMM buffer upload", "HMM queue mutex wait"
@@ -1284,7 +1284,7 @@ vtxarray *newva(const ivec &o, int size)
 
 void destroyva(vtxarray *va, bool reparent)
 {
-    renderer::worldbvh::invalidate(va);
+    renderer::raytracing::worldchanged();
     renderer::hmm::remove(va);
     wverts -= va->verts;
     wtris -= va->tris + va->blends + va->alphatris + va->decaltris;
@@ -1856,11 +1856,8 @@ void octarender(bool worldcleared)                               // creates va s
     }
     loadprogress = 0;
     flushvbo();
-    {
-        geometryprofile::timer bvh(geometryprofile::BVH, valist.length());
-        renderer::worldbvh::sync();
-    }
     renderer::hmm::endbuild();
+    renderer::raytracing::worldchanged();
 
     explicitsky = 0;
     loopv(valist)

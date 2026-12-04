@@ -15,7 +15,6 @@ namespace renderer
         void invalidatecubetints();
         void binddeferred(bool directional);
         void bindvolumetric(int unit);
-        void bindreflection();
         vec ambientcolor();
     }
 }

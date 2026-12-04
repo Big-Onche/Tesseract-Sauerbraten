@@ -287,9 +287,9 @@ namespace renderer
 
         void detail::requestcollisionstats()
         {
-            conoutf(CON_INIT, "[GPU Particles] Shared collision BVH %s, generation %u, node and triangle buffers %.2f MiB, events %d",
-                    worldcollisionsavailable() && worldbvh::ready() ? "ready" : "unavailable", worldbvh::generation(),
-                    worldbvh::collisionbytes() / (1024.0 * 1024.0), MAX_COLLISION_EVENTS);
+            conoutf(CON_INIT, "[GPU Particles] Ray tracing world BVH %s, generation %u, node and triangle buffers %.2f MiB, events %d",
+                    worldcollisionsavailable() && raytracing::ready() ? "ready" : "unavailable", raytracing::generation(),
+                    raytracing::bytes() / (1024.0 * 1024.0), MAX_COLLISION_EVENTS);
             if(!initialized() || !statsavailable()) conoutf(CON_WARN, "[GPU Particles] Asynchronous GPU statistics unavailable");
             else collisionstatsrequested = true;
         }

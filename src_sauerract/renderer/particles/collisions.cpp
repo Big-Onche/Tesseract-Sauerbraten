@@ -12,17 +12,21 @@ namespace renderer
 
         void detail::configurecollisions(const Limits &limits)
         {
-            worldcollisioncapable = glversion >= 430 && limits.bindings >= WORLD_BINDINGS && limits.computeblocks >= WORLD_BINDINGS;
+            worldcollisioncapable = limits.bindings >= WORLD_BINDINGS && limits.computeblocks >= NUM_BINDINGS + raytracing::BUFFER_COUNT &&
+                                    raytracing::supported();
+            if(worldcollisioncapable) raytracing::setsurfacedata(collisionsurfacedata);
         }
 
         void detail::resetcollisions()
         {
+            raytracing::require(raytracing::PARTICLE_COLLISIONS, false);
             collisiondebugframe = false;
             memset(collisionuntil, 0, sizeof(collisionuntil));
         }
 
         void detail::releasecollisions()
         {
+            resetcollisions();
             worldcollisioncapable = collisiondebugframe = collisionworldwarning = false;
         }
 
@@ -70,13 +74,13 @@ namespace renderer
                 glUniform3f_(programs.uniforms.collisiondepthscale, -float(farplane), -farplane/255.0f, -farplane/(255.0f*255.0f));
                 glUniform1i_(programs.uniforms.collisiondepthmode, gdepthformat | (msaalight ? 4 : 0));
             }
-            if(usesworld && worldcollisioncapable && worldbvh::ready())
+            bool needsworld = usesworld && worldcollisioncapable;
+            raytracing::require(raytracing::PARTICLE_COLLISIONS, needsworld);
+            if(needsworld && raytracing::prepare())
             {
                 collisionworldwarning = false;
                 environment.collisionmodes |= COLLISION_WORLD;
-                environment.worldroot = worldbvh::root();
-                environment.worldrevision = worldbvh::generation();
-                worldbvh::bindcollision();
+                environment.worldrevision = raytracing::generation();
             }
             else if(usesworld && !collisionworldwarning)
             {

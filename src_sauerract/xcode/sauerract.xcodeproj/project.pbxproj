@@ -24,7 +24,6 @@
 		4C5A02456D0041A1B5011118 /* shadows.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011119 /* shadows.cpp */; };
 		4C5A02456D0041A1B501111A /* commands.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B501111B /* commands.cpp */; };
 		4C5A02456D0041A1B501111C /* debug.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B501111D /* debug.cpp */; };
-		4C5A02456D0041A1B501111E /* bvh.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B501111F /* bvh.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine"; }; };
 		4C5A02456D0041A1B5011120 /* pbr.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011121 /* pbr.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine"; }; };
 		4C5A02456D0041A1B5011122 /* hmm.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011123 /* hmm.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B5011001 /* skylight.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011002 /* skylight.cpp */; };
@@ -97,6 +96,11 @@
 		D1FCB19418832C7600AFC227 /* stream.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB18B18832C7600AFC227 /* stream.cpp */; };
 		D1FCB19618832C7600AFC227 /* tools.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB18D18832C7600AFC227 /* tools.cpp */; };
 		D1FCB19718832C7600AFC227 /* zip.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB18F18832C7600AFC227 /* zip.cpp */; };
+		4C5A02456D0041A1B50111B2 /* raytracing.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B1 /* raytracing.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		4C5A02456D0041A1B50111B4 /* bvh.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B3 /* bvh.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		4C5A02456D0041A1B50111B6 /* scene.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B5 /* scene.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		4C5A02456D0041A1B50111B8 /* dispatch.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B7 /* dispatch.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		4C5A02456D0041A1B50111BA /* collisionmaterials.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B9 /* collisionmaterials.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -119,10 +123,8 @@
 		4C5A02456D0041A1B5011119 /* shadows.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = shadows.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B501111B /* commands.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = commands.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B501111D /* debug.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = debug.cpp; sourceTree = "<group>"; };
-		4C5A02456D0041A1B501111F /* bvh.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = bvh.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011121 /* pbr.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = pbr.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011123 /* hmm.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = hmm.cpp; sourceTree = "<group>"; };
-		4C5A02456D0041A1B5011150 /* bvh.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bvh.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011151 /* hmm.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = hmm.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011013 /* particlerenderer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = particlerenderer.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011002 /* skylight.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = skylight.cpp; sourceTree = "<group>"; };
@@ -245,6 +247,13 @@
 		D1FCB18D18832C7600AFC227 /* tools.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = tools.cpp; sourceTree = "<group>"; };
 		D1FCB18E18832C7600AFC227 /* tools.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = tools.h; sourceTree = "<group>"; };
 		D1FCB18F18832C7600AFC227 /* zip.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = zip.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B50111B1 /* raytracing.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = raytracing.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B50111B3 /* bvh.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = bvh.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B50111B5 /* scene.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = scene.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B50111B7 /* dispatch.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = dispatch.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B50111B9 /* collisionmaterials.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = collisionmaterials.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B50111BB /* raytracing.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = raytracing.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B50111BD /* internal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = internal.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -341,15 +350,27 @@
 				4C5A02456D0041A1B5011003 /* skylight.h */,
 				4C5A02456D0041A1B5011011 /* impactfx.cpp */,
 				4C5A02456D0041A1B5011012 /* impactfx.h */,
-				4C5A02456D0041A1B501111F /* bvh.cpp */,
 				4C5A02456D0041A1B5011121 /* pbr.cpp */,
 				4C5A02456D0041A1B5011123 /* hmm.cpp */,
-				4C5A02456D0041A1B5011150 /* bvh.h */,
 				4C5A02456D0041A1B5011151 /* hmm.h */,
+				4C5A02456D0041A1B50111B0 /* raytracing */,
 				4C5A02456D0041A1B50110FF /* particles */,
 			);
 			name = renderer;
 			path = ../renderer;
+			sourceTree = "<group>";
+		};
+		4C5A02456D0041A1B50111B0 /* raytracing */ = {
+			isa = PBXGroup;
+			children = (
+				4C5A02456D0041A1B50111B1 /* raytracing.cpp */,
+				4C5A02456D0041A1B50111B3 /* bvh.cpp */,
+				4C5A02456D0041A1B50111B5 /* scene.cpp */,
+				4C5A02456D0041A1B50111B7 /* dispatch.cpp */,
+				4C5A02456D0041A1B50111BB /* raytracing.h */,
+				4C5A02456D0041A1B50111BD /* internal.h */,
+			);
+			path = raytracing;
 			sourceTree = "<group>";
 		};
 		4C5A02456D0041A1B50110FF /* particles */ = {
@@ -366,6 +387,7 @@
 				4C5A02456D0041A1B501110D /* simulation.cpp */,
 				4C5A02456D0041A1B501110F /* physics.cpp */,
 				4C5A02456D0041A1B5011111 /* collisions.cpp */,
+				4C5A02456D0041A1B50111B9 /* collisionmaterials.cpp */,
 				4C5A02456D0041A1B5011113 /* sorting.cpp */,
 				4C5A02456D0041A1B5011115 /* rendering.cpp */,
 				4C5A02456D0041A1B5011117 /* lighting.cpp */,
@@ -640,13 +662,17 @@
 				4C5A02456D0041A1B501110C /* simulation.cpp in Sources */,
 				4C5A02456D0041A1B501110E /* physics.cpp in Sources */,
 				4C5A02456D0041A1B5011110 /* collisions.cpp in Sources */,
+				4C5A02456D0041A1B50111B2 /* raytracing.cpp in Sources */,
+				4C5A02456D0041A1B50111B4 /* bvh.cpp in Sources */,
+				4C5A02456D0041A1B50111B6 /* scene.cpp in Sources */,
+				4C5A02456D0041A1B50111B8 /* dispatch.cpp in Sources */,
+				4C5A02456D0041A1B50111BA /* collisionmaterials.cpp in Sources */,
 				4C5A02456D0041A1B5011112 /* sorting.cpp in Sources */,
 				4C5A02456D0041A1B5011114 /* rendering.cpp in Sources */,
 				4C5A02456D0041A1B5011116 /* lighting.cpp in Sources */,
 				4C5A02456D0041A1B5011118 /* shadows.cpp in Sources */,
 				4C5A02456D0041A1B501111A /* commands.cpp in Sources */,
 				4C5A02456D0041A1B501111C /* debug.cpp in Sources */,
-				4C5A02456D0041A1B501111E /* bvh.cpp in Sources */,
 				4C5A02456D0041A1B5011120 /* pbr.cpp in Sources */,
 				4C5A02456D0041A1B5011122 /* hmm.cpp in Sources */,
 				D1FCB16318832B7500AFC227 /* rendertext.cpp in Sources */,

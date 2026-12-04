@@ -2,6 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/raytracing/raytracing.h"
 #include "../renderer/particles/particles.h"
 
 #ifdef SDL_VIDEO_DRIVER_X11
@@ -22,6 +23,7 @@ void cleanup()
     cleargamma();
     renderer::hmm::cleanupgpu();
     renderer::particles::cleanup();
+    renderer::raytracing::cleanup();
     freeocta(worldroot);
     UI::cleanup();
     extern void clear_command(); clear_command();
@@ -675,6 +677,7 @@ void resetgl()
 
     recorder::cleanup();
     cleanupva();
+    renderer::raytracing::cleanup();
     cleanupparticles();
     cleanupstains();
     cleanupsky();

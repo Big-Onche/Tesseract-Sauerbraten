@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "../bvh.h"
+#include "../raytracing/raytracing.h"
 #include "../profiler.h"
 
 struct vec;
@@ -20,6 +20,7 @@ namespace renderer
 {
     namespace particles
     {
+        unsigned int collisionsurfacedata(unsigned int surface);
         enum { END_BATCHES = 96 };
         enum { MAX_SUN_SHADOWS = 8, MAX_LOCAL_SHADOWS = 16 };
 
@@ -139,7 +140,7 @@ namespace renderer
             enum Buffer { POOL, ALIVE_A, ALIVE_B, DEAD, COUNTERS, REQUESTS, DISPATCH, KEYS, SORTED, DRAW, MATERIALS, EMITTERS, STATS, ENVIRONMENT,
                           SHADOW_DRAW, SHADOW_CANDIDATES, SORT_JOBS, TRAIL_HISTORY, TRAIL_DRAW, TRAIL_SORTED, NUM_BUFFERS };
             enum { POOL_BINDING, SOURCE_BINDING, DEST_BINDING, DEAD_BINDING, COUNTER_BINDING, EXTRA_BINDING, MATERIAL_BINDING, EMITTER_BINDING,
-                   NUM_BINDINGS, WORLD_BINDINGS = worldbvh::TRIANGLE_BINDING + 1,
+                   NUM_BINDINGS, WORLD_BINDINGS = raytracing::BINDING_COUNT,
                    TRAIL_BINDING = WORLD_BINDINGS, TRAIL_BINDINGS = TRAIL_BINDING + 1, ENVIRONMENT_BINDING = 0 };
             enum { MIN_CAPACITY = 1024, MAX_WORKGROUP_SIZE = 256, MAX_REQUESTS = 8192, MAX_MATERIALS = 64, MAX_EMITTERS = 64,
                    MAX_INSTANCES = 256, LEGACY_BATCHES = 32, DEPTH_BINS = 16, CURVE_SAMPLES = 32, MAX_COLLISION_EVENTS = 2048,
@@ -188,7 +189,7 @@ namespace renderer
                 float wind[3], windstrength;
                 float windturbulence, timestep, padding[2];
                 int32_t steps, maxsteps, enabled, collisiondebug;
-                uint32_t collisionmodes, worldroot, worldrevision, padding2;
+                uint32_t collisionmodes, padding1, worldrevision, padding2;
             };
 
             struct alignas(16) QueuedEmission

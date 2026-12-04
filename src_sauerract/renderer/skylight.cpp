@@ -546,20 +546,5 @@ namespace renderer
         {
             return skylight.tocolor().mul(skylightscale);
         }
-
-        void bindreflection()
-        {
-            vec colors[6];
-            vec2 front;
-            getcubetints(colors, front);
-            LOCALPARAM(rtSkyLeft, colors[0]);
-            LOCALPARAM(rtSkyRight, colors[1]);
-            LOCALPARAM(rtSkyBack, colors[2]);
-            LOCALPARAM(rtSkyFront, colors[3]);
-            LOCALPARAM(rtSkyDown, colors[4]);
-            LOCALPARAM(rtSkyUp, colors[5]);
-            LOCALPARAM(rtSkyTint, skyboxcolour.tocolor().mul(ldrscale));
-            bindskyboxtextures(4);
-        }
     }
 }

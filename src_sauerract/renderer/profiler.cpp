@@ -14,7 +14,7 @@ namespace renderer
             const char *const labels[] =
             {
                 "World geometry / G-buffer", "Shadow maps", "Direct / deferred lighting", "Sky / atmosphere", "Radiance hints",
-                "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Reflections", "Water", "GPU particles", "Decals",
+                "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Water", "GPU particles", "Decals",
                 "Transparency", "Grass", "Lens flares", "Post-processing"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 32, "Invalid render profiler passes");

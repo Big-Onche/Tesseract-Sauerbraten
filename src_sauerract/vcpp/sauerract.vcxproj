@@ -441,7 +441,8 @@
     <ClInclude Include="..\renderer\skylight.h" />
     <ClInclude Include="..\renderer\hmm.h" />
     <ClInclude Include="..\renderer\impactfx.h" />
-    <ClInclude Include="..\renderer\bvh.h" />
+    <ClInclude Include="..\renderer\raytracing\raytracing.h" />
+    <ClInclude Include="..\renderer\raytracing\internal.h" />
     <ClInclude Include="..\renderer\profiler.h" />
     <ClInclude Include="..\renderer\particles\particles.h" />
     <ClInclude Include="..\engine\particlerenderer.h" />
@@ -847,7 +848,19 @@
     <ClCompile Include="..\renderer\particles\profiler.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="..\renderer\bvh.cpp">
+    <ClCompile Include="..\renderer\raytracing\raytracing.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\raytracing\bvh.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\raytracing\scene.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\raytracing\dispatch.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\particles\collisionmaterials.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\renderer\pbr.cpp">

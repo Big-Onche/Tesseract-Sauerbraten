@@ -285,12 +285,13 @@ namespace renderer
         bool emitspark(const char *name, const vec &origin, const vec &velocity, const vec &color, float size, float life, float drag,
                        float restitution, float friction)
         {
-            if(!initialized() || !trailsavailable() || !gpuphysics || !gpuparticlecollisions || !worldcollisionsavailable() ||
-               !worldbvh::ready()) return false;
+            if(!initialized() || !trailsavailable() || !gpuphysics || !gpuparticlecollisions || !worldcollisionsavailable()) return false;
             const Definitions &definitions = currentdefinitions();
             int id = finddefinition(definitions.emitters, name);
             if(id < 0 || !definitions.emitters[id].gpu.physics || definitions.emitters[id].gpu.collisionmode != COLLISION_WORLD)
                 return false;
+            raytracing::require(raytracing::PARTICLE_COLLISIONS, true);
+            if(!raytracing::prepare()) return false;
             QueuedEmission request = {};
             loopi(3)
             {
