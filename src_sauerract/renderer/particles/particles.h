@@ -391,6 +391,7 @@ namespace renderer
             {
                 GLuint kernels[NUM_KERNELS], drawprogram, debugprogram, shadowprogram, shadowdebugprogram, shadowmaskprogram;
                 GLuint depthreduceprogram, fardepthprogram, compositionprogram[4];
+                GLuint weightedmergeprogram[2];
                 GLuint distortiondraw, distortionreconstruct, distortionresolve[2];
                 ShaderUniforms uniforms;
                 GLint deformationdraw, deformationshadow, deformationcull, deformationsimulate, drawdeformationwind, shadowdeformationwind;
@@ -557,10 +558,14 @@ namespace renderer
             GLuint particlevao();
             enum ParticleAttachment { PARTICLE_COLOR, PARTICLE_REVEAL, PARTICLE_EMISSION, PARTICLE_DEPTH_MOMENT, PARTICLE_FILTER, NUM_ATTACHMENTS };
             enum ParticleTransparencyMode { PARTICLE_DIRECT, PARTICLE_CONVENTIONAL, PARTICLE_WEIGHTED };
+            enum ParticleGeometry { PARTICLE_ALL_GEOMETRY, PARTICLE_BILLBOARD_GEOMETRY, PARTICLE_TRAIL_GEOMETRY };
+            enum ParticleLightingGroup { PARTICLE_ALL_LIGHTING, PARTICLE_REGULAR_LIGHTING, PARTICLE_ADAPTIVE_LIGHTING };
             enum ParticleCompositionVariant { PARTICLE_COMPOSE_SINGLE, PARTICLE_COMPOSE_MS = 1, PARTICLE_COMPOSE_REDUCED = 2 };
             struct ParticleTransparency
             {
                 ParticleTransparencyMode mode = PARTICLE_DIRECT;
+                ParticleGeometry geometry = PARTICLE_ALL_GEOMETRY;
+                ParticleLightingGroup lighting = PARTICLE_ALL_LIGHTING;
                 GLuint depth = 0;
                 int width = 0, height = 0;
                 bool reduced = false, multisample = false, emission = false, filter = false, farDepth = false;
@@ -575,8 +580,10 @@ namespace renderer
             void reduceparticledepth(int width, int height);
             void fillparticlefardepth(GLuint ranges);
             void composeparticles(const ParticleTransparency &pass, const GLuint *textures, const GLuint *fartextures, GLuint ranges,
-                                  GLuint scenedepth);
+                                  GLuint scenedepth, const ParticleTransparency *destination = NULL, GLuint destinationdepth = 0);
             int lightingmode(const GPUMaterial &material);
+            bool castsopticalshadow(const GPUMaterial &material);
+            bool useslitscale(const GPUMaterial &material);
             void releaselighting();
             void bindlighttiles();
             void uploadlightingglobals(int cascades, int hints, int filter, bool rectangle);

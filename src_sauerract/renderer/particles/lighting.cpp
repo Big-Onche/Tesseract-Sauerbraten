@@ -27,6 +27,12 @@ namespace renderer
             return material.lighting;
         }
 
+        bool detail::castsopticalshadow(const GPUMaterial &m)
+        {
+            return gpuparticleshadows && (m.opticalflags & 4) && m.density > 0 && m.shadowdensity > 0 && m.thickness > 0 &&
+                m.absorption + m.scattering > 0;
+        }
+
         static uint lightdepthbin(float depth)
         {
             return uint(clamp(int(4.0f*log2f(max(depth, 1.0f))), 0, 63));
@@ -99,8 +105,7 @@ namespace renderer
                 if(material < 0) continue;
                 const GPUMaterial &m = definitions.materials[material].gpu;
                 wantsforward |= lightingmode(m) >= LIGHT_DIFFUSE;
-                bool casts = gpuparticleshadows && (m.opticalflags & 4) && m.density > 0 && m.shadowdensity > 0 && m.thickness > 0 &&
-                    m.absorption + m.scattering > 0;
+                bool casts = castsopticalshadow(m);
                 wantscasters |= casts;
                 deformedcasters |= casts && m.deformation;
             }

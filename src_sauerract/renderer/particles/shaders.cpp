@@ -158,6 +158,14 @@ namespace renderer
                                                   sources[SCENE_DEPTH_SOURCE], sources[COMPOSITION_SOURCE] };
                     programs.compositionprogram[i] = compilerawgraphicsprogram(names[i], maskvertex, 2, composition, 5);
                 }
+                loopi(2)
+                {
+                    const char *merge[] = { vertexversion, i ? "#define PARTICLE_COMPOSE_MS\n" : "",
+                                            "#define PARTICLE_COMPOSE_REDUCED\n#define PARTICLE_COMPOSE_MERGE\n",
+                                            sources[SCENE_DEPTH_SOURCE], sources[COMPOSITION_SOURCE] };
+                    programs.weightedmergeprogram[i] =
+                        compilerawgraphicsprogram(i ? "gpuparticle_merge_weighted_ms" : "gpuparticle_merge_weighted", maskvertex, 2, merge, 5);
+                }
             }
 
             if(sources[DISTORTION_FRAGMENT_SOURCE] && sources[DISTORTION_RECONSTRUCT_SOURCE] && sources[DISTORTION_RESOLVE_SOURCE] &&
@@ -282,6 +290,11 @@ namespace renderer
             if(programs.fardepthprogram) glDeleteProgram_(programs.fardepthprogram);
             programs.depthreduceprogram = programs.fardepthprogram = 0;
             for(GLuint &program : programs.compositionprogram)
+            {
+                if(program) glDeleteProgram_(program);
+                program = 0;
+            }
+            for(GLuint &program : programs.weightedmergeprogram)
             {
                 if(program) glDeleteProgram_(program);
                 program = 0;

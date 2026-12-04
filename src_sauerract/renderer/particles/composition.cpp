@@ -53,7 +53,7 @@ namespace renderer
         }
 
         void detail::composeparticles(const ParticleTransparency &pass, const GLuint *textures, const GLuint *fartextures, GLuint ranges,
-                                      GLuint scenedepth)
+                                      GLuint scenedepth, const ParticleTransparency *destination, GLuint destinationdepth)
         {
             ParticleTextureBinding scene = msaalight ?
                 ParticleTextureBinding{ GL_TEXTURE6, GL_TEXTURE_2D_MULTISAMPLE, GL_TEXTURE_BINDING_2D_MULTISAMPLE, 0 } :
@@ -63,6 +63,12 @@ namespace renderer
             glBindTexture(scene.target, scenedepth);
             depthrange.save();
             glBindTexture(depthrange.target, ranges);
+            ParticleTextureBinding mergedepthex = { GL_TEXTURE13, GL_TEXTURE_RECTANGLE, GL_TEXTURE_BINDING_RECTANGLE, 0 };
+            if(destination)
+            {
+                mergedepthex.save();
+                glBindTexture(mergedepthex.target, destinationdepth);
+            }
 
             ParticleTextureBinding rect[NUM_ATTACHMENTS], secondary[NUM_ATTACHMENTS];
             loopi(NUM_ATTACHMENTS)
@@ -85,7 +91,8 @@ namespace renderer
             }
 
             const int variant = (msaalight ? PARTICLE_COMPOSE_MS : 0) | (pass.reduced ? PARTICLE_COMPOSE_REDUCED : 0);
-            GLuint program = shaderprograms().compositionprogram[variant];
+            const ShaderPrograms &programs = shaderprograms();
+            GLuint program = destination ? programs.weightedmergeprogram[msaalight != 0] : programs.compositionprogram[variant];
             glUseProgram_(program);
             uploadparticlescenedepth(program);
             glUniform2i_(glGetUniformLocation_(program, "particleFullSize"), vieww, viewh);
@@ -99,6 +106,12 @@ namespace renderer
             glUniform1i_(glGetUniformLocation_(program, "particleDebug"), gpuparticlesoitdebug);
             glUniform1f_(glGetUniformLocation_(program, "particleThreshold"), gpuparticlesdepththreshold);
             glUniform1f_(glGetUniformLocation_(program, "particleDebugScale"), max(ldrscale, 1e-6f));
+            if(destination)
+            {
+                int layer = destination->reduced ? (destination->farDepth ? 2 : 1) : 0;
+                glUniform2i_(glGetUniformLocation_(program, "particleDestinationSize"), destination->width, destination->height);
+                glUniform1i_(glGetUniformLocation_(program, "particleDestinationLayer"), layer);
+            }
 
             // The resolve, reconstruction and HDR blend share one draw and one GPU interval.
             ProfileGPU profile(PROFILE_COMPOSE);
@@ -108,7 +121,7 @@ namespace renderer
             endtiming(COMPOSITION_TIMING, composing);
             endtiming(RECONSTRUCTION_TIMING, reconstructing);
 
-            if(lensFlares::particleCoverageActive())
+            if(!destination && lensFlares::particleCoverageActive())
             {
                 const ivec4 &bounds = lensFlares::particleCoverageBounds();
                 GLint scissor[4];
@@ -138,6 +151,7 @@ namespace renderer
                 rect[i].restore();
                 if(pass.reduced || pass.multisample) secondary[i].restore();
             }
+            if(destination) mergedepthex.restore();
             depthrange.restore();
             scene.restore();
         }

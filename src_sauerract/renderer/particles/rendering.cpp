@@ -121,6 +121,11 @@ namespace renderer
             if(!rendertransparency(first, end)) renderbatches(first, end, ParticleTransparency());
         }
 
+        static bool matcheslighting(ParticleLightingGroup group, const GPUMaterial &material)
+        {
+            return group == PARTICLE_ALL_LIGHTING || (group == PARTICLE_ADAPTIVE_LIGHTING) == useslitscale(material);
+        }
+
         void detail::renderbatches(int first, int end, const ParticleTransparency &pass)
         {
             if(!initialized() || !hassubmission()) return;
@@ -141,9 +146,12 @@ namespace renderer
             bool forward = false, illuminated = false, deformed = false;
             for(int batch = first; batch < end; ++batch)
             {
+                if(pass.geometry == PARTICLE_BILLBOARD_GEOMETRY && !particledrawable(batch)) continue;
+                if(pass.geometry == PARTICLE_TRAIL_GEOMETRY && !traildrawable(batch)) continue;
                 int material = visiblebatchmaterial(batch, definitions);
                 if(material < 0) continue;
                 const GPUMaterial &gpu = definitions.materials[material].gpu;
+                if(!matcheslighting(pass.lighting, gpu)) continue;
                 deformed |= gpu.deformation != 0;
                 int mode = drawtex ? LIGHT_UNLIT : lightingmode(gpu);
                 forward |= mode >= LIGHT_DIFFUSE;
@@ -220,7 +228,8 @@ namespace renderer
             glUseProgram_(programs.drawprogram);
             if(profileisolationactive) uploadprofileisolation(programs.drawprogram, programs.drawisolation);
             bool trails = false;
-            for(int batch = first; batch < end && !trails; ++batch) trails = traildrawable(batch);
+            if(pass.geometry != PARTICLE_BILLBOARD_GEOMETRY)
+                for(int batch = first; batch < end && !trails; ++batch) trails = traildrawable(batch);
             if(trailsavailable())
             {
                 bindbuffer(SOURCE_BINDING, TRAIL_HISTORY);
@@ -282,7 +291,7 @@ namespace renderer
             int lastblend = -1;
             bool lastpremultiplied = false;
             GLuint lasttexture = GLuint(texturebinding);
-            for(int phase = 0; phase <= int(trails); ++phase)
+            for(int phase = pass.geometry == PARTICLE_TRAIL_GEOMETRY ? 1 : 0; phase <= int(trails); ++phase)
             {
                 if(phase)
                 {
@@ -303,6 +312,7 @@ namespace renderer
                     const MaterialDefinition &entry = definitions.materials[material];
                     if(!entry.tex || !entry.tex->id ||
                        (phase && (entry.gpu.lighting > LIGHT_EMISSIVE || entry.gpu.blend == BLEND_MULTIPLY))) continue;
+                    if(!phase && !matcheslighting(pass.lighting, entry.gpu)) continue;
                     if(entry.tex->id != lasttexture)
                     {
                         lasttexture = entry.tex->id;
