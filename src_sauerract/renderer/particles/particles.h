@@ -403,6 +403,8 @@ namespace renderer
             const ShaderPrograms &shaderprograms();
             void registershadersource(char *name, char *source);
             bool compileprograms();
+            bool ensurecollisiondebugprogram();
+            bool ensureshadowdebugprogram();
             void releaseprograms();
             void configuretrails(const Limits &limits);
             void disabletrails();

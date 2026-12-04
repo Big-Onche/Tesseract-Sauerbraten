@@ -269,6 +269,7 @@ namespace renderer
                SHADOW_DEBUG_VERTEX_SOURCE, SHADOW_DEBUG_FRAGMENT_SOURCE, SHADOW_MASK_VERTEX_SOURCE, SHADOW_MASK_FRAGMENT_SOURCE, NUM_SOURCES };
         static_assert(sizeof(sourcenames) / sizeof(sourcenames[0]) == NUM_SOURCES, "Invalid particle shader stage list");
         static char *sources[NUM_SOURCES] = {};
+        static bool loadingdebugsources = false, collisiondebugattempted = false, shadowdebugattempted = false;
         static GLuint buffers[NUM_BUFFERS] = {}, kernels[NUM_KERNELS] = {}, drawprogram = 0, debugprogram = 0, vao = 0, collisionqueries[2] = {};
         static GLuint shadowprogram = 0, shadowdebugprogram = 0, shadowtexture = 0, shadowfbo = 0, lighttexture = 0;
         static GLuint shadowmaskprogram = 0, shadowmasktexture = 0, shadowmaskfbo = 0;
@@ -429,7 +430,7 @@ namespace renderer
             {
                 DELETEA(sources[i]);
                 sources[i] = newstring(source);
-                if(shadersready && gpuparticles) reinitialize();
+                if(!loadingdebugsources && shadersready && gpuparticles) reinitialize();
                 return;
             }
             conoutf(CON_WARN, "[GPU Particles] Unknown shader stage %s", name);
@@ -531,6 +532,7 @@ namespace renderer
             collisionqueries[0] = collisionqueries[1] = 0;
             if(vao) glDeleteVertexArrays_(1, &vao);
             drawprogram = debugprogram = vao = 0;
+            collisiondebugattempted = shadowdebugattempted = false;
             capacity = workgroupsize = maxdispatchgroups = aliveside = 0;
             clearpending();
             submitted = false;
@@ -719,17 +721,8 @@ namespace renderer
             return checkerror("Restoring GL bindings");
         }
 
-        static bool compileprograms()
+        static void formatshaderdefines(char (&defines)[512])
         {
-            loopi(NUM_SOURCES) if(!sources[i] || !sources[i][0])
-            {
-                conoutf(CON_ERROR, "[GPU Particles] Missing shader stage %s", sourcenames[i]);
-                return false;
-            }
-
-            const char *computeversion = glcomputeversion >= 430 ? "#version 430\n" :
-                "#version 420\n#extension GL_ARB_compute_shader : require\n#extension GL_ARB_shader_storage_buffer_object : require\n";
-            char defines[512];
             formatstring(defines, "#define GPU_PARTICLE_WORKGROUP_SIZE %d\n#define BATCH_COUNT %d\n#define DEPTH_BINS %d\n"
                                   "#define CURVE_SAMPLES %d\n#define LEGACY_STREAK %du\n#define LEGACY_ICON %du\n#define LEGACY_ICON_GREY %du\n"
                                   "#define LEGACY_BATCHES %d\n#define LEGACY_FEW_MASK %uu\n#define COLLISION_EVENT_CAPACITY %d\n"
@@ -737,6 +730,71 @@ namespace renderer
                          workgroupsize, END_BATCHES, DEPTH_BINS, CURVE_SAMPLES, PART_STREAK, PART_HUD_ICON, PART_HUD_ICON_GREY, LEGACY_BATCHES,
                          (7u << PART_FIREBALL1) | (1u << PART_HUD_ICON) | (1u << PART_HUD_ICON_GREY),
                          MAX_COLLISION_EVENTS, SORT_TILE, SORT_FINAL_STAGE);
+        }
+
+        static const char *graphicsversion()
+        {
+            return glcomputeversion >= 430 ? "#version 430\n" :
+                "#version 420\n#extension GL_ARB_shader_storage_buffer_object : require\n";
+        }
+
+        static void loaddebugsources(const char *name)
+        {
+            loadingdebugsources = true;
+            execident(name);
+            loadingdebugsources = false;
+        }
+
+        static bool ensurecollisiondebugprogram()
+        {
+            if(collisiondebugattempted) return debugprogram != 0;
+            collisiondebugattempted = true;
+            if(!sources[DEBUG_VERTEX_SOURCE] || !sources[DEBUG_FRAGMENT_SOURCE])
+                loaddebugsources("gpuparticlecollisiondebugshaders");
+            if(!sources[DEBUG_VERTEX_SOURCE] || !sources[DEBUG_FRAGMENT_SOURCE]) return false;
+
+            char defines[512];
+            formatshaderdefines(defines);
+            const char *version = graphicsversion();
+            const char *vertex[] = { version, defines, sources[SHARED_SOURCE], sources[DEBUG_VERTEX_SOURCE] };
+            const char *fragment[] = { version, sources[DEBUG_FRAGMENT_SOURCE] };
+            debugprogram = compilerawgraphicsprogram("gpuparticle_collision_debug", vertex, 4, fragment, 2);
+            if(!debugprogram) return false;
+            uniforms.debugview = glGetUniformLocation_(debugprogram, "debugViewProjection");
+            uniforms.debugscale = glGetUniformLocation_(debugprogram, "debugScale");
+            return true;
+        }
+
+        static bool ensureshadowdebugprogram()
+        {
+            if(shadowdebugattempted) return shadowdebugprogram != 0;
+            shadowdebugattempted = true;
+            if(!sources[SHADOW_DEBUG_VERTEX_SOURCE] || !sources[SHADOW_DEBUG_FRAGMENT_SOURCE])
+                loaddebugsources("gpuparticleshadowdebugshaders");
+            if(!sources[SHADOW_DEBUG_VERTEX_SOURCE] || !sources[SHADOW_DEBUG_FRAGMENT_SOURCE]) return false;
+
+            const char *version = graphicsversion();
+            const char *vertex[] = { version, sources[SHADOW_DEBUG_VERTEX_SOURCE] };
+            const char *fragment[] = { version, sources[SHADOW_DEBUG_FRAGMENT_SOURCE] };
+            shadowdebugprogram = compilerawgraphicsprogram("gpuparticle_optical_debug", vertex, 2, fragment, 2);
+            return shadowdebugprogram != 0;
+        }
+
+        static bool compileprograms()
+        {
+            loopi(NUM_SOURCES)
+            {
+                if(i == DEBUG_VERTEX_SOURCE || i == DEBUG_FRAGMENT_SOURCE || i == SHADOW_DEBUG_VERTEX_SOURCE ||
+                   i == SHADOW_DEBUG_FRAGMENT_SOURCE) continue;
+                if(sources[i] && sources[i][0]) continue;
+                conoutf(CON_ERROR, "[GPU Particles] Missing shader stage %s", sourcenames[i]);
+                return false;
+            }
+
+            const char *computeversion = glcomputeversion >= 430 ? "#version 430\n" :
+                "#version 420\n#extension GL_ARB_compute_shader : require\n#extension GL_ARB_shader_storage_buffer_object : require\n";
+            char defines[512];
+            formatshaderdefines(defines);
             loopi(NUM_KERNELS)
             {
                 if(i == SHADOW_FILTER && !glBindImageTexture_) continue;
@@ -747,8 +805,7 @@ namespace renderer
                 if(!kernels[i]) return false;
             }
 
-            const char *vertexversion = glcomputeversion >= 430 ? "#version 430\n" :
-                "#version 420\n#extension GL_ARB_shader_storage_buffer_object : require\n";
+            const char *vertexversion = graphicsversion();
             const char *vertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE], sources[VERTEX_SOURCE] };
             const char *fragment[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[LIGHTING_SOURCE], sources[FRAGMENT_SOURCE] };
             drawprogram = compilerawgraphicsprogram("gpuparticle_billboards", vertex, sizeof(vertex) / sizeof(vertex[0]),
@@ -760,22 +817,14 @@ namespace renderer
             glUniform1i_(glGetUniformLocation_(drawprogram, "tex12"), 12);
             glUniform1i_(glGetUniformLocation_(drawprogram, "tex15"), 15);
             glUseProgram_(previousprogram);
-            const char *debugvertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[DEBUG_VERTEX_SOURCE] };
-            const char *debugfragment[] = { fragment[0], sources[DEBUG_FRAGMENT_SOURCE] };
-            debugprogram = compilerawgraphicsprogram("gpuparticle_collision_debug", debugvertex, sizeof(debugvertex) / sizeof(debugvertex[0]),
-                                                     debugfragment, sizeof(debugfragment) / sizeof(debugfragment[0]));
-            if(!debugprogram) return false;
             const char *shadowvertex[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[SHADOW_VERTEX_SOURCE] };
             const char *shadowfragment[] = { vertexversion, defines, sources[SHARED_SOURCE], sources[SHADOW_FRAGMENT_SOURCE] };
             shadowprogram = compilerawgraphicsprogram("gpuparticle_optical_depth", shadowvertex, sizeof(shadowvertex) / sizeof(shadowvertex[0]),
                                                       shadowfragment, sizeof(shadowfragment) / sizeof(shadowfragment[0]));
-            const char *shadowdebugvertex[] = { vertexversion, sources[SHADOW_DEBUG_VERTEX_SOURCE] };
-            const char *shadowdebugfragment[] = { vertexversion, sources[SHADOW_DEBUG_FRAGMENT_SOURCE] };
-            shadowdebugprogram = compilerawgraphicsprogram("gpuparticle_optical_debug", shadowdebugvertex, 2, shadowdebugfragment, 2);
             const char *maskvertex[] = { vertexversion, sources[SHADOW_MASK_VERTEX_SOURCE] };
             const char *maskfragment[] = { vertexversion, sources[SHADOW_MASK_FRAGMENT_SOURCE] };
             shadowmaskprogram = compilerawgraphicsprogram("gpuparticle_shadow_masks", maskvertex, 2, maskfragment, 2);
-            if(!shadowprogram || !shadowdebugprogram || !shadowmaskprogram) return false;
+            if(!shadowprogram || !shadowmaskprogram) return false;
 
             const struct
             {
@@ -800,8 +849,6 @@ namespace renderer
                 { kernels[SIMULATE], "collisionViewport", uniforms.collisionviewport },
                 { kernels[SIMULATE], "collisionDepthScale", uniforms.collisiondepthscale },
                 { kernels[SIMULATE], "collisionDepthMode", uniforms.collisiondepthmode },
-                { debugprogram, "debugViewProjection", uniforms.debugview },
-                { debugprogram, "debugScale", uniforms.debugscale },
                 { kernels[DRAW_COMMANDS], "legacyLimit", uniforms.legacylimit },
                 { kernels[DRAW_COMMANDS], "fewLimit", uniforms.fewlimit },
                 { kernels[DRAW_COMMANDS], "sortBatches", uniforms.sortbatches },
@@ -2678,7 +2725,7 @@ namespace renderer
 
         void drawshadowdebug()
         {
-            if(!hasshadowmap() || !gpuparticleshadowdebug) return;
+            if(!hasshadowmap() || !gpuparticleshadowdebug || !ensureshadowdebugprogram()) return;
             ProgramBindings previous(0);
             GLint oldvao = 0, active = 0;
             glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldvao);
@@ -2745,7 +2792,7 @@ namespace renderer
 
         void drawcollisiondebug()
         {
-            if(!collisiondebugframe || !gpuparticlecollisiondebug || drawtex) return;
+            if(!collisiondebugframe || !gpuparticlecollisiondebug || drawtex || !ensurecollisiondebugprogram()) return;
             ProgramBindings previous(NUM_BINDINGS);
             GLint previousvao = 0;
             GLboolean depthwrite = GL_TRUE;

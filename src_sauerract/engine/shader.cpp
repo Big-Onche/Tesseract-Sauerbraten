@@ -1132,20 +1132,22 @@ void setupshaders()
 
 VAR(defershaders, 0, 1, 1);
 
-void defershader(int *type, const char *name, const char *contents)
+static void registerdeferredshader(int type, const char *name, const char *contents, bool debugonly)
 {
     Shader *exists = shaders.access(name);
     if(exists && !exists->invalid()) return;
-    if(!defershaders) { execute(contents); return; }
+    if(!debugonly && !defershaders) { execute(contents); return; }
     char *rname = exists ? exists->name : newstring(name);
     Shader &s = shaders[rname];
     s.name = rname;
     DELETEA(s.defer);
     s.defer = newstring(contents);
-    s.type = SHADER_DEFERRED | (*type & ~SHADER_INVALID);
+    s.type = SHADER_DEFERRED | (type & ~SHADER_INVALID);
     s.standard = standardshaders;
+    s.debugonly = debugonly;
 }
-COMMAND(defershader, "iss");
+ICOMMAND(defershader, "iss", (int *type, const char *name, const char *contents), registerdeferredshader(*type, name, contents, false));
+ICOMMAND(deferdebugshader, "iss", (int *type, const char *name, const char *contents), registerdeferredshader(*type, name, contents, true));
 
 void Shader::force()
 {
@@ -1186,10 +1188,18 @@ Shader *useshaderbyname(const char *name)
     Shader *s = shaders.access(name);
     if(!s) return NULL;
     if(s->deferred()) s->force();
-    s->forced = true;
+    if(!s->debugonly) s->forced = true;
     return s;
 }
 ICOMMAND(forceshader, "s", (const char *name), useshaderbyname(name));
+
+bool setdebugshader(const char *name)
+{
+    Shader *s = useshaderbyname(name);
+    if(!s || !s->loaded()) return false;
+    s->set();
+    return true;
+}
 
 void shader(int *type, char *name, char *vs, char *ps)
 {
@@ -1614,7 +1624,7 @@ void reloadshaders()
                     v->cleanup(true);
             }
         }
-        if(s.forced && s.deferred()) s.force();
+        if(s.forced && s.deferred() && !s.debugonly) s.force();
     });
 }
 

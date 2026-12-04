@@ -665,7 +665,7 @@ VAR(dtoutline, 0, 1, 1);
 
 void renderoutline()
 {
-    SETSHADER(hmmoutline);
+    if(!setdebugshader("hmmoutline")) return;
 
     gle::enablevertex();
     gle::enabletexcoord1();

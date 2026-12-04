@@ -575,9 +575,9 @@ namespace lensFlares
         return true;
     }
 
-    static void drawDebugCircle(Shader *debugShader, const vec4 &screen, float radiusPixels)
+    static void drawDebugCircle(const vec4 &screen, float radiusPixels)
     {
-        if(!debugflares || !debugShader) return;
+        if(!debugflares || !setdebugshader("lensflaredebug")) return;
 
         bool hadDepth = glIsEnabled(GL_DEPTH_TEST) != 0, hadBlend = glIsEnabled(GL_BLEND) != 0;
         GLint oldBlendSrcRGB, oldBlendDstRGB, oldBlendSrcAlpha, oldBlendDstAlpha;
@@ -592,7 +592,6 @@ namespace lensFlares
         else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
         gle::colorf(1.0f, 0.0f, 0.0f, 1.0f);
-        debugShader->set();
         drawOcclusionCircle(screen, radiusPixels, false);
         gle::colorf(1.0f, 1.0f, 1.0f, 1.0f);
 
@@ -662,7 +661,7 @@ namespace lensFlares
         else conoutf(CON_INFO, "lens flare occlusion: %.1f%%", 100.0f * clamp(occlusion, 0.0f, 1.0f));
     }
 
-    static float updateSunOcclusion(const vec4 &screen, Shader *debugShader, Shader *cloudOcclusionShader)
+    static float updateSunOcclusion(const vec4 &screen, Shader *cloudOcclusionShader)
     {
         float radiusPixels = occlusionRadiusPixels();
 
@@ -729,7 +728,7 @@ namespace lensFlares
             }
         }
 
-        drawDebugCircle(debugShader, screen, radiusPixels);
+        drawDebugCircle(screen, radiusPixels);
 
         return clamp(sunOcclusionSmoothed, 0.0f, 1.0f);
     }
@@ -1165,7 +1164,6 @@ namespace lensFlares
         }
 
         Shader *flareShader = useshaderbyname("lensflare");
-        Shader *debugShader = debugflares ? useshaderbyname("lensflaredebug") : NULL;
         Shader *cloudOcclusionShader = useshaderbyname("lensflarecloudocclusion");
         Shader *sourceVisibilityShader = useshaderbyname("lensflarevisibility");
         if(!flareShader)
@@ -1182,12 +1180,12 @@ namespace lensFlares
             {
                 sunGeometryVisibilityTarget = sunOcclusionTarget = sunOcclusionSmoothed = 0.0f;
                 reportDebugOcclusion(1.0f, 1.0f, 0.0f);
-                drawDebugCircle(debugShader, sunScreen, occlusionRadiusPixels());
+                drawDebugCircle(sunScreen, occlusionRadiusPixels());
                 renderSun = false;
             }
             else
             {
-                float sunVisibility = updateSunOcclusion(sunScreen, debugShader, cloudOcclusionShader);
+                float sunVisibility = updateSunOcclusion(sunScreen, cloudOcclusionShader);
                 sunVisibilityOverride = vec4(sunVisibility, 1.0f, 0.0f, 0.0f);
                 if(sunVisibility <= 1.0e-4f) renderSun = false;
             }

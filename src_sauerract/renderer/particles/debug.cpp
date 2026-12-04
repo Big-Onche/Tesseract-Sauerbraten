@@ -389,7 +389,7 @@ namespace renderer
 
         void drawshadowdebug()
         {
-            if(!hasshadowmap() || !gpuparticleshadowdebug) return;
+            if(!hasshadowmap() || !gpuparticleshadowdebug || !ensureshadowdebugprogram()) return;
             const ShaderPrograms &programs = shaderprograms();
             ProgramBindings previous(0);
             GLint oldvao = 0, active = 0;
@@ -419,7 +419,7 @@ namespace renderer
 
         void drawcollisiondebug()
         {
-            if(!collisiondebugactive() || !gpuparticlecollisiondebug || drawtex) return;
+            if(!collisiondebugactive() || !gpuparticlecollisiondebug || drawtex || !ensurecollisiondebugprogram()) return;
             const ShaderPrograms &programs = shaderprograms();
             ProgramBindings previous(NUM_BINDINGS);
             GLint previousvao = 0;

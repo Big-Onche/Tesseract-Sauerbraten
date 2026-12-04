@@ -315,7 +315,7 @@ namespace renderer
 
             Shader *cacheshader(Shader *&cached, const char *name)
             {
-                if(!cached) cached = useshaderbyname(name);
+                if(!cached || cached->deferred()) cached = useshaderbyname(name);
                 return cached;
             }
 
@@ -387,14 +387,14 @@ namespace renderer
                 {
                     defformatstring(name, "rtreflectionhit%s%s%sstack%u", sampleType ? "ms" : "", profileType ? "profile" : "",
                                     countTraversal ? "count" : "", stackSize);
-                    generateshader(NULL, "rtreflectionhitgen \"%s\" %d %d %u %d", name, sampleType, profileType, stackSize,
+                    generateshader(name, "rtreflectionhitgen \"%s\" %d %d %u %d", name, sampleType, profileType, stackSize,
                                    countTraversal ? 1 : 0);
                     hitShader = useshaderbyname(name);
                     hitShaderStackSizes[sampleType][profileType] = stackSize;
                     hitShaderCounts[sampleType][profileType] = countTraversal;
                 }
                 Shader *shader = hitShader;
-                if(!shader || shader->isnull()) return false;
+                if(!shader || !shader->loaded()) return false;
                 timer *reflectiontimer = begintimer("RT reflection tracing");
                 shader->set();
                 setcommonparams();
@@ -420,7 +420,7 @@ namespace renderer
                 static Shader *shadeShaders[2][2] = { { NULL, NULL }, { NULL, NULL } };
                 int diagnosticType = diagnostic ? 1 : 0;
                 shader = cacheshader(shadeShaders[diagnosticType][profileType], shadeShaderNames[diagnosticType][profileType]);
-                if(!shader || shader->isnull())
+                if(!shader || !shader->loaded())
                 {
                     glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 6, 0);
                     endtimer(reflectiontimer);
@@ -483,7 +483,7 @@ namespace renderer
                 int resolutionType = fullResolution ? 1 : 0;
                 const char *shadername = fullResolution ? fullResolutionShaders[sampleType][quality] : reconstructionShaders[sampleType][quality];
                 Shader *shader = cacheshader(temporalShaders[resolutionType][sampleType][quality], shadername);
-                if(!shader || shader->isnull()) return false;
+                if(!shader || !shader->loaded()) return false;
                 timer *temporaltimer = begintimer("RT reflection temporal");
                 shader->set();
                 setcommonparams();
@@ -511,7 +511,7 @@ namespace renderer
                 if(passes > 1)
                 {
                     shader = cacheshader(spatialShader, "rtreflectionspatial");
-                    if(!shader || shader->isnull())
+                    if(!shader || !shader->loaded())
                     {
                         endtimer(spatialtimer);
                         return false;
@@ -534,7 +534,7 @@ namespace renderer
                 glBindFramebuffer_(GL_FRAMEBUFFER, hdrfbo);
                 glViewport(0, 0, resourcewidth, resourceheight);
                 shader = cacheshader(finalShader, "rtreflectionspatialfinal");
-                if(!shader || shader->isnull())
+                if(!shader || !shader->loaded())
                 {
                     endtimer(spatialtimer);
                     return false;

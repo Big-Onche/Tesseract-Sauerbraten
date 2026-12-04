@@ -153,7 +153,7 @@ struct Shader
     Shader *variantshader;
     vector<Shader *> variants;
     ushort *variantrows;
-    bool standard, forced, used;
+    bool standard, forced, used, debugonly;
     Shader *reusevs, *reuseps;
     vector<UniformLoc> uniformlocs;
     vector<AttribLoc> attriblocs;
@@ -161,7 +161,7 @@ struct Shader
     const void *owner;
 
     Shader() : name(NULL), vsstr(NULL), psstr(NULL), defer(NULL), type(SHADER_DEFAULT), program(0), vsobj(0), psobj(0), variantshader(NULL),
-        variantrows(NULL), standard(false), forced(false), used(false), reusevs(NULL), reuseps(NULL), owner(NULL)
+        variantrows(NULL), standard(false), forced(false), used(false), debugonly(false), reusevs(NULL), reuseps(NULL), owner(NULL)
     {
     }
 
@@ -850,6 +850,7 @@ extern int maxvsuniforms, maxfsuniforms;
 
 extern Shader *lookupshaderbyname(const char *name);
 extern Shader *useshaderbyname(const char *name);
+extern bool setdebugshader(const char *name);
 extern Shader *generateshader(const char *name, const char *cmd, ...);
 extern void resetslotshader();
 extern void setslotshader(Slot &s);

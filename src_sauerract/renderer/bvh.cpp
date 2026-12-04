@@ -751,7 +751,7 @@ namespace renderer
         {
             if(!bvhdebug || !ready() || drawtex || mainmenu) return;
             Shader *shader = useshaderbyname("bvhdebug");
-            if(!shader || shader->isnull()) return;
+            if(!shader || !shader->loaded()) return;
             glBindFramebuffer_(GL_FRAMEBUFFER, ::hdrfbo);
             glViewport(0, 0, vieww, viewh);
             bind();

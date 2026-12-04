@@ -20,6 +20,7 @@ namespace renderer
         static int resourcewidth = -1, resourceheight = -1, mipcount = 0, historyindex = 0;
         static int historyquality = -1, historyfilter = -1;
         static uint temporalframe = 0;
+        static bool debugattempted = false;
         static bool initialized = false, supported = true, reportedfailure = false, historyvalid = false;
         static float historyradius = -1.0f, historymaxscreenratio = -1.0f, historystrength = -1.0f, historymipbias = -1.0f;
         static float historynormalbias = -1.0f, historyslopecompensation = -1.0f, historybackfacethreshold = -1.0f;
@@ -65,6 +66,7 @@ namespace renderer
             deleteprogram(filterprogram);
             deleteprogram(temporalprogram);
             deleteprogram(debugprogram);
+            debugattempted = false;
         }
 
         static int sourceindex(const char *name)
@@ -83,6 +85,13 @@ namespace renderer
                 return;
             }
             DELETEA(sources[index]);
+            if(index == SOURCE_DEBUG)
+            {
+                if(source[0]) sources[index] = newstring(source);
+                deleteprogram(debugprogram);
+                debugattempted = false;
+                return;
+            }
             sources[index] = newstring(source);
             cleanupprograms();
             historyvalid = false;
@@ -351,9 +360,7 @@ namespace renderer
             }
             if(cortaofilter && !filterprogram) filterprogram = compileprogram("filter", "", SOURCE_FILTER);
             if(!temporalprogram) temporalprogram = compileprogram("temporal", "", SOURCE_TEMPORAL);
-            if(cortaodebug && !debugprogram) debugprogram = compileprogram("debug", "", SOURCE_DEBUG);
-            return prepassprograms[ms] && mainprograms[quality] && (!cortaofilter || filterprogram) && temporalprogram &&
-                   (!cortaodebug || debugprogram);
+            return prepassprograms[ms] && mainprograms[quality] && (!cortaofilter || filterprogram) && temporalprogram;
         }
 
         bool init(int width, int height, bool multisample)
@@ -591,7 +598,13 @@ namespace renderer
                 temporalframe = 0;
             }
 
-            if(cortaodebug)
+            if(cortaodebug && !debugattempted)
+            {
+                if(!sources[SOURCE_DEBUG]) execident("cortaodebugshader");
+                debugattempted = true;
+                debugprogram = compileprogram("debug", "", SOURCE_DEBUG);
+            }
+            if(cortaodebug && debugprogram)
             {
                 program = debugprogram;
                 glUseProgram_(program);
@@ -647,7 +660,7 @@ namespace renderer
 
         GLuint debugtexture()
         {
-            return cortaodebug ? debugoutput : outputtexture();
+            return cortaodebug && debugprogram ? debugoutput : outputtexture();
         }
     }
 }

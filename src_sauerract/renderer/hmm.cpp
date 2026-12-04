@@ -4180,10 +4180,10 @@ namespace renderer
             if(!::hmm || !hmmdebug) return;
 
             bool seams = hmmdebug == 3;
-            Shader *heightshader = hmmdebug == 2 ? lookupshaderbyname("hmmheight") : NULL;
-            if(hmmdebug == 2 && (!heightshader || heightshader == nullshader)) return;
-            Shader *outlineshader = !heightshader ? lookupshaderbyname("hmmoutline") : NULL;
-            if(!heightshader && (!outlineshader || outlineshader == nullshader)) return;
+            Shader *heightshader = hmmdebug == 2 ? useshaderbyname("hmmheight") : NULL;
+            if(hmmdebug == 2 && (!heightshader || !heightshader->loaded())) return;
+            Shader *outlineshader = !heightshader ? useshaderbyname("hmmoutline") : NULL;
+            if(!heightshader && (!outlineshader || !outlineshader->loaded())) return;
 
             if(heightshader)
             {

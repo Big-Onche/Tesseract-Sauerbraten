@@ -1666,7 +1666,7 @@ namespace volumetricClouds
         {
             int w = max(min(hudw, hudh)/3, 1),
                 h = max(int(ceilf(w * vccompositetexparams.w / max(vccompositetexparams.z, 1.0f))), 1);
-            SETSHADER(hudrect);
+            if(!setdebugshader("hudrect")) return true;
             gle::colorf(1, 1, 1);
             glActiveTexture_(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_RECTANGLE, vccompositetex);

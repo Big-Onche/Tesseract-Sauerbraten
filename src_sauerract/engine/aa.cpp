@@ -78,7 +78,7 @@ VAR(debugtqaa, 0, 0, 2);
 void viewtqaa()
 {
     int w = min(hudw, hudh)*1.0f, h = (w*hudh)/hudw, tw = gw, th = gh;
-    SETSHADER(hudrect);
+    if(!setdebugshader("hudrect")) return;
     gle::colorf(1, 1, 1);
     switch(debugtqaa)
     {
@@ -568,7 +568,7 @@ VAR(debugsmaa, 0, 0, 5);
 void viewsmaa()
 {
     int w = min(hudw, hudh)*1.0f, h = (w*hudh)/hudw, tw = gw, th = gh;
-    SETSHADER(hudrect);
+    if(!setdebugshader("hudrect")) return;
     gle::colorf(1, 1, 1);
     switch(debugsmaa)
     {

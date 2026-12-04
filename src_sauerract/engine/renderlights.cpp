@@ -323,7 +323,7 @@ void viewao()
     }
     if(!ao) return;
     int w = cortaodebug ? hudw : min(hudw, hudh)/2, h = cortaodebug ? hudh : (w*hudh)/hudw;
-    SETSHADER(hudrect);
+    if(!setdebugshader("hudrect")) return;
     gle::colorf(1, 1, 1);
     glBindTexture(GL_TEXTURE_RECTANGLE, cortaoactive ? renderer::cortao::debugtexture() : (aotex[2] ? aotex[2] : aotex[0]));
     int tw = cortaoactive ? vieww : (aotex[2] ? gw : aow), th = cortaoactive ? viewh : (aotex[2] ? gh : aoh);
@@ -1114,7 +1114,7 @@ VAR(debugdepth, 0, 0, 1);
 void viewdepth()
 {
     int w = min(hudw, hudh)/2, h = (w*hudh)/hudw;
-    SETSHADER(hudrect);
+    if(!setdebugshader("hudrect")) return;
     gle::colorf(1, 1, 1);
     glBindTexture(GL_TEXTURE_RECTANGLE, gdepthtex);
     debugquad(0, 0, w, h, 0, 0, gw, gh);
@@ -1143,7 +1143,7 @@ void viewstencil()
     glViewport(0, 0, hudw, hudh);
 
     int w = min(hudw, hudh)/2, h = (w*hudh)/hudw;
-    SETSHADER(hudrect);
+    if(!setdebugshader("hudrect")) return;
     gle::colorf(1, 1, 1);
     glBindTexture(GL_TEXTURE_RECTANGLE, hdrtex);
     debugquad(0, 0, w, h, 0, 0, gw, gh);
@@ -1154,7 +1154,7 @@ VAR(debugrefract, 0, 0, 1);
 void viewrefract()
 {
     int w = min(hudw, hudh)/2, h = (w*hudh)/hudw;
-    SETSHADER(hudrect);
+    if(!setdebugshader("hudrect")) return;
     gle::colorf(1, 1, 1);
     glBindTexture(GL_TEXTURE_RECTANGLE, refracttex);
     debugquad(0, 0, w, h, 0, 0, gw, gh);
@@ -1309,7 +1309,7 @@ VAR(debugrsm, 0, 0, 2);
 void viewrsm()
 {
     int w = min(hudw, hudh)/2, h = (w*hudh)/hudw, x = hudw-w, y = hudh-h;
-    SETSHADER(hudrect);
+    if(!setdebugshader("hudrect")) return;
     gle::colorf(1, 1, 1);
     glBindTexture(GL_TEXTURE_RECTANGLE, debugrsm == 2 ? rsmnormaltex : rsmcolortex);
     debugquad(x, y, w, h, 0, 0, rsmsize, rsmsize);
@@ -1322,7 +1322,7 @@ void viewrh()
     gle::colorf(1, 1, 1);
     if(debugrh < 0 && rhrect)
     {
-        SETSHADER(hudrect);
+        if(!setdebugshader("hudrect")) return;
         glBindTexture(GL_TEXTURE_RECTANGLE, rhtex[5]);
         float tw = (rhgrid+2*rhborder)*(rhgrid+2*rhborder), th = (rhgrid+2*rhborder)*rhsplits;
         gle::defvertex(2);
@@ -1336,7 +1336,7 @@ void viewrh()
     }
     else
     {
-        SETSHADER(hud3d);
+        if(!setdebugshader("hud3d")) return;
         glBindTexture(GL_TEXTURE_3D, rhtex[1]);
         float z = (max(debugrh, 1)-1+0.5f)/float((rhgrid+2*rhborder)*rhsplits);
         gle::defvertex(2);
@@ -1684,7 +1684,7 @@ void viewshadowatlas()
         tw = shadowatlaspacker.w;
         th = shadowatlaspacker.h;
         if(debugshadowatlas > 2) { tw /= 2; th /= 2; }
-        SETSHADER(hudrect);
+        if(!setdebugshader("hudrect")) return;
     }
     else hudshader->set();
     gle::colorf(1, 1, 1);

@@ -165,7 +165,6 @@ namespace crepuscular
         useshaderbyname("crepuscularrays");
         useshaderbyname("crepuscularraysdepth");
         useshaderbyname("crepuscularrayscomposite");
-        useshaderbyname("crepuscularraysdebug");
     }
 
     bool enabled()
@@ -267,7 +266,7 @@ namespace crepuscular
         }
 
         Shader *debugshader = useshaderbyname("crepuscularraysdebug");
-        if(!debugshader) return true;
+        if(!debugshader || !debugshader->loaded()) return true;
 
         static const char * const labels[4] =
         {
