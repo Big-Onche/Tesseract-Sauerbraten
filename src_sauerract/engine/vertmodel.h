@@ -382,7 +382,7 @@ struct vertmodel : animmodel
                 using namespace renderer::raytracing;
                 if(int budget = beginpose(d, *p->model))
                 {
-                    const matrix4x3 &transform = matrixstack[matrixpos];
+                    const matrix4 &transform = matrixstack[matrixpos];
                     const float resize = p->model->scale * sizescale;
                     const int permesh = max(1, budget/max(1, meshes.length()));
                     loopv(meshes)
@@ -408,7 +408,9 @@ struct vertmodel : animmodel
                                     position = vec().lerp(vec().lerp(c.pos, d.pos, as->prev.t), position, as->interp);
                                     normal = vec().lerp(vec().lerp(c.norm, d.norm, as->prev.t), normal, as->interp);
                                 }
-                                posevertex(transform.transform(position.mul(resize)), transform.transformnormal(normal), m.tcverts[index].tc);
+                                const vec worldposition = transform.transform<vec>(position.mul(resize));
+                                const vec worldnormal = transform.transformnormal<vec>(normal);
+                                posevertex(worldposition, worldnormal, m.tcverts[index].tc);
                             }
                         }
                     }

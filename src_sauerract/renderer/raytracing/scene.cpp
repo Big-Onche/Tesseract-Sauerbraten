@@ -135,7 +135,7 @@ namespace renderer
             for(auto &entry : arrays)
             {
                 auto &members = entry.second;
-                std::sort(members.begin(), members.end(), [](const vtxarray *a, const vtxarray *b)
+                ::quicksort(members.data(), members.data() + members.size(), [](const vtxarray *a, const vtxarray *b)
                 {
                     return std::tie(a->o.x, a->o.y, a->o.z, a->size) < std::tie(b->o.x, b->o.y, b->o.z, b->size);
                 });

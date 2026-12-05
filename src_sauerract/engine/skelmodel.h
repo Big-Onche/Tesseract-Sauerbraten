@@ -1432,7 +1432,7 @@ struct skelmodel : animmodel
                 using namespace renderer::raytracing;
                 if(int budget = beginpose(d, *p->model))
                 {
-                    const matrix4x3 &transform = matrixstack[matrixpos];
+                    const matrix4 &transform = matrixstack[matrixpos];
                     const float resize = p->model->scale * sizescale;
                     const int permesh = max(1, budget/max(1, meshes.length()));
                     loopv(meshes)
@@ -1454,8 +1454,8 @@ struct skelmodel : animmodel
                                     blendbones(bone, sc.bdata, blend);
                                     bone.normalize();
                                 }
-                                const vec position = transform.transform(bone.transform(v.pos).mul(resize));
-                                const vec normal = transform.transformnormal(bone.transformnormal(v.norm));
+                                const vec position = transform.transform<vec>(bone.transform(v.pos).mul(resize));
+                                const vec normal = transform.transformnormal<vec>(bone.transformnormal(v.norm));
                                 posevertex(position, normal, v.tc);
                             }
                         }

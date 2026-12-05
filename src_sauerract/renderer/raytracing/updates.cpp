@@ -1,6 +1,7 @@
 #include "../../engine/engine.h"
 #include "internal.h"
 
+#include <algorithm>
 #include <iterator>
 
 namespace renderer

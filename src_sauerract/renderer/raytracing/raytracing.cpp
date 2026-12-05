@@ -2,6 +2,7 @@
 #include "internal.h"
 #include "../profiler.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 

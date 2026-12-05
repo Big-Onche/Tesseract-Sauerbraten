@@ -15,6 +15,7 @@
 #include "../../engine/engine.h"
 #include "internal.h"
 
+#include <algorithm>
 #include <chrono>
 
 namespace renderer
