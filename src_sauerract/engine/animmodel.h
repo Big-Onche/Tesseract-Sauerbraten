@@ -660,9 +660,10 @@ struct animmodel : model
         int tag, anim, basetime;
         vec translate;
         vec *pos;
+        bool temporary;
         matrix4 matrix;
 
-        linkedpart() : p(NULL), tag(-1), anim(-1), basetime(0), translate(0, 0, 0), pos(NULL) {}
+        linkedpart() : p(NULL), tag(-1), anim(-1), basetime(0), translate(0, 0, 0), pos(NULL), temporary(false) {}
     };
 
     struct part
@@ -717,10 +718,13 @@ struct animmodel : model
             meshes->genBIH(skins, bih, t);
             loopv(links)
             {
+                const linkedpart &link = links[i];
+                // Ray tracing can build the shared BIH while per-entity attachments are linked.
+                if(link.temporary || !link.p) continue;
                 matrix4x3 n;
-                meshes->concattagtransform(this, links[i].tag, m, n);
-                n.translate(links[i].translate, model->scale);
-                links[i].p->genBIH(bih, n);
+                meshes->concattagtransform(this, link.tag, m, n);
+                n.translate(link.translate, model->scale);
+                link.p->genBIH(bih, n);
             }
         }
 
@@ -738,12 +742,13 @@ struct animmodel : model
             }
         }
 
-        bool link(part *p, const char *tag, const vec &translate = vec(0, 0, 0), int anim = -1, int basetime = 0, vec *pos = NULL)
+        bool link(part *p, const char *tag, const vec &translate = vec(0, 0, 0), int anim = -1, int basetime = 0, vec *pos = NULL,
+                  bool temporary = false)
         {
             int i = meshes ? meshes->findtag(tag) : -1;
             if(i<0)
             {
-                loopv(links) if(links[i].p && links[i].p->link(p, tag, translate, anim, basetime, pos)) return true;
+                loopv(links) if(links[i].p && links[i].p->link(p, tag, translate, anim, basetime, pos, temporary)) return true;
                 return false;
             }
             linkedpart &l = links.add();
@@ -753,6 +758,7 @@ struct animmodel : model
             l.basetime = basetime;
             l.translate = translate;
             l.pos = pos;
+            l.temporary = temporary;
             return true;
         }
 
@@ -1489,7 +1495,7 @@ struct animmodel : model
     bool link(part *p, const char *tag, const vec &translate = vec(0, 0, 0), int anim = -1, int basetime = 0, vec *pos = NULL)
     {
         if(parts.empty()) return false;
-        return parts[0]->link(p, tag, translate, anim, basetime, pos);
+        return parts[0]->link(p, tag, translate, anim, basetime, pos, true);
     }
 
     bool unlink(part *p)
