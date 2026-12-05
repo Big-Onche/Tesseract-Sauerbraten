@@ -3,6 +3,8 @@
 #include "../profiler.h"
 #include "../renderer.h"
 
+extern GlobalShaderParamState *getglobalparam(const char *name);
+
 #ifndef GL_MAP_PERSISTENT_BIT
 #define GL_MAP_PERSISTENT_BIT 0x0040
 #define GL_MAP_COHERENT_BIT 0x0080
@@ -14,11 +16,17 @@ namespace renderer
     {
         namespace
         {
-            enum Uniform { SCENE, MATRIX, CAMERA, FAR_PLANE, PIXEL_OFFSET, DEPTH_FORMAT, FIRST, LAST, COLLECT, UNIFORM_COUNT };
+            enum Uniform
+            {
+                SCENE, MATRIX, CAMERA, FAR_PLANE, PIXEL_OFFSET, DEPTH_FORMAT, FIRST, LAST, COLLECT,
+                LIT, SUN_COLOR, AMBIENT, CASCADE_MASK, CSM_MATRIX, CSM_TC, CSM_OFFSET, CSM_Z, ATLAS_SCALE, UNIFORM_COUNT
+            };
+            constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1;
             const char *const uniformnames[UNIFORM_COUNT] =
             {
                 "rtSceneBase", "rtWorldMatrix", "rtCamera", "rtFarPlane", "rtPixelOffset", "rtDepthFormat", "rtFirstBatch", "rtLastBatch",
-                "rtCollectStats"
+                "rtCollectStats", "rtLit", "rtSunColor", "rtAmbient", "rtCascadeMask", "csmmatrix", "csmtc", "csmoffset", "csmz",
+                "shadowatlasscale"
             };
             struct Program
             {
@@ -26,7 +34,7 @@ namespace renderer
                 GLint uniforms[UNIFORM_COUNT];
                 bool attempted;
             };
-            Program programs[2];
+            Program programs[2][2];
             GLuint result, bestdistance, statsbuffer;
             int width, height, nextsample;
             uint batches, presentedbatches;
@@ -57,15 +65,19 @@ namespace renderer
                 width = height = 0;
             }
 
-            bool load(Program &program, bool multisampled)
+            bool load(Program &program, bool multisampled, bool rectangle)
             {
                 if(program.attempted) return program.name != 0;
                 program.attempted = true;
                 if(!execfile("sauerract/config/glsl/raytracing/reflections.cfg")) return false;
                 const char *source = getalias("rtreflectionsource");
                 if(!source || !*source) return false;
-                const char *sources[] = { "#version 430\n", multisampled ? "#define RT_REFLECTION_MSAA\n" : "", source };
-                program.name = compilecomputeprogram("TinyBVH reflections", sources, 3);
+                const char *sources[] =
+                {
+                    "#version 430\n", multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
+                    rectangle ? "#define RT_REFLECTION_RECT_SHADOW\n" : "", source
+                };
+                program.name = compilecomputeprogram("TinyBVH reflections", sources, 4);
                 if(!program.name) return false;
                 loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
                 return true;
@@ -91,7 +103,7 @@ namespace renderer
                     glDeleteTextures(1, &bestdistance);
                     bestdistance = 0;
                 }
-                glActiveTexture_(GL_TEXTURE0 + 19);
+                glActiveTexture_(GL_TEXTURE0 + skyunit);
                 for(GLenum error; (error = glGetError()) != GL_NO_ERROR;)
                 {
                     if(glerr) glerror(__FILE__, __LINE__, error);
@@ -157,17 +169,19 @@ namespace renderer
             }
             cleardeferredlightshaders();
         });
+        VARP(rtreflectionunlit, 0, 0, 1);
 
         bool reflectionsupported()
         {
-            if(!rtreflections || !supported() || !hasCompute) return false;
+            if(!rtreflections || !supported() || !hasCompute || !glGenSamplers_ || !glBindSampler_ ||
+               !glSamplerParameteri_ || !glDeleteSamplers_) return false;
             if(!checked)
             {
                 GLint units = 0, bindings = 0, blocks = 0;
                 glGetIntegerv(GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS, &units);
                 glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
                 glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &blocks);
-                available = units >= MATERIAL_TEXTURE_UNITS + 4 && hwtexunits >= 18 &&
+                available = units > shadowunit && hwtexunits >= 18 &&
                             bindings > MATERIAL_BINDING_COUNT && blocks >= BUFFER_COUNT + 2;
                 checked = true;
                 bufferstorage = glversion >= 440 || SDL_GL_ExtensionSupported("GL_ARB_buffer_storage")
@@ -184,17 +198,24 @@ namespace renderer
             presented = false;
             batches = 0;
             if(!reflectionsupported() || pbrspecularscale <= 0.0f || vieww <= 0 || viewh <= 0) return false;
-            const uint count = preparematerials(ALBEDO_MATERIAL_TEXTURES);
-            if(!count || !load(programs[msaasamples != 0], msaasamples != 0) ||
+            const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
+            // Use the same material batches in both profiler modes.
+            const uint count = preparematerials(REFLECTION_MATERIAL_TEXTURES);
+            if(!count || !load(programs[multisampled][rectangle], multisampled, rectangle) ||
                !preparetextures((vieww + 1)/2, (viewh + 1)/2, count > 1)) return false;
             batches = count;
             return true;
         }
 
+        bool reflectionspending()
+        {
+            return batches != 0;
+        }
+
         bool tracereflections()
         {
             if(!batches) return false;
-            const Program &program = programs[msaasamples != 0];
+            const Program &program = programs[msaasamples != 0][shadowatlastarget == GL_TEXTURE_RECTANGLE];
             const GLint *locations = program.uniforms;
             const GLuint inputs[] = { msaasamples ? msdepthtex : gdepthtex, msaasamples ? msnormaltex : gnormaltex,
                                        msaasamples ? mscolortex : gcolortex };
@@ -203,16 +224,38 @@ namespace renderer
             glGetIntegerv(GL_CURRENT_PROGRAM, &previousprogram);
 
             const bool collect = samplestats();
+            const bool lit = !rtreflectionunlit;
             {
-                profiling::Scope timer(profiling::RT_REFLECTIONS);
+                profiling::Scope timer(lit ? profiling::RT_REFLECTIONS : profiling::RT_REFLECTIONS_UNLIT);
                 loopi(3)
                 {
                     glActiveTexture_(GL_TEXTURE0 + MATERIAL_TEXTURE_UNITS + i);
                     glBindTexture(target, inputs[i]);
                 }
-                glActiveTexture_(GL_TEXTURE0 + 19);
+                glActiveTexture_(GL_TEXTURE0 + skyunit);
                 glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(EMID_SKY));
                 glUseProgram_(program.name);
+                glUniform1i_(locations[LIT], lit);
+                uint cascademask = 0;
+                if(lit)
+                {
+                    int cascades = 0;
+                    cascademask = bindreflectionlighting(shadowunit, cascades);
+                    glUniform1i_(locations[CASCADE_MASK], cascademask);
+                    const float *ambient = getglobalparam("lightscale")->fval, *sun = getglobalparam("sunlightcolor")->fval;
+                    // The deferred reflection composite applies lightscale.a to radiance.
+                    const float scale = 1.0f/ambient[3];
+                    glUniform3f_(locations[AMBIENT], ambient[0]*scale, ambient[1]*scale, ambient[2]*scale);
+                    glUniform3f_(locations[SUN_COLOR], sun[0]*scale, sun[1]*scale, sun[2]*scale);
+                    if(cascademask)
+                    {
+                        glUniformMatrix3fv_(locations[CSM_MATRIX], 1, GL_FALSE, getglobalparam("csmmatrix")->fval);
+                        glUniform4fv_(locations[CSM_TC], cascades, getglobalparam("csmtc")->fval);
+                        glUniform3fv_(locations[CSM_OFFSET], cascades, getglobalparam("csmoffset")->fval);
+                        glUniform2fv_(locations[CSM_Z], 1, getglobalparam("csmz")->fval);
+                        glUniform2fv_(locations[ATLAS_SCALE], 1, getglobalparam("shadowatlasscale")->fval);
+                    }
+                }
                 glUniformMatrix4fv_(locations[MATRIX], 1, GL_FALSE, worldmatrix.a.v);
                 glUniform3fv_(locations[CAMERA], 1, camera1->o.v);
                 glUniform1f_(locations[FAR_PLANE], float(farplane));
@@ -233,6 +276,7 @@ namespace renderer
                     glDispatchCompute_((width + 15)/16, (height + 15)/16, 1);
                     glMemoryBarrier_(last ? GL_TEXTURE_FETCH_BARRIER_BIT : GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
                 }
+                if(cascademask) glBindSampler_(shadowunit, 0);
             }
             if(collect)
             {
@@ -272,7 +316,7 @@ namespace renderer
         void cleanupreflections()
         {
             releasetextures();
-            for(Program &program : programs)
+            for(auto &variants : programs) for(Program &program : variants)
             {
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};

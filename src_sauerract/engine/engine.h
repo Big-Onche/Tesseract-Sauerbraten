@@ -298,6 +298,7 @@ extern void cleardeferredlightshaders();
 extern void clearshadowcache();
 extern GLuint shadowatlastex;
 extern GLenum shadowatlastarget;
+extern uint bindreflectionlighting(int shadowunit, int &cascades);
 extern int csmshadowmap, csmsplits;
 extern void bindvolumetriclighting(int shadowunit, int rhunit, int skyunit, int &csmcount, int &rhcount);
 
@@ -348,9 +349,9 @@ extern int transparentlayer;
 
 extern GLenum hdrformat;
 extern int gw, gh, gdepthformat, ghasstencil;
-extern GLuint hdrtex, gdepthtex, gcolortex, gnormaltex, gglowtex, gdepthrb, gstencilrb, refracttex;
+extern GLuint gfbo, hdrtex, gdepthtex, gcolortex, gnormaltex, gglowtex, gdepthrb, gstencilrb, refracttex;
 extern int msaasamples, msaalight;
-extern GLuint mshdrtex, msdepthtex, mscolortex, msnormaltex, msglowtex, msdepthrb, msstencilrb, msrefracttex;
+extern GLuint msfbo, mshdrtex, msdepthtex, mscolortex, msnormaltex, msglowtex, msdepthrb, msstencilrb, msrefracttex;
 extern vector<vec2> msaapositions;
 extern GLuint hdrfbo, mshdrfbo;
 enum { AA_UNUSED = 0, AA_LUMA, AA_MASKED, AA_SPLIT, AA_SPLIT_LUMA, AA_SPLIT_MASKED };

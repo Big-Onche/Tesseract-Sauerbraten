@@ -2636,10 +2636,9 @@ void gl_drawview()
     renderao();
     GLERROR;
 
-    if(renderer::raytracing::tracereflections() && useavatarmask()) GLOBALPARAMF(rtReflectionActive, 0.0f);
-
     // render solid avatar after AO to avoid weird contact shadows
-    renderavatar();
+    const bool reflections = renderer::raytracing::reflectionspending();
+    if(!reflections) renderavatar();
     GLERROR;
 
     renderer::particles::update(curtime * 0.001f);
@@ -2650,6 +2649,18 @@ void gl_drawview()
 
     rendershadowatlas();
     GLERROR;
+
+    if(reflections)
+    {
+        // Trace with this frame's shadow atlas and the G-buffer before the avatar is drawn.
+        if(renderer::raytracing::tracereflections() && useavatarmask()) GLOBALPARAMF(rtReflectionActive, 0.0f);
+        if(!isthirdperson())
+        {
+            glBindFramebuffer_(GL_FRAMEBUFFER, msaasamples ? msfbo : gfbo);
+            glViewport(0, 0, vieww, viewh);
+            renderavatar();
+        }
+    }
 
     shadegbuffer();
     GLERROR;

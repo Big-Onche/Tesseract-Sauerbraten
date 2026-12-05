@@ -1627,6 +1627,7 @@ GLuint shadowatlastex = 0, shadowatlasfbo = 0;
 GLuint shadowcolortex = 0, shadowblanktex = 0;
 GLuint shadowfiltertex = 0, shadowfilterfbo = 0;
 GLuint csmpcsssampler = 0;
+static GLuint reflectionshadowsampler = 0;
 GLenum shadowatlastarget = GL_NONE;
 vector<uint> shadowcolorclears, shadowcolorblurs;
 int smalign = 0;
@@ -1763,6 +1764,7 @@ void setupshadowatlas()
 void cleanupshadowatlas()
 {
     if(csmpcsssampler) { glDeleteSamplers_(1, &csmpcsssampler); csmpcsssampler = 0; }
+    if(reflectionshadowsampler) { glDeleteSamplers_(1, &reflectionshadowsampler); reflectionshadowsampler = 0; }
     if(shadowatlastex) { glDeleteTextures(1, &shadowatlastex); shadowatlastex = 0; }
     if(shadowcolortex) { glDeleteTextures(1, &shadowcolortex); shadowcolortex = 0; }
     if(shadowblanktex) { glDeleteTextures(1, &shadowblanktex); shadowblanktex = 0; }
@@ -2887,6 +2889,35 @@ static void setdirectionallightglobals()
         GLOBALPARAMF(sunlightcolor, color.x*scale, color.y*scale, color.z*scale);
         GLOBALPARAMF(giscale, 2*giscale);
     }
+}
+
+uint bindreflectionlighting(int shadowunit, int &cascades)
+{
+    setambientlightglobals();
+    setdirectionallightglobals();
+    cascades = csm.rendered && shadowatlastex ? csmsplits : 0;
+    uint mask = 0;
+    loopi(cascades) if(csm.splits[i].idx >= 0) mask |= 1u << i;
+    if(!mask) return 0;
+
+    // Keep comparison filtering independent of the deferred atlas sampling mode.
+    if(!reflectionshadowsampler)
+    {
+        glGenSamplers_(1, &reflectionshadowsampler);
+        if(!reflectionshadowsampler) return 0;
+        glSamplerParameteri_(reflectionshadowsampler, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+        glSamplerParameteri_(reflectionshadowsampler, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+        glSamplerParameteri_(reflectionshadowsampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glSamplerParameteri_(reflectionshadowsampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glSamplerParameteri_(reflectionshadowsampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glSamplerParameteri_(reflectionshadowsampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glActiveTexture_(GL_TEXTURE0 + shadowunit);
+    glBindTexture(shadowatlastarget, shadowatlastex);
+    glBindSampler_(shadowunit, reflectionshadowsampler);
+    csm.bindparams();
+    GLOBALPARAMF(shadowatlasscale, 1.0f/shadowatlaspacker.w, 1.0f/shadowatlaspacker.h);
+    return mask;
 }
 
 static inline void setlightglobals(bool transparent = false)

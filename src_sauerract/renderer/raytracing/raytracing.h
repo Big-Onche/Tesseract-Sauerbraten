@@ -67,7 +67,7 @@ namespace renderer
         void bindscene(int scenelocation = -1);
         void dispatchindirect(unsigned int offset = 0, int scenelocation = -1);
 
-        enum MaterialTextures { ALL_MATERIAL_TEXTURES, ALBEDO_MATERIAL_TEXTURES };
+        enum MaterialTextures { ALL_MATERIAL_TEXTURES, REFLECTION_MATERIAL_TEXTURES };
         // Call once before dispatching a material query. A zero return means the scene is unavailable.
         // Each batch covers disjoint primitives. Reduce closest distances or OR visibility across batches.
         // Bind the query program first. Binding a batch modifies units 0-15, including their sampler objects.
@@ -78,6 +78,7 @@ namespace renderer
         const char *profilesummary();
         bool reflectionsupported();
         bool preparereflections();
+        bool reflectionspending();
         bool tracereflections();
         unsigned int reflectiontexture();
         const char *reflectionprofile();

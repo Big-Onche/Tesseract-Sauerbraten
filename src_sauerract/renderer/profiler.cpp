@@ -17,7 +17,8 @@ namespace renderer
                 "World geometry / G-buffer", "Shadow maps", "Direct / deferred lighting", "Sky / atmosphere", "Radiance hints",
                 "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Water", "GPU particles", "Decals",
                 "Transparency", "Grass", "Lens flares", "Post-processing",
-                "Ray tracing upload", "Ray tracing surface queries", "Particles with ray queries", "Ray traced reflections"
+                "Ray tracing upload", "Ray tracing surface queries", "Particles with ray queries",
+                "Ray traced reflections", "Ray traced reflections (unlit)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 32, "Invalid render profiler passes");
 

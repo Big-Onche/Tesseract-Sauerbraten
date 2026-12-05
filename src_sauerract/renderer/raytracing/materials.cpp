@@ -234,8 +234,8 @@ namespace renderer
         unsigned int preparematerials(MaterialTextures textures)
         {
             if(!prepare() || surfaces.empty() || !materialsupported() || surfaces.size() > size_t(materiallimit)/sizeof(Material)) return 0;
-            const uint texturemask = textures == ALBEDO_MATERIAL_TEXTURES
-                ? (1u << DIFFUSE) | (1u << COVERAGE) | (1u << DETAIL_DIFFUSE) | (1u << DECAL) : (1u << TEXTURE_ROLES) - 1;
+            const uint texturemask = textures == REFLECTION_MATERIAL_TEXTURES
+                ? (1u << DIFFUSE) | (1u << GLOW) | (1u << COVERAGE) | (1u << DETAIL_DIFFUSE) | (1u << DECAL) : (1u << TEXTURE_ROLES) - 1;
             records.clear();
             records.reserve(surfaces.size());
             batches.clear();
