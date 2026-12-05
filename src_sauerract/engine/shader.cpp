@@ -440,7 +440,7 @@ static void linkglslprogram(Shader &s, bool msg = true)
     {
         glUseProgram_(s.program);
         static const char * const texnames[] = { "tex0", "tex1", "tex2", "tex3", "tex4", "tex5", "tex6", "tex7", "tex8",
-                                                 "tex9", "tex10", "tex11", "tex12", "tex13", "tex14", "tex15", "tex16" };
+                                                 "tex9", "tex10", "tex11", "tex12", "tex13", "tex14", "tex15", "tex16", "tex17" };
         loopi(sizeof(texnames)/sizeof(texnames[0]))
         {
             GLint loc = glGetUniformLocation_(s.program, texnames[i]);

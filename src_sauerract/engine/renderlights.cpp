@@ -964,6 +964,7 @@ void setupgbuffer()
 
 void cleanupgbuffer()
 {
+    renderer::raytracing::cleanupreflections();
     renderer::particles::cleanuptransparency();
     renderer::particles::detail::cleanupdistortion();
     renderer::cleanup();
@@ -2505,6 +2506,7 @@ Shader *loaddeferredlightshader(const char *type = NULL)
     if(!minimap)
     {
         if(!multisample || msaalight) common[commonlen++] = 't';
+        if(renderer::raytracing::reflectionsupported()) common[commonlen++] = 'j';
         if(avatar && useavatarmask()) common[commonlen++] = 'd';
         if(lighttilebatch)
         {
@@ -2831,6 +2833,13 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
     }
     renderer::skylight::binddeferred(csm.rendered != 0);
     renderer::particles::bindshadowmap();
+    const GLuint reflections = !drawtex && !transparent ? renderer::raytracing::reflectiontexture() : 0;
+    if(reflections)
+    {
+        glActiveTexture_(GL_TEXTURE0 + 17);
+        glBindTexture(GL_TEXTURE_2D, reflections);
+    }
+    GLOBALPARAMF(rtReflectionActive, reflections ? 1.0f : 0.0f);
     if((uselocalpcss() || (usecsmpcss() && csm.rendered)) && drawtex != DRAWTEX_MINIMAP)
     {
         if(!csmpcsssampler)
@@ -5215,6 +5224,9 @@ void preparegbuffer(bool depthclear)
 
 void rendergbuffer(bool depthclear)
 {
+    const bool reflections = !drawtex && renderer::raytracing::preparereflections();
+    GLOBALPARAMF(rtReflectionActive, reflections ? 1.0f : 0.0f);
+
     renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_GBUFFER);
     timer *gcputimer = drawtex ? NULL : begintimer("g-buffer", false);
     const bool shared = renderer::profiling::recordingframe && profiletimer.share(renderer::profiling::GBUFFER, "g-buffer");

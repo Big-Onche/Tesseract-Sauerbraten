@@ -132,6 +132,7 @@ CLIENT_OBJS= \
 	renderer/raytracing/tlas.o \
 	renderer/raytracing/materials.o \
 	renderer/raytracing/debug.o \
+	renderer/raytracing/reflections.o \
 	renderer/raytracing/dispatch.o \
 	renderer/raytracing/benchmark.o \
 	renderer/particles/collisionmaterials.o \

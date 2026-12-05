@@ -151,7 +151,7 @@ namespace renderer
 
         bool trackingmodels()
         {
-            return worldvalid && (consumers & (SURFACE_QUERIES | SURFACE_DEBUG));
+            return worldvalid && (consumers & (SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS));
         }
 
         void worldready(bool authoredchanged)
@@ -179,6 +179,7 @@ namespace renderer
             uploadfailed = false;
             releasematerials();
             releasedebug();
+            cleanupreflections();
         }
 
         bool benchmarkbusy()
@@ -351,6 +352,7 @@ namespace renderer
 
         void update()
         {
+            require(REFLECTIONS, !mainmenu && reflectionsupported());
             service();
             pollbenchmark();
         }

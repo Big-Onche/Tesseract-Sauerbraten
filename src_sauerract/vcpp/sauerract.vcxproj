@@ -881,6 +881,9 @@
     <ClCompile Include="..\renderer\raytracing\debug.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="..\renderer\raytracing\reflections.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\renderer\raytracing\materials.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

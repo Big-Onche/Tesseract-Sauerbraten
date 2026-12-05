@@ -203,13 +203,13 @@ namespace renderer
             checkedlimits = false;
         }
 
-        static void resolvebatch(Material &material, uint index)
+        static void resolvebatch(Material &material, uint index, uint texturemask)
         {
             MaterialBatch *batch = &batches.back();
             uint count = batch->count, units[TEXTURE_ROLES] = {};
             for(uint i = 0; i < TEXTURE_ROLES; ++i)
             {
-                GLuint texture = material.maps[i];
+                GLuint texture = (texturemask & (1u << i)) ? material.maps[i] : 0;
                 if(!texture) continue;
                 GLuint *slot = std::find(batch->textures, batch->textures + count, texture);
                 if(slot == batch->textures + count)
@@ -218,7 +218,7 @@ namespace renderer
                     {
                         batch->end = index;
                         batches.push_back({ index, index, 0, {} });
-                        resolvebatch(material, index);
+                        resolvebatch(material, index, texturemask);
                         return;
                     }
                     *slot = texture;
@@ -231,9 +231,11 @@ namespace renderer
             memcpy(material.maps, units, sizeof(units));
         }
 
-        unsigned int preparematerials()
+        unsigned int preparematerials(MaterialTextures textures)
         {
             if(!prepare() || surfaces.empty() || !materialsupported() || surfaces.size() > size_t(materiallimit)/sizeof(Material)) return 0;
+            const uint texturemask = textures == ALBEDO_MATERIAL_TEXTURES
+                ? (1u << DIFFUSE) | (1u << COVERAGE) | (1u << DETAIL_DIFFUSE) | (1u << DECAL) : (1u << TEXTURE_ROLES) - 1;
             records.clear();
             records.reserve(surfaces.size());
             batches.clear();
@@ -246,7 +248,7 @@ namespace renderer
                 material.info[0] = source.mesh < 0 ? source.surface : 0x80000000u | i;
                 if(source.mesh < 0) worldmaterial(source.surface, material);
                 else modelmaterial(source, material);
-                resolvebatch(material, i);
+                resolvebatch(material, i, texturemask);
             }
 
             const size_t size = records.size()*sizeof(Material);

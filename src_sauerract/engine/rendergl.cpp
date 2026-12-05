@@ -2636,6 +2636,8 @@ void gl_drawview()
     renderao();
     GLERROR;
 
+    if(renderer::raytracing::tracereflections() && useavatarmask()) GLOBALPARAMF(rtReflectionActive, 0.0f);
+
     // render solid avatar after AO to avoid weird contact shadows
     renderavatar();
     GLERROR;

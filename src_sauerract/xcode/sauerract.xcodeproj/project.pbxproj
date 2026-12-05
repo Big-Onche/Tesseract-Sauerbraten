@@ -100,6 +100,7 @@
 		4C5A02456D0041A1B50111B4 /* bvh.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B3 /* bvh.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50111B6 /* scene.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B5 /* scene.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50111B8 /* dispatch.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B7 /* dispatch.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		4C5A02456D0041A1B50111BF /* reflections.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111BE /* reflections.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50111BA /* collisionmaterials.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B9 /* collisionmaterials.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 /* End PBXBuildFile section */
 
@@ -251,6 +252,7 @@
 		4C5A02456D0041A1B50111B3 /* bvh.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = bvh.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111B5 /* scene.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = scene.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111B7 /* dispatch.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = dispatch.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B50111BE /* reflections.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = reflections.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111B9 /* collisionmaterials.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = collisionmaterials.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111BB /* raytracing.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = raytracing.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111BD /* internal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = internal.h; sourceTree = "<group>"; };
@@ -367,6 +369,7 @@
 				4C5A02456D0041A1B50111B3 /* bvh.cpp */,
 				4C5A02456D0041A1B50111B5 /* scene.cpp */,
 				4C5A02456D0041A1B50111B7 /* dispatch.cpp */,
+				4C5A02456D0041A1B50111BE /* reflections.cpp */,
 				4C5A02456D0041A1B50111BB /* raytracing.h */,
 				4C5A02456D0041A1B50111BD /* internal.h */,
 			);
@@ -666,6 +669,7 @@
 				4C5A02456D0041A1B50111B4 /* bvh.cpp in Sources */,
 				4C5A02456D0041A1B50111B6 /* scene.cpp in Sources */,
 				4C5A02456D0041A1B50111B8 /* dispatch.cpp in Sources */,
+				4C5A02456D0041A1B50111BF /* reflections.cpp in Sources */,
 				4C5A02456D0041A1B50111BA /* collisionmaterials.cpp in Sources */,
 				4C5A02456D0041A1B5011112 /* sorting.cpp in Sources */,
 				4C5A02456D0041A1B5011114 /* rendering.cpp in Sources */,
