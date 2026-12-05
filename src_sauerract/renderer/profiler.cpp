@@ -18,7 +18,8 @@ namespace renderer
                 "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Water", "GPU particles", "Decals",
                 "Transparency", "Grass", "Lens flares", "Post-processing",
                 "Ray tracing upload", "Ray tracing surface queries", "Particles with ray queries",
-                "Ray traced reflections", "Ray traced reflections (unlit)"
+                "World-space reflections (M10)", "World-space reflections (M10, unlit)",
+                "Hybrid reflections", "Hybrid reflections (unlit)", "Hybrid reflections (FullRT)", "Hybrid reflections (FullRT, unlit)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 32, "Invalid render profiler passes");
 

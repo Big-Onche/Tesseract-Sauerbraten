@@ -5173,6 +5173,7 @@ VAR(gcolorclear, 0, 1, 1);
 void preparegbuffer(bool depthclear)
 {
     bool multisampled = msaasamples && (msaalight || !drawtex);
+    const bool clearreflectioninputs = !drawtex && renderer::raytracing::reflectionspending();
     glBindFramebuffer_(GL_FRAMEBUFFER, multisampled ? msfbo : gfbo);
     glViewport(0, 0, vieww, viewh);
 
@@ -5181,7 +5182,7 @@ void preparegbuffer(bool depthclear)
         glEnable(GL_SCISSOR_TEST);
         glScissor(0, 0, vieww, viewh);
     }
-    if(gdepthformat && gdepthclear)
+    if(gdepthformat && (gdepthclear || clearreflectioninputs))
     {
         maskgbuffer("d");
         if(gdepthformat == 1) glClearColor(1, 1, 1, 1);
@@ -5190,8 +5191,10 @@ void preparegbuffer(bool depthclear)
         maskgbuffer("cn");
     }
     else maskgbuffer("cnd");
-    if(gcolorclear) glClearColor(0, 0, 0, 0);
-    glClear((depthclear ? GL_DEPTH_BUFFER_BIT : 0)|(gcolorclear ? GL_COLOR_BUFFER_BIT : 0)|(depthclear && ghasstencil && (!msaasamples || msaalight || ghasstencil > 1) ? GL_STENCIL_BUFFER_BIT : 0));
+    const bool clearcolor = gcolorclear || clearreflectioninputs;
+    if(clearcolor) glClearColor(0, 0, 0, 0);
+    const bool clearstencil = depthclear && ghasstencil && (!msaasamples || msaalight || ghasstencil > 1);
+    glClear((depthclear ? GL_DEPTH_BUFFER_BIT : 0) | (clearcolor ? GL_COLOR_BUFFER_BIT : 0) | (clearstencil ? GL_STENCIL_BUFFER_BIT : 0));
     preparehmmshadowoffset(multisampled, depthclear);
     maskgbuffer("cnds");
     if(drawtex && gdepthinit) glDisable(GL_SCISSOR_TEST);
@@ -5409,7 +5412,7 @@ void setuplights()
 
 bool debuglights()
 {
-    if(renderer::raytracing::debugview()) return true;
+    if(renderer::raytracing::reflectiondebugview() || renderer::raytracing::debugview()) return true;
     if(renderer::cortao::debugenabled()) viewao();
     else if(debugshadowatlas) viewshadowatlas();
     else if(debugao) viewao();

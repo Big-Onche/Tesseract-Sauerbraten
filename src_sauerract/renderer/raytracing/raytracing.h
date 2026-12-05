@@ -81,6 +81,7 @@ namespace renderer
         bool reflectionspending();
         bool tracereflections();
         unsigned int reflectiontexture();
+        bool reflectiondebugview();
         const char *reflectionprofile();
         void cleanupreflections();
     }
