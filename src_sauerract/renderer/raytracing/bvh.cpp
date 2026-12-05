@@ -33,6 +33,30 @@ namespace renderer
             return tinybvh::bvhvec3(v.x, v.y, v.z);
         }
 
+        void packshading(LayoutData &data, const std::vector<Shading> &shading)
+        {
+            static_assert(sizeof(vec2) == 2*sizeof(uint), "Ray tracing texture coordinates must be two words");
+            uint attributes = data.words[3], firstmodel = uint(shading.size());
+            for(uint i = 0; i < shading.size(); ++i)
+            {
+                if((shading[i].material & 3u) != 3u) continue;
+                firstmodel = i;
+                break;
+            }
+            data.words.resize(attributes + (shading.empty() ? 0 : 2 + 4*shading.size() + 6*(shading.size() - firstmodel)));
+            if(shading.empty()) return;
+            uint *words = data.words.data();
+            uint *frames = words + attributes + 2, *uvs = frames + 4*shading.size();
+            words[attributes] = uint(shading.size());
+            words[attributes + 1] = firstmodel;
+            for(uint i = 0; i < shading.size(); ++i)
+            {
+                memcpy(frames + 4*i, shading[i].normals, sizeof(shading[i].normals));
+                frames[4*i + 3] = shading[i].material;
+                if(i >= firstmodel) memcpy(uvs + 6*(i - firstmodel), shading[i].uv, sizeof(shading[i].uv));
+            }
+        }
+
         // Header: layout, node count, primitive-order offset, shading offset.
         // Nodes follow, then one parent link per node, primitive order, and optional hit shading data.
         static uint *pack(LayoutData &data, int layout, const void *nodes, uint count, uint stride, uint primitives,
@@ -40,7 +64,7 @@ namespace renderer
         {
             uint parents = 4 + count*stride, order = parents + count, attributes = order + primitives;
             data.nodes = count;
-            data.words.resize(attributes + shading.size()*(sizeof(Shading)/sizeof(uint)));
+            data.words.resize(attributes);
             uint *words = data.words.data();
             words[0] = layout;
             words[1] = count;
@@ -48,8 +72,8 @@ namespace renderer
             words[3] = attributes;
             memcpy(words + 4, nodes, size_t(count)*stride*sizeof(uint));
             std::fill(words + parents, words + order, ~0u);
-            if(!shading.empty()) memcpy(words + attributes, shading.data(), shading.size()*sizeof(Shading));
-            return words + parents;
+            packshading(data, shading);
+            return data.words.data() + parents;
         }
 
         static void exportbinary(const tinybvh::BVH &tree, LayoutData &data, const std::vector<Shading> &shading)
@@ -152,6 +176,93 @@ namespace renderer
             if(!scene.cancelled.load(std::memory_order_relaxed) && (scene.comparison || scene.layout == CWBVH))
                 exportwide(tree, scene.layouts[CWBVH], scene.shading);
             std::vector<Shading>().swap(scene.shading);
+        }
+        bool buildtlas(LayoutData &data, const std::vector<std::array<float, 6>> &bounds)
+        {
+            data = {};
+            if(bounds.empty()) return false;
+            std::vector<tinybvh::BLASInstance> instances(bounds.size());
+            for(size_t i = 0; i < bounds.size(); ++i)
+            {
+                const auto &box = bounds[i];
+                instances[i].aabbMin = tinybvh::bvhvec3(box[0], box[1], box[2]);
+                instances[i].aabbMax = tinybvh::bvhvec3(box[3], box[4], box[5]);
+            }
+            tinybvh::BVH tree;
+            // TinyBVH accepts pretransformed instance bounds when no BLAS pointer table is supplied.
+            tree.Build(instances.data(), uint(instances.size()), static_cast<tinybvh::BVH **>(NULL), 0);
+            exportbinary(tree, data, {});
+            return true;
+        }
+        void buildcomparison(Scene &scene)
+        {
+            MeshData world;
+            world.lo = world.hi = scene.triangles.front().a;
+            for(const Triangle &triangle : scene.triangles)
+            {
+                world.lo.min(triangle.a).min(triangle.b).min(triangle.c);
+                world.hi.max(triangle.a).max(triangle.b).max(triangle.c);
+            }
+            const auto makeprobe = [&](float offset)
+            {
+                auto mesh = std::make_shared<MeshData>();
+                Scene &geometry = mesh->geometry;
+                geometry.triangles.push_back({ vec(0, 0, offset), 0, vec(4, 0, offset), 0, vec(0, 4, offset), 0 });
+                mesh->lo = vec(0, 0, offset);
+                mesh->hi = vec(4, 4, offset);
+                tinybvh::bvhvec4 vertices[] =
+                {
+                    tinybvh::bvhvec4(0, 0, offset, 0), tinybvh::bvhvec4(4, 0, offset, 0), tinybvh::bvhvec4(0, 4, offset, 0)
+                };
+                tinybvh::BVH tree;
+                tree.Build(vertices, 1);
+                exportbinary(tree, geometry.layouts[BINARY], {});
+                exportwide(tree, geometry.layouts[CWBVH], {});
+                scene.benchmarkmeshes.push_back(mesh);
+                return mesh.get();
+            };
+            MeshData &mesh = *makeprobe(0);
+
+            const float distant = -128.0f;
+            const vec one(1, 1, 1), origin(distant, distant, 0);
+            auto &instances = scene.benchmarkinstances;
+            instances.push_back(makeinstance(world, 1, WORLD, vec(0, 0, 0), 0, 0, 0, one));
+            instances.push_back(makeinstance(mesh, 2, DYNAMIC, origin, 31, 27, -13, vec(2, 0.75f, 3)));
+            instances.push_back(makeinstance(mesh, 3, CHARACTER, vec(origin).add(vec(0, 64, 0)), 19, -35, 7, vec(-1, 2, 0.5f)));
+
+            instances.push_back(makeinstance(mesh, 4, BOUNCER, vec(origin).add(vec(0, 96, 0)), 0, 0, 0, one));
+
+            TopLevel top;
+            bool refit;
+            updatetlas(top, instances, refit);
+            instances[1].forward[11] += 16;
+            for(int i = 0; i < 3; ++i) instances[1].inverse[4*i + 3] -= 16*instances[1].inverse[4*i + 2];
+            // Replace one BLAS while the other two instances continue to share the original.
+            instances.back().mesh = makeprobe(6);
+            updatetlas(top, instances, refit);
+            scene.benchmarkroot = std::move(top.data);
+            instances.front().mesh = NULL;
+
+            // Analytical interior hits cover scale, rotation, reflection, masks, self-exclusion and the old location.
+            for(uint i = 0; i < RT_VALIDATION_PROBES; ++i)
+            {
+                const Instance &instance = instances[i >= 6 ? 3 : (i == 1 ? 2 : 1)];
+                const float *f = instance.forward;
+                vec a(f[3], f[7], f[11]), ab(f[0]*4, f[4]*4, f[8]*4), ac(f[1]*4, f[5]*4, f[9]*4);
+                vec n;
+                n.cross(ab, ac).normalize();
+                vec spot = vec(a).add(ab.mul(0.25f)).add(ac.mul(0.25f));
+                if(i == 4) spot.z -= 16;
+                if(i == 6) spot.z += 6;
+                const uint index = 2*RT_RAYS_PER_WORKLOAD + i;
+                Ray &ray = scene.rays[index];
+                ray = { vec(spot).add(vec(n).mul(3)), 0.01f, vec(n).neg(), i >= 4 ? 4.0f : 8.0f };
+                ray.mask = i == 2 ? WORLD : instance.mask;
+                ray.exclude = i == 3 ? instance.id : ~0u;
+                if(i == 5) ray.minimum = 3.5f;
+                if(scene.validate)
+                    scene.reference[index] = i < 2 || i == 6 ? Hit{ 3, 0.25f, 0.25f, 0, instance.id } : Hit{ ray.maximum, 0, 0, ~0u, ~0u };
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 #include "../engine/engine.h"
 #include "profiler.h"
+#include "raytracing/raytracing.h"
 
 #include <algorithm>
 
@@ -15,7 +16,8 @@ namespace renderer
             {
                 "World geometry / G-buffer", "Shadow maps", "Direct / deferred lighting", "Sky / atmosphere", "Radiance hints",
                 "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Water", "GPU particles", "Decals",
-                "Transparency", "Grass", "Lens flares", "Post-processing"
+                "Transparency", "Grass", "Lens flares", "Post-processing",
+                "Ray tracing upload", "Ray tracing surface queries", "Particles with ray queries"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 32, "Invalid render profiler passes");
 
@@ -287,8 +289,9 @@ namespace renderer
                 ++rows;
             }
             const float step = FONTH*1.05f, columnwidth = 3.2f*FONTH;
-            const float panelwidth = max(text_widthf(title), labelwidth + 3*columnwidth + FONTH);
-            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + 4)*step)));
+            const char *rtsummary = raytracing::ready() ? raytracing::profilesummary() : NULL;
+            const float panelwidth = max(max(text_widthf(title), labelwidth + 3*columnwidth + FONTH), rtsummary ? text_widthf(rtsummary) : 0);
+            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + (rtsummary ? 5 : 4))*step)));
             const float x = width/units - panelwidth - FONTH/2.0f;
             float y = FONTH/2.0f;
             pushhudscale(units);
@@ -321,6 +324,7 @@ namespace renderer
                 }
                 draw_textf("\f2TOTAL GPU FRAME  \f7%.2f ms", x, y, framems);
             }
+            if(rtsummary) draw_text(rtsummary, x, y + step);
             pophudmatrix();
         }
     }

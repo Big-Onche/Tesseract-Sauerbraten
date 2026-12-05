@@ -377,6 +377,45 @@ struct vertmodel : animmodel
                 return;
             }
 
+            if(numframes > 1 && p == p->model->parts[0])
+            {
+                using namespace renderer::raytracing;
+                if(int budget = beginpose(d, *p->model))
+                {
+                    const matrix4x3 &transform = matrixstack[matrixpos];
+                    const float resize = p->model->scale * sizescale;
+                    const int permesh = max(1, budget/max(1, meshes.length()));
+                    loopv(meshes)
+                    {
+                        const vertmesh &m = *(const vertmesh *)meshes[i];
+                        if(!m.canrender || !m.numtris) continue;
+                        beginposemesh(m.tris);
+                        const int count = min(m.numtris, permesh);
+                        loopj(count)
+                        {
+                            const tri &triangle = m.tris[(static_cast<long long>(j)*m.numtris)/count];
+                            loopk(3)
+                            {
+                                const int index = triangle.vert[k];
+                                const vert &a = m.verts[as->cur.fr1*m.numverts + index];
+                                const vert &b = m.verts[as->cur.fr2*m.numverts + index];
+                                vec position = vec().lerp(a.pos, b.pos, as->cur.t);
+                                vec normal = vec().lerp(a.norm, b.norm, as->cur.t);
+                                if(as->interp < 1)
+                                {
+                                    const vert &c = m.verts[as->prev.fr1*m.numverts + index];
+                                    const vert &d = m.verts[as->prev.fr2*m.numverts + index];
+                                    position = vec().lerp(vec().lerp(c.pos, d.pos, as->prev.t), position, as->interp);
+                                    normal = vec().lerp(vec().lerp(c.norm, d.norm, as->prev.t), normal, as->interp);
+                                }
+                                posevertex(transform.transform(position.mul(resize)), transform.transformnormal(normal), m.tcverts[index].tc);
+                            }
+                        }
+                    }
+                    endpose();
+                }
+            }
+
             vbocacheentry *vc = NULL;
             if(numframes<=1) vc = vbocache;
             else

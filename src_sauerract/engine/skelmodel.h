@@ -1427,6 +1427,42 @@ struct skelmodel : animmodel
             }
 
             skelcacheentry &sc = skel->checkskelcache(p, as, pitch, axis, forward, !d || !d->ragdoll || d->ragdoll->skel != skel->ragdoll || d->ragdoll->millis == lastmillis ? NULL : d->ragdoll);
+            if(!(as->cur.anim & ANIM_NORENDER) && p == p->model->parts[0])
+            {
+                using namespace renderer::raytracing;
+                if(int budget = beginpose(d, *p->model))
+                {
+                    const matrix4x3 &transform = matrixstack[matrixpos];
+                    const float resize = p->model->scale * sizescale;
+                    const int permesh = max(1, budget/max(1, meshes.length()));
+                    loopv(meshes)
+                    {
+                        const skelmesh &m = *(const skelmesh *)meshes[i];
+                        if(!m.canrender || !m.numtris) continue;
+                        beginposemesh(m.tris);
+                        const int count = min(m.numtris, permesh);
+                        loopj(count)
+                        {
+                            const tri &triangle = m.tris[(static_cast<long long>(j)*m.numtris)/count];
+                            loopk(3)
+                            {
+                                const vert &v = m.verts[triangle.vert[k]];
+                                const blendcombo &blend = blendcombos[v.blend];
+                                dualquat bone = sc.bdata[blend.interpbones[0]];
+                                if(blend.weights[1])
+                                {
+                                    blendbones(bone, sc.bdata, blend);
+                                    bone.normalize();
+                                }
+                                const vec position = transform.transform(bone.transform(v.pos).mul(resize));
+                                const vec normal = transform.transformnormal(bone.transformnormal(v.norm));
+                                posevertex(position, normal, v.tc);
+                            }
+                        }
+                    }
+                    endpose();
+                }
+            }
             if(!(as->cur.anim&ANIM_NORENDER))
             {
                 int owner = &sc-&skel->skelcache[0];

@@ -344,6 +344,14 @@ struct animmodel : model
             BIH::mesh &m = bih.add();
             m.xform = t;
             m.tex = s.tex;
+            m.skin = &s;
+            m.readsurface = [](const void *data) -> BIH::surface
+            {
+                const skin &s = *static_cast<const skin *>(data);
+                return { s.tex, s.normalmap, s.masked() ? s.masks : NULL, s.decal, s.color.r < 0 ? vec(1, 1, 1) : s.color,
+                         vec2(s.scrollu, s.scrollv).mul(1.0f/1000.0f), s.alphatested() ? s.alphatest : 0.0f, s.spec, s.gloss,
+                         s.glow, s.glowdelta, s.glowpulse, s.fullbright };
+            };
             if(canrender) m.flags |= BIH::MESH_RENDER;
             if(cancollide) m.flags |= BIH::MESH_COLLIDE;
             if(s.alphatested()) m.flags |= BIH::MESH_ALPHA;
@@ -1498,7 +1506,11 @@ struct animmodel : model
 
     bool animated() const
     {
-        if(spinyaw || spinpitch || spinroll) return true;
+        return spinyaw || spinpitch || spinroll || deforms();
+    }
+
+    bool deforms() const
+    {
         loopv(parts) if(parts[i]->animated()) return true;
         return false;
     }

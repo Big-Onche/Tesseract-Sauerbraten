@@ -1239,7 +1239,9 @@ vector<vtxarray *> valist, varoot;
 
 vtxarray *newva(const ivec &o, int size)
 {
+    static unsigned long long rayrevision = 0;
     vtxarray *va = new vtxarray;
+    va->rayrevision = ++rayrevision;
     va->parent = NULL;
     va->o = o;
     va->size = size;
@@ -1838,7 +1840,7 @@ void findtjoints()
     findworldtjoints(false);
 }
 
-void octarender(bool worldcleared)                               // creates va s for all leaf cubes that don't already have them
+void octarender(bool worldcleared, bool authoredchanged)          // creates VAs for leaf cubes that don't already have them
 {
     geometryprofile::run profile;
     geometryprofile::timer rebuild(geometryprofile::REBUILD);
@@ -1856,7 +1858,7 @@ void octarender(bool worldcleared)                               // creates va s
     loadprogress = 0;
     flushvbo();
     renderer::hmm::endbuild();
-    renderer::raytracing::worldready();
+    renderer::raytracing::worldready(authoredchanged);
 
     explicitsky = 0;
     loopv(valist)
@@ -1895,7 +1897,7 @@ void precachetextures()
     loadprogress = 0;
 }
 
-void allchanged(bool load)
+void allchanged(bool load, bool authoredchanged)
 {
     geometryprofile::run profile;
     if(mainmenu && !isconnected()) load = false;
@@ -1927,7 +1929,7 @@ void allchanged(bool load)
         }
         tjoints.setsize(0);
     }
-    octarender(true);
+    octarender(true, authoredchanged);
     {
         geometryprofile::timer materials(geometryprofile::MATERIALS, valist.length());
         if(load) precachetextures();

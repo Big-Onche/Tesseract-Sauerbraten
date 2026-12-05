@@ -677,7 +677,7 @@ static float *findslotparam(Slot &s, const char *name, float *noval = NULL)
         SlotShaderParam &param = s.params[i];
         if(name == param.name) return param.val;
     }
-    loopv(s.shader->defaultparams)
+    if(s.shader) loopv(s.shader->defaultparams)
     {
         SlotShaderParamState &param = s.shader->defaultparams[i];
         if(name == param.name) return param.val;
@@ -685,7 +685,7 @@ static float *findslotparam(Slot &s, const char *name, float *noval = NULL)
     return noval;
 }
 
-static float *findslotparam(VSlot &s, const char *name, float *noval = NULL)
+float *findslotparam(VSlot &s, const char *name, float *noval)
 {
     loopv(s.params)
     {

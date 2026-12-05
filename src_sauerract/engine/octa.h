@@ -167,6 +167,7 @@ enum
 
 struct vtxarray
 {
+    unsigned long long rayrevision;
     vtxarray *parent;
     vector<vtxarray *> children;
     vtxarray *next, *rnext;  // linked list of visible VOBs

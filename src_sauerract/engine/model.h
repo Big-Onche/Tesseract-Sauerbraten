@@ -25,6 +25,7 @@ struct model
     virtual bool envmapped() const { return false; }
     virtual bool skeletal() const { return false; }
     virtual bool animated() const { return false; }
+    virtual bool deforms() const { return false; }
     virtual bool pitched() const { return true; }
     virtual bool alphatested() const { return false; }
     virtual bool alphablended() const { return false; }

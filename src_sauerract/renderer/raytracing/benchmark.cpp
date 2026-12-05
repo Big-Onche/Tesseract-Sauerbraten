@@ -24,7 +24,7 @@ namespace renderer
                 Storage scenes[LAYOUT_COUNT];
                 GLuint program = 0, buffers[2] = {}, queries[2*SAMPLES + 1] = {};
                 GLuint uploadqueries[2*LAYOUT_COUNT] = {};
-                GLint rayoffset = -1, anyhit = -1;
+                GLint rayoffset = -1, anyhit = -1, scenebase = -1;
                 int layout = BINARY, workload = 0, mode = 0, submitted = 0;
                 bool pending = false, validate = false, uploadpending = false;
                 uint layoutmismatches = 0, cpumismatches = 0, tiedprimitives = 0;
@@ -34,8 +34,8 @@ namespace renderer
 
             Benchmark run;
 
-            static_assert(sizeof(Ray) == 32 && offsetof(Ray, direction) == 16 && sizeof(Hit) == 16 &&
-                          offsetof(Hit, primitive) == 12, "Invalid benchmark buffer layout");
+            static_assert(sizeof(Ray) == 48 && offsetof(Ray, direction) == 16 && offsetof(Ray, mask) == 32 && sizeof(Hit) == 32 &&
+                          offsetof(Hit, primitive) == 12 && offsetof(Hit, instance) == 16, "Invalid benchmark buffer layout");
 
             float random01(uint &state)
             {
@@ -74,15 +74,16 @@ namespace renderer
                         }
                     }
                     else if(i == 3) maximum = 16.0f;
-                    rays.push_back({ origin, 0.001f, direction, maximum });
+                    rays.push_back({ origin, 0.001f, direction, maximum, PARTICLE_VISIBLE });
                 }
                 return rays;
             }
 
-            bool matches(const Hit &a, const Hit &b, bool anyhit)
+            bool matches(const Hit &a, const Hit &b, bool anyhit, bool probe)
             {
                 if(a.primitive == NO_HIT || b.primitive == NO_HIT) return a.primitive == b.primitive;
                 if(anyhit) return true;
+                if(probe && (a.instance != b.instance || a.primitive != b.primitive)) return false;
                 float tolerance = 0.001f + 2e-6f*max(fabsf(a.distance), fabsf(b.distance));
                 if(!(fabsf(a.distance - b.distance) <= tolerance)) return false;
                 // Equal-distance primitives can differ at shared edges or on coplanar faces.
@@ -98,12 +99,13 @@ namespace renderer
                 loopi(RT_RAYS_PER_WORKLOAD)
                 {
                     const Hit &hit = run.result[i];
+                    const bool probe = run.workload == 2 && i < RT_VALIDATION_PROBES;
                     if(run.layout == CWBVH)
                     {
-                        if(!matches(hit, binary[i], anyhit)) ++layoutmismatches;
+                        if(!matches(hit, binary[i], anyhit, probe)) ++layoutmismatches;
                         else if(!anyhit && hit.primitive != binary[i].primitive) ++run.tiedprimitives;
                     }
-                    if(run.validate && !matches(hit, run.reference[first + i], anyhit)) ++cpumismatches;
+                    if(run.validate && !matches(hit, run.reference[first + i], anyhit, probe)) ++cpumismatches;
                 }
                 if(run.layout == BINARY) binary = run.result;
                 else std::vector<Hit>().swap(binary);
@@ -134,7 +136,7 @@ namespace renderer
                 glUniform1i_(run.anyhit, run.mode);
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 6, run.buffers[0]);
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 7, run.buffers[1]);
-                bind(run.scenes[run.layout]);
+                bind(run.scenes[run.layout], run.scenebase);
 
                 if(!run.validate)
                 {
@@ -258,7 +260,8 @@ namespace renderer
             run.rayoffset = glGetUniformLocation_(run.program, "rayOffset");
             run.anyhit = glGetUniformLocation_(run.program, "anyHit");
             double times[LAYOUT_COUNT] = {};
-            if(run.rayoffset < 0 || run.anyhit < 0 || !allocatequeries() || !uploadscenes(scene, times))
+            run.scenebase = glGetUniformLocation_(run.program, "rtSceneBase");
+            if(run.rayoffset < 0 || run.anyhit < 0 || run.scenebase < 0 || !allocatequeries() || !uploadscenes(scene, times))
             {
                 cancelbenchmark();
                 conoutf(CON_WARN, "Could not allocate ray tracing comparison resources");

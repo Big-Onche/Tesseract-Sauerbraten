@@ -1,5 +1,6 @@
 #include "../../engine/engine.h"
 #include "internal.h"
+#include "../profiler.h"
 
 #include <chrono>
 #include <cstddef>
@@ -10,11 +11,17 @@ namespace renderer
     {
         static_assert(sizeof(Triangle) == 48 && offsetof(Triangle, surface) == 12 && offsetof(Triangle, surfacedata) == 28 &&
                           offsetof(Triangle, primitive) == 44, "Ray tracing triangle layout must match std430");
-        static_assert(sizeof(Shading) == 40 && sizeof(ShadingVertex) == 12, "Invalid ray tracing shading layout");
 
         static Storage world;
         static int consumers;
         static uint revision, requested = 1, submitted;
+        static uint geometryrevision, surfacerevision, modelrevision;
+        static int editmillis, retrymillis;
+        static bool uploadfailed;
+        static std::unique_ptr<Update> published, pending;
+        static TopLevel toplevel;
+        static std::vector<Instance> residentinstances;
+        static SDL_Thread *updateworker;
         static GLint64EXT blocklimit;
         static bool checkedlimits, worldvalid;
         static SurfaceData readsurface;
@@ -29,7 +36,8 @@ namespace renderer
         bool supported()
         {
             if(glcomputeversion < 430 || !hasSSBO || !glBindBufferBase_ || !glGetInteger64v_ ||
-               !glGenBuffers_ || !glDeleteBuffers_ || !glBindBuffer_ || !glBufferData_) return false;
+               !glGenBuffers_ || !glDeleteBuffers_ || !glBindBuffer_ || !glBufferData_ || !glUniform1ui_ || !glGetUniformLocation_ ||
+               !arenasupported()) return false;
             if(!checkedlimits)
             {
                 GLint bindings = 0, blocks = 0;
@@ -49,8 +57,28 @@ namespace renderer
 
         bool upload(const Scene &scene, int layout, Storage &target, double *elapsed)
         {
-            const LayoutData &data = scene.layouts[layout];
-            const size_t nodebytes = data.words.size()*sizeof(uint), trianglebytes = scene.triangles.size()*sizeof(Triangle);
+            std::vector<uint> words = scene.layouts[layout].words;
+            std::vector<Triangle> triangles = scene.triangles;
+            std::map<const MeshData *, std::array<uint, 2>> addresses;
+            addresses.emplace(nullptr, std::array<uint, 2>{ 0, 0 });
+            for(const auto &model : scene.benchmarkmeshes)
+            {
+                const Scene &geometry = model->geometry;
+                const auto &meshwords = geometry.layouts[layout].words;
+                addresses.emplace(model.get(), std::array<uint, 2>{ uint(words.size()), uint(triangles.size()) });
+                words.insert(words.end(), meshwords.begin(), meshwords.end());
+                triangles.insert(triangles.end(), geometry.triangles.begin(), geometry.triangles.end());
+            }
+            std::vector<uint> records(1, uint(words.size()));
+            words.insert(words.end(), scene.benchmarkroot.words.begin(), scene.benchmarkroot.words.end());
+            for(const Instance &instance : scene.benchmarkinstances)
+            {
+                const auto &address = addresses.at(instance.mesh);
+                appendinstance(records, instance, address[0], address[1], 0);
+            }
+            const uint scenebase = uint(words.size());
+            words.insert(words.end(), records.begin(), records.end());
+            const size_t nodebytes = words.size()*sizeof(uint), trianglebytes = triangles.size()*sizeof(Triangle);
             if(!nodebytes || !trianglebytes || nodebytes > size_t(blocklimit) || trianglebytes > size_t(blocklimit))
             {
                 conoutf(CON_WARN, "Ray tracing scene exceeds the shader storage block limit or is empty");
@@ -67,9 +95,9 @@ namespace renderer
             Storage replacement;
             glGenBuffers_(BUFFER_COUNT, replacement.buffers);
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, replacement.buffers[0]);
-            glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(nodebytes), data.words.data(), GL_STATIC_DRAW);
+            glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(nodebytes), words.data(), GL_STATIC_DRAW);
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, replacement.buffers[1]);
-            glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(trianglebytes), scene.triangles.data(), GL_STATIC_DRAW);
+            glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(trianglebytes), triangles.data(), GL_STATIC_DRAW);
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(previous));
             if(glGetError() != GL_NO_ERROR)
             {
@@ -77,6 +105,7 @@ namespace renderer
                 conoutf(CON_WARN, "Could not upload ray tracing world geometry");
                 return false;
             }
+            replacement.scenebase = scenebase;
             replacement.bytes = nodebytes + trianglebytes;
             release(target);
             target = replacement;
@@ -93,6 +122,8 @@ namespace renderer
         static void invalidate()
         {
             ++requested;
+            editmillis = totalmillis;
+            if(pending) pending->cancelled.store(true, std::memory_order_relaxed);
             if(job) job->cancelled.store(true, std::memory_order_relaxed);
             std::vector<Ray>().swap(comparisonrays);
             cancelbenchmark();
@@ -102,18 +133,34 @@ namespace renderer
         {
             if(readsurface == read) return;
             readsurface = read;
+            ++surfacerevision;
             invalidate();
         }
 
-        void worldchanged()
+        void instanceschanged()
         {
             invalidate();
         }
 
-        void worldready()
+        void modelschanged()
         {
+            ++modelrevision;
+            invalidate();
+        }
+
+        bool trackingmodels()
+        {
+            return worldvalid && (consumers & (SURFACE_QUERIES | SURFACE_DEBUG));
+        }
+
+        void worldready(bool authoredchanged)
+        {
+            if(authoredchanged || !worldvalid)
+            {
+                ++geometryrevision;
+                invalidate();
+            }
             worldvalid = true;
-            worldchanged();
         }
 
         void mapchanged()
@@ -121,6 +168,16 @@ namespace renderer
             worldvalid = false;
             invalidate();
             release(world);
+            releasearena();
+            resetupdateprofile();
+            clearinstances();
+            published.reset();
+            residentinstances.clear();
+            toplevel = {};
+            retrymillis = 0;
+            uploadfailed = false;
+            releasematerials();
+            releasedebug();
         }
 
         bool benchmarkbusy()
@@ -140,9 +197,73 @@ namespace renderer
         {
             Scene &scene = *static_cast<Scene *>(data);
             extractworld(scene);
-            if(!scene.cancelled.load(std::memory_order_relaxed) && !scene.triangles.empty()) buildbvh(scene);
+            if(!scene.cancelled.load(std::memory_order_relaxed) && !scene.triangles.empty())
+            {
+                buildbvh(scene);
+                if(!scene.cancelled.load(std::memory_order_relaxed)) buildcomparison(scene);
+            }
             scene.done.store(true, std::memory_order_release);
             return 0;
+        }
+
+        static int SDLCALL buildpartial(void *data)
+        {
+            Update &update = *static_cast<Update *>(data);
+            for(const auto &mesh : update.dirty)
+            {
+                if(update.cancelled.load(std::memory_order_relaxed)) break;
+                auto previous = update.previous.find(mesh.get());
+                buildmesh(*mesh, previous == update.previous.end() ? NULL : previous->second.get(), update);
+            }
+            update.done.store(true, std::memory_order_release);
+            return 0;
+        }
+
+        static bool sameinstance(const Instance &a, const Instance &b)
+        {
+            return a.mesh == b.mesh && a.id == b.id && a.mask == b.mask && !memcmp(a.forward, b.forward, sizeof(a.forward));
+        }
+
+        static bool publish(Update &scene, bool built)
+        {
+            snapshotinstances(scene, false);
+            if(built && scene.generation != requested) return false;
+            const bool cachechanged = built && (published->models != scene.models || published->poses != scene.poses);
+            if(!cachechanged && !uploadfailed && residentinstances.size() == scene.instances.size() &&
+               std::equal(residentinstances.begin(), residentinstances.end(), scene.instances.begin(), sameinstance))
+            {
+                if(built) profileupdates(scene, &scene, false, false, 0, 0, 0);
+                return true;
+            }
+
+            using Clock = std::chrono::steady_clock;
+            auto start = Clock::now();
+            TopLevel next = toplevel;
+            bool refit = false, newroot = updatetlas(next, scene.instances, refit);
+            double tlasms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            start = Clock::now();
+            size_t uploaded = 0;
+            bool success;
+            {
+                profiling::Scope uploadprofile(profiling::RT_UPLOAD);
+                success = publishscene(scene, next, world, size_t(blocklimit), uploaded, newroot);
+            }
+            if(!success)
+            {
+                if(!uploadfailed) conoutf(CON_WARN, "Could not publish ray tracing scene. Retrying GPU allocation.");
+                uploadfailed = true;
+                retrymillis = totalmillis + 250;
+                return false;
+            }
+            uploadfailed = false;
+            retrymillis = 0;
+            toplevel = std::move(next);
+            residentinstances = scene.instances;
+            if(built) setsurfacematerials(scene.materials);
+            if(!++revision) ++revision;
+            double uploadms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            profileupdates(scene, built ? &scene : NULL, newroot, refit, tlasms, uploaded, uploadms);
+            return true;
         }
 
         static void service()
@@ -151,33 +272,79 @@ namespace renderer
             {
                 SDL_WaitThread(worker, NULL);
                 worker = NULL;
-                if(job->generation == requested && !job->cancelled.load(std::memory_order_relaxed))
-                {
-                    if(job->comparison) benchmarkready(*job);
-                    else if(job->triangles.empty()) release(world);
-                    else if(upload(*job, job->layout, world) && !++revision) ++revision;
-                }
+                if(job->generation == requested && !job->cancelled.load(std::memory_order_relaxed)) benchmarkready(*job);
                 delete job;
                 job = NULL;
             }
 
-            bool comparison = !comparisonrays.empty();
-            if(job || !worldvalid || mainmenu || (!comparison && ((!consumers && !ready()) || submitted == requested)) ||
-               !supported()) return;
-            job = new Scene;
-            job->generation = requested;
-            job->layout = rtbvhlayout;
-            job->comparison = comparison;
-            job->validate = comparison && comparisonvalidate;
-            if(comparison) job->rays.swap(comparisonrays);
-            else submitted = requested;
-            snapshotworld(*job, readsurface);
-            worker = SDL_CreateThread(buildscene, "world BVH", job);
-            if(!worker)
+            if(pending && pending->done.load(std::memory_order_acquire))
             {
-                conoutf(CON_WARN, "Could not start ray tracing worker");
-                delete job;
-                job = NULL;
+                if(updateworker) SDL_WaitThread(updateworker, NULL);
+                updateworker = NULL;
+                if(pending->cancelled.load(std::memory_order_relaxed) || pending->generation != requested)
+                {
+                    pending.reset();
+                    profilepending(0);
+                }
+                else if(totalmillis >= retrymillis && publish(*pending, true))
+                {
+                    submitted = pending->generation;
+                    pending->previous.clear();
+                    pending->dirty.clear();
+                    published = std::move(pending);
+                }
+            }
+
+            if(!worldvalid || mainmenu || !supported()) return;
+            if(published && (consumers || world.bytes) && (!uploadfailed || (!pending && totalmillis >= retrymillis))) publish(*published, false);
+            if(job || pending) return;
+            if(!comparisonrays.empty())
+            {
+                job = new Scene;
+                job->generation = requested;
+                job->layout = rtbvhlayout;
+                job->comparison = true;
+                job->validate = comparisonvalidate;
+                job->rays.swap(comparisonrays);
+                snapshotworld(*job, readsurface);
+                worker = SDL_CreateThread(buildscene, "RT comparison", job);
+                if(!worker)
+                {
+                    conoutf(CON_WARN, "Could not start ray tracing comparison worker");
+                    delete job;
+                    job = NULL;
+                }
+                return;
+            }
+
+            if((!consumers && !published) || (submitted == requested && published && !instancesneedbuild(*published)) ||
+               (published && submitted != requested && totalmillis - editmillis < 35) || totalmillis < retrymillis) return;
+
+            auto start = std::chrono::steady_clock::now();
+            if(!published) published = std::make_unique<Update>();
+            pending = std::make_unique<Update>();
+            pending->generation = requested;
+            pending->layout = rtbvhlayout;
+            pending->geometryrevision = geometryrevision;
+            pending->surfacerevision = surfacerevision;
+            pending->modelrevision = modelrevision;
+            pending->reuseworld = published->layout == rtbvhlayout && published->surfacerevision == surfacerevision;
+            pending->reusemodels = published->layout == rtbvhlayout && published->modelrevision == modelrevision;
+            snapshotupdate(*pending, *published, readsurface);
+            snapshotinstances(*pending, true);
+            profilepending(uint(pending->dirty.size()));
+            pending->extractionms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            if(pending->dirty.empty()) pending->done.store(true, std::memory_order_release);
+            else
+            {
+                updateworker = SDL_CreateThread(buildpartial, "RT BLAS update", pending.get());
+                if(!updateworker)
+                {
+                    conoutf(CON_WARN, "Could not start ray tracing update worker");
+                    retrymillis = totalmillis + 250;
+                    pending.reset();
+                    profilepending(0);
+                }
             }
         }
 
@@ -202,6 +369,9 @@ namespace renderer
                 job = NULL;
                 worker = NULL;
             }
+            if(updateworker) SDL_WaitThread(updateworker, NULL);
+            updateworker = NULL;
+            pending.reset();
             consumers = 0;
             checkedlimits = false;
             blocklimit = 0;
@@ -210,7 +380,7 @@ namespace renderer
 
         bool ready()
         {
-            return world.bytes != 0;
+            return world.bytes != 0 && !uploadfailed;
         }
 
         unsigned int generation()
@@ -223,10 +393,16 @@ namespace renderer
             return world.bytes;
         }
 
-        void bindscene()
+        void bindscene(int scenelocation)
         {
             ASSERT(ready());
-            bind(world);
+            if(scenelocation < 0)
+            {
+                GLint program = 0;
+                glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+                if(program) scenelocation = glGetUniformLocation_(GLuint(program), "rtSceneBase");
+            }
+            bind(world, scenelocation);
         }
     }
 }

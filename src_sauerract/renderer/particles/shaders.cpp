@@ -262,6 +262,7 @@ namespace renderer
                 { programs.kernels[SIMULATE], "collisionViewport", programs.uniforms.collisionviewport },
                 { programs.kernels[SIMULATE], "collisionDepthScale", programs.uniforms.collisiondepthscale },
                 { programs.kernels[SIMULATE], "collisionDepthMode", programs.uniforms.collisiondepthmode },
+                { programs.kernels[SIMULATE], "rtSceneBase", programs.uniforms.collisionscenebase },
                 { programs.kernels[DRAW_COMMANDS], "legacyLimit", programs.uniforms.legacylimit },
                 { programs.kernels[DRAW_COMMANDS], "fewLimit", programs.uniforms.fewlimit },
                 { programs.kernels[DRAW_COMMANDS], "sortBatches", programs.uniforms.sortbatches },

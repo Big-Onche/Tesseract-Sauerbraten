@@ -342,7 +342,7 @@ void mapmodel(char *name)
     mapmodelinfo &mmi = mapmodels.add();
     copystring(mmi.name, name);
     mmi.m = mmi.collide = NULL;
-    renderer::raytracing::worldchanged();
+    renderer::raytracing::modelschanged();
 }
 
 void mapmodelcompat(int* rad, int* h, int* tex, char* name, char* shadow)
@@ -356,7 +356,7 @@ void mapmodelreset(int *n)
     int count = clamp(*n, 0, mapmodels.length());
     if(count == mapmodels.length()) return;
     mapmodels.shrink(count);
-    renderer::raytracing::worldchanged();
+    renderer::raytracing::modelschanged();
 }
 
 const char *mapmodelname(int i) { return mapmodels.inrange(i) ? mapmodels[i].name : NULL; }
@@ -509,7 +509,7 @@ void clearmodel(char *name)
     models.remove(name);
     m->cleanup();
     delete m;
-    renderer::raytracing::worldchanged();
+    renderer::raytracing::modelschanged();
     conoutf("cleared model %s", name);
 }
 
@@ -533,6 +533,7 @@ struct batchedmodel
         int culled;
     };
     dynent *d;
+    const extentity *mapentity;
     int next;
 };
 struct modelbatch
@@ -602,7 +603,9 @@ static inline void renderbatchedmodel(model *m, const batchedmodel &b)
         if(b.flags&MDL_FULLBRIGHT) anim |= ANIM_FULLBRIGHT;
     }
 
+    if(b.mapentity) renderer::raytracing::setmappose(b.mapentity);
     m->render(anim, b.basetime, b.basetime2, b.pos, b.yaw, b.pitch, b.roll, b.d, a, b.sizescale, b.colorscale);
+    if(b.mapentity) renderer::raytracing::setmappose(NULL);
 }
 
 VAR(maxmodelradiusdistance, 10, 200, 1000);
@@ -1004,7 +1007,8 @@ void clearbatchedmapmodels()
     }
 }
 
-void rendermapmodel(int idx, int anim, const vec &o, float yaw, float pitch, float roll, int flags, int basetime, float size)
+void rendermapmodel(int idx, int anim, const vec &o, float yaw, float pitch, float roll, int flags, int basetime, float size,
+                    const extentity *entity)
 {
     if(!mapmodels.inrange(idx)) return;
     mapmodelinfo &mmi = mapmodels[idx];
@@ -1046,6 +1050,7 @@ void rendermapmodel(int idx, int anim, const vec &o, float yaw, float pitch, flo
     b.flags = flags | MDL_MAPMODEL;
     b.visible = visible;
     b.d = NULL;
+    b.mapentity = entity;
     b.attached = -1;
 
     if(!shadowmapping && drawtex != DRAWTEX_MINIMAP && m->alphablended())
@@ -1099,6 +1104,26 @@ void rendermodel(const char *mdl, int anim, const vec &o, float yaw, float pitch
     center.add(o);
 hasboundbox:
     radius *= size;
+    if(d && !(flags & (MDL_NORENDER | MDL_NOBATCH)))
+    {
+        using namespace renderer::raytracing;
+        const ragdolldata *ragdoll = d->ragdoll;
+        if(ragdoll && !ragdoll->skel->tris.empty())
+        {
+            trackmodel(d, *m, ragdoll->center, 0, 0, 0, vec(1, 1, 1), RAGDOLL);
+            if(beginragdoll(d))
+            {
+                loopv(ragdoll->skel->verts) ragdollvertex(ragdoll->verts[i].pos);
+                loopv(ragdoll->skel->tris)
+                {
+                    const ragdollskel::tri &triangle = ragdoll->skel->tris[i];
+                    ragdolltriangle(triangle.vert[0], triangle.vert[1], triangle.vert[2]);
+                }
+                endpose();
+            }
+        }
+        else trackmodel(d, *m, o, yaw, pitch, roll, vec(size, size, size), m->deforms() ? CHARACTER : DYNAMIC);
+    }
 
     if(flags&MDL_NORENDER) anim |= ANIM_NORENDER;
 
@@ -1156,6 +1181,7 @@ hasboundbox:
     b.flags = flags;
     b.visible = 0;
     b.d = d;
+    b.mapentity = NULL;
     b.attached = a ? modelattached.length() : -1;
     if(a) for(int i = 0;; i++) { modelattached.add(a[i]); if(!a[i].tag) break; }
     addbatchedmodel(m, b, batchedmodels.length()-1);

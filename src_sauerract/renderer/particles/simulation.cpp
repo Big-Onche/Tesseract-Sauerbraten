@@ -101,7 +101,8 @@ namespace renderer
             bool timed = begincollisiontiming();
             {
                 ProfileGPU profile(PROFILE_SIMULATE);
-                if(environment.collisionmodes & COLLISION_WORLD) raytracing::dispatchindirect();
+                if(environment.collisionmodes & COLLISION_WORLD)
+                    raytracing::dispatchindirect(0, programs.uniforms.collisionscenebase);
                 else glDispatchComputeIndirect_(0);
                 if(profilecollecting) profilecountdispatch();
             }

@@ -227,11 +227,17 @@
 		<Unit filename="../renderer/profiler.h" />
 		<Unit filename="../renderer/raytracing/benchmark.cpp" />
 		<Unit filename="../renderer/raytracing/bvh.cpp" />
+		<Unit filename="../renderer/raytracing/blas.cpp" />
+		<Unit filename="../renderer/raytracing/debug.cpp" />
 		<Unit filename="../renderer/raytracing/dispatch.cpp" />
 		<Unit filename="../renderer/raytracing/internal.h" />
+		<Unit filename="../renderer/raytracing/materials.cpp" />
 		<Unit filename="../renderer/raytracing/raytracing.cpp" />
 		<Unit filename="../renderer/raytracing/raytracing.h" />
 		<Unit filename="../renderer/raytracing/scene.cpp" />
+		<Unit filename="../renderer/raytracing/profiling.cpp" />
+		<Unit filename="../renderer/raytracing/updates.cpp" />
+		<Unit filename="../renderer/raytracing/tlas.cpp" />
 		<Unit filename="../renderer/renderer.cpp" />
 		<Unit filename="../renderer/renderer.h" />
 		<Unit filename="../renderer/skylight.cpp" />

@@ -37,6 +37,14 @@ struct BIH
 
     enum { MESH_RENDER = 1<<1, MESH_NOCLIP = 1<<2, MESH_ALPHA = 1<<3, MESH_COLLIDE = 1<<4, MESH_CULLFACE = 1<<5 };
 
+    struct surface
+    {
+        Texture *diffuse, *normal, *masks, *decal;
+        vec color;
+        vec2 scroll;
+        float cutoff, spec, gloss, glow, glowdelta, glowpulse, fullbright;
+    };
+
     struct mesh
     {
         enum { MAXTRIS = 1<<14 };
@@ -53,6 +61,8 @@ struct BIH
         int posstride, tcstride;
         const uchar *normal = NULL;
         Texture *tex;
+        const void *skin = NULL;
+        surface (*readsurface)(const void *) = NULL;
         int flags;
         vec bbmin, bbmax;
 

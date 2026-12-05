@@ -1,6 +1,10 @@
 #ifndef SAUERRACT_RENDERER_RAYTRACING_H
 #define SAUERRACT_RENDERER_RAYTRACING_H
 
+struct vec;
+struct vec2;
+struct model;
+
 namespace renderer
 {
     namespace raytracing
@@ -8,21 +12,47 @@ namespace renderer
         enum
         {
             NODE_BINDING = 8, TRIANGLE_BINDING, BINDING_COUNT,
-            BUFFER_COUNT = 2
+            BUFFER_COUNT = 2,
+            MATERIAL_BINDING = BINDING_COUNT, MATERIAL_BINDING_COUNT,
+            MATERIAL_TEXTURE_UNITS = 16
         };
 
         enum Consumer
         {
-            PARTICLE_COLLISIONS = 1 << 0
+            PARTICLE_COLLISIONS = 1 << 0,
+            SURFACE_QUERIES = 1 << 1,
+            SURFACE_DEBUG = 1 << 2
         };
+
+        enum Visibility
+        {
+            WORLD = 1u << 0, STATIC_MODEL = 1u << 1, DYNAMIC = 1u << 2, CHARACTER = 1u << 3,
+            RAGDOLL = 1u << 4, BOUNCER = 1u << 5, PARTICLE_VISIBLE = WORLD | STATIC_MODEL
+        };
+
+        void begininstances();
+        void endinstances();
+        void trackmodel(const void *key, model &m, const vec &origin, float yaw, float pitch, float roll, const vec &scale,
+                        unsigned int mask);
+
+        void trackmodel(const void *key, const char *name, const vec &origin, float yaw, float pitch, float roll, float scale, unsigned int mask);
+        void setmappose(const void *key);
+        int beginpose(const void *key, model &m);
+        void beginposemesh(const void *triangles);
+        void posevertex(const vec &position, const vec &normal, const vec2 &uv);
+        void endpose();
+        bool beginragdoll(const void *key);
+        void ragdollvertex(const vec &position);
+        void ragdolltriangle(unsigned int a, unsigned int b, unsigned int c);
 
         using SurfaceData = unsigned int (*)(unsigned int surface);
 
         bool supported();
         void require(Consumer consumer, bool enabled);
         void setsurfacedata(SurfaceData read);
-        void worldchanged();
-        void worldready();
+        void instanceschanged();
+        void modelschanged();
+        void worldready(bool authoredchanged);
         void mapchanged();
         void update();
         void cleanup();
@@ -33,8 +63,17 @@ namespace renderer
         unsigned int generation();
         unsigned long long bytes();
         // The caller supplies the compute program and manages bindings and synchronization.
-        void bindscene();
-        void dispatchindirect(unsigned int offset = 0);
+        void bindscene(int scenelocation = -1);
+        void dispatchindirect(unsigned int offset = 0, int scenelocation = -1);
+
+        // Call once before dispatching a material query. A zero return means the scene is unavailable.
+        // Each batch covers disjoint primitives. Reduce closest distances or OR visibility across batches.
+        // Bind the query program first. Binding a batch modifies units 0-15, including their sampler objects.
+        unsigned int preparematerials();
+        void bindmaterialbatch(unsigned int program, unsigned int batch);
+        unsigned long long materialbytes();
+        bool debugview();
+        const char *profilesummary();
     }
 }
 

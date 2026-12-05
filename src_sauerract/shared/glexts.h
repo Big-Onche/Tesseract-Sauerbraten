@@ -854,6 +854,23 @@ extern PFNGLMEMORYBARRIERPROC glMemoryBarrier_;
 #define GL_MAX_COMPUTE_WORK_GROUP_SIZE        0x91BF
 #endif
 
+#ifndef GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS
+#define GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS 0x91BC
+#endif
+
+#ifndef GL_IMAGE_BINDING_NAME
+#define GL_IMAGE_BINDING_NAME              0x8F3A
+#define GL_IMAGE_BINDING_LEVEL             0x8F3B
+#define GL_IMAGE_BINDING_LAYERED           0x8F3C
+#define GL_IMAGE_BINDING_LAYER             0x8F3D
+#define GL_IMAGE_BINDING_ACCESS            0x8F3E
+#define GL_IMAGE_BINDING_FORMAT            0x906E
+#endif
+
+#ifndef GL_SAMPLER_BINDING
+#define GL_SAMPLER_BINDING                 0x8919
+#endif
+
 #ifndef GL_SHADER_STORAGE_BUFFER
 #define GL_SHADER_STORAGE_BUFFER              0x90D2
 #define GL_SHADER_STORAGE_BUFFER_BINDING      0x90D3

@@ -3699,10 +3699,11 @@ void reloadtex(char *name)
     }
     else
     {
-        if(t->xs != oldtex.xs || t->ys != oldtex.ys || !renderer::hmm::reloadheightmap(t))
+        const bool resized = t->xs != oldtex.xs || t->ys != oldtex.ys;
+        if(resized || !renderer::hmm::reloadheightmap(t))
         {
             renderer::hmm::invalidate();
-            allchanged();
+            allchanged(false, false);
         }
     }
 }

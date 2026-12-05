@@ -5,13 +5,19 @@
 
 #include <atomic>
 #include <vector>
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <tuple>
 
 namespace renderer
 {
     namespace raytracing
     {
         enum Layout { BINARY, CWBVH, LAYOUT_COUNT };
-        enum { RT_WORKLOADS = 5, RT_RAYS_PER_WORKLOAD = 8192 };
+        enum { RT_WORKLOADS = 5, RT_RAYS_PER_WORKLOAD = 8192, RT_VALIDATION_PROBES = 8 };
 
         struct Triangle
         {
@@ -23,21 +29,23 @@ namespace renderer
             uint primitive;
         };
 
-        struct ShadingVertex
-        {
-            vec2 uv;
-            uint normal;
-        };
-
         struct Shading
         {
-            ShadingVertex vertices[3];
-            uint alternate;
+            uint normals[3];
+            uint material;
+            vec2 uv[3];
+        };
+
+        struct MaterialSource
+        {
+            uint surface;
+            int mesh;
+            std::string name;
         };
 
         struct SourceBatch
         {
-            uint first, count, surface, surfacedata, alternate;
+            uint first, count, surface, surfacedata, material, alternate;
         };
 
         struct SourceMesh
@@ -47,6 +55,7 @@ namespace renderer
             std::vector<SourceBatch> batches;
             uint base = 0;
             bool flat = false, flippednormals = false;
+            int modelmesh = -1;
         };
 
         struct Ray
@@ -55,12 +64,15 @@ namespace renderer
             float minimum;
             vec direction;
             float maximum;
+            uint mask = 63u, exclude = ~0u;
+            uint padding[2] = {};
         };
 
         struct Hit
         {
             float distance, u, v;
             uint primitive;
+            uint instance = 1u, padding[3] = {};
         };
 
         struct LayoutData
@@ -70,33 +82,113 @@ namespace renderer
             double conversionms = 0;
         };
 
+        struct MeshData;
+
+        // Row-major affine transforms. Keep the two directions together for shader reconstruction.
+        struct Instance
+        {
+            float forward[12], inverse[12];
+            uint id, mask;
+            MeshData *mesh;
+        };
+
         struct Scene
         {
             std::atomic<bool> cancelled{false}, done{false};
             std::vector<SourceMesh> source;
             std::vector<Triangle> triangles;
             std::vector<Shading> shading;
+            std::vector<MaterialSource> materials;
             std::vector<Ray> rays;
             std::vector<Hit> reference;
-            LayoutData layouts[LAYOUT_COUNT];
+            LayoutData layouts[LAYOUT_COUNT], benchmarkroot;
+            std::vector<std::shared_ptr<MeshData>> benchmarkmeshes;
+            std::vector<Instance> benchmarkinstances;
             uint generation = 0;
             int layout = BINARY;
-            bool comparison = false, validate = false;
+            bool comparison = false, validate = false, canonical = false, deformable = false;
             double buildms = 0;
+        };
+
+        using ChunkKey = std::array<int, 4>;
+
+        struct MeshData
+        {
+            Scene geometry;
+            vec lo, hi;
+            int posetime = 0;
+            double quality = 0;
+        };
+
+        struct Chunk
+        {
+            std::vector<uint64_t> arrays;
+            std::shared_ptr<MeshData> mesh;
+        };
+
+        struct Update
+        {
+            std::map<ChunkKey, Chunk> chunks;
+            std::map<std::string, std::shared_ptr<MeshData>> models;
+            std::map<uint, std::shared_ptr<MeshData>> poses;
+            std::vector<Instance> instances;
+            std::vector<MaterialSource> materials;
+            std::vector<std::shared_ptr<MeshData>> dirty;
+            std::map<MeshData *, std::shared_ptr<MeshData>> previous;
+            uint generation = 0, geometryrevision = 0, surfacerevision = 0, modelrevision = 0;
+            int layout = BINARY;
+            bool reuseworld = false, reusemodels = false;
+            double extractionms = 0, buildms = 0, refitms = 0;
+            uint rebuilds = 0, refits = 0;
+            std::atomic<bool> cancelled{false}, done{false};
+        };
+
+        struct TopLevel
+        {
+            LayoutData data;
+            std::vector<uint> ids, masks;
+            std::vector<std::array<float, 6>> bounds;
+            double quality = 0;
         };
 
         struct Storage
         {
             GLuint buffers[BUFFER_COUNT] = {};
+            uint scenebase = 0;
             size_t bytes = 0;
         };
+
+        void snapshotupdate(Update &update, const Update &published, SurfaceData surfacedata);
+        void snapshotinstances(Update &update, bool create);
+        bool instancesneedbuild(const Update &update);
+        bool trackingmodels();
+        uint materialindex(std::vector<MaterialSource> &materials, uint surface, int mesh, const char *name = NULL);
+        void extractmodel(Scene &scene, model &m, std::vector<MaterialSource> &materials);
+        void buildmesh(MeshData &mesh, const MeshData *previous, Update &update);
+        double refitbinary(LayoutData &data, const std::vector<std::array<float, 6>> &bounds);
+        bool buildtlas(LayoutData &data, const std::vector<std::array<float, 6>> &bounds);
+        bool updatetlas(TopLevel &tree, const std::vector<Instance> &instances, bool &refit);
+        Instance makeinstance(MeshData &mesh, uint id, uint mask, const vec &origin, float yaw, float pitch, float roll, const vec &scale);
+        void clearinstances();
+        void appendinstance(std::vector<uint> &records, const Instance &instance, uint nodes, uint triangles, uint shading);
+        bool publishscene(const Update &update, const TopLevel &tree, Storage &target, size_t limit, size_t &uploaded, bool newroot);
+        bool arenasupported();
+        void releasearena();
+        void profilepending(uint dirty);
+        void resetupdateprofile();
+        void profileupdates(const Update &scene, const Update *built, bool toplevel, bool refit, double tlasms, size_t uploaded, double uploadms);
 
         void snapshotworld(Scene &scene, SurfaceData surfacedata);
         void extractworld(Scene &scene);
         void buildbvh(Scene &scene);
-        void bind(const Storage &storage);
+        void packshading(LayoutData &data, const std::vector<Shading> &shading);
+        void buildcomparison(Scene &scene);
+        void bind(const Storage &storage, int scenelocation);
         bool upload(const Scene &scene, int layout, Storage &target, double *elapsed = NULL);
         void release(Storage &storage);
+        void setsurfacematerials(const std::vector<MaterialSource> &sources);
+        void releasematerials();
+        void releasedebug();
 
         void startbenchmark(bool validate);
         void benchmarkready(Scene &scene);

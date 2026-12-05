@@ -125,7 +125,13 @@ CLIENT_OBJS= \
 	renderer/impactfx.o \
 	renderer/raytracing/raytracing.o \
 	renderer/raytracing/bvh.o \
+	renderer/raytracing/blas.o \
 	renderer/raytracing/scene.o \
+	renderer/raytracing/profiling.o \
+	renderer/raytracing/updates.o \
+	renderer/raytracing/tlas.o \
+	renderer/raytracing/materials.o \
+	renderer/raytracing/debug.o \
 	renderer/raytracing/dispatch.o \
 	renderer/raytracing/benchmark.o \
 	renderer/particles/collisionmaterials.o \
@@ -555,6 +561,7 @@ ifeq ($(PLATFORM),LINUX)
 renderer/raytracing/bvh.o: CXXFLAGS += -pthread
 endif
 renderer/raytracing/scene.o: renderer/hmm.h
+renderer/raytracing/materials.o: renderer/renderer.h
 renderer/raytracing/benchmark.o: renderer/profiler.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h

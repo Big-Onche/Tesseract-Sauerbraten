@@ -3066,10 +3066,10 @@ void gl_setupframe(bool force)
 
 void gl_drawframe()
 {
-    renderer::raytracing::update();
     synctimers();
     if(renderer::profiling::renderprofiler) renderer::profiling::beginframe(!mainmenu);
     else if(renderer::profiling::sessionactive) renderer::profiling::cleanup();
+    renderer::raytracing::update();
     // Advance once per displayed frame so every lighting pass shares the same bounded PCSS seed.
     static uint shadowframe = 0;
     GLOBALPARAMF(localpcssframe, float(shadowframe++ & 4095));

@@ -3,6 +3,7 @@
 #include "../renderer/hmm.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/cortao.h"
+#include "../renderer/raytracing/raytracing.h"
 #include "../renderer/renderer.h"
 #include "../renderer/skylight.h"
 #include "../renderer/volumetrics.h"
@@ -4882,7 +4883,9 @@ void workinoq()
 
     if(drawtex) return;
 
+    renderer::raytracing::begininstances();
     game::rendergame();
+    renderer::raytracing::endinstances();
 
     if(shouldworkinoq())
     {
@@ -5363,6 +5366,7 @@ void setuplights()
 
 bool debuglights()
 {
+    if(renderer::raytracing::debugview()) return true;
     if(renderer::cortao::debugenabled()) viewao();
     else if(debugshadowatlas) viewshadowatlas();
     else if(debugao) viewao();

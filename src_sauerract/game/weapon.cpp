@@ -1,5 +1,6 @@
 // weapon.cpp: all shooting and effects code, projectile management
 #include "game.h"
+#include "../renderer/raytracing/raytracing.h"
 #include "../renderer/impactfx.h"
 
 namespace game
@@ -1044,13 +1045,13 @@ namespace game
                 bnc.lastyaw = yaw;
             }
             pitch = -bnc.roll;
-            if(bnc.bouncetype==BNC_GRENADE)
-                rendermodel("projectiles/grenade", ANIM_MAPMODEL|ANIM_LOOP, pos, yaw, pitch, 0, MDL_CULL_VFC|MDL_CULL_OCCLUDED);
+            const char *mdl = NULL;
+            int cull = MDL_CULL_VFC | MDL_CULL_OCCLUDED;
+            float fade = 1;
+            if(bnc.bouncetype == BNC_GRENADE) mdl = "projectiles/grenade";
             else
             {
-                const char *mdl = NULL;
-                int cull = MDL_CULL_VFC|MDL_CULL_DIST|MDL_CULL_OCCLUDED;
-                float fade = 1;
+                cull |= MDL_CULL_DIST;
                 if(bnc.lifetime < 250) fade = bnc.lifetime/250.0f;
                 switch(bnc.bouncetype)
                 {
@@ -1059,8 +1060,9 @@ namespace game
                     case BNC_BARRELDEBRIS: mdl = barreldebrisnames[bnc.variant]; break;
                     default: continue;
                 }
-                rendermodel(mdl, ANIM_MAPMODEL|ANIM_LOOP, pos, yaw, pitch, 0, cull, NULL, NULL, 0, 0, fade);
             }
+            renderer::raytracing::trackmodel(&bnc, mdl, pos, yaw, pitch, 0, fade, renderer::raytracing::BOUNCER);
+            rendermodel(mdl, ANIM_MAPMODEL | ANIM_LOOP, pos, yaw, pitch, 0, cull, NULL, NULL, 0, 0, fade);
         }
     }
 

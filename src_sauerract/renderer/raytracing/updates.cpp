@@ -1,0 +1,338 @@
+#include "../../engine/engine.h"
+#include "internal.h"
+
+#include <iterator>
+
+namespace renderer
+{
+    namespace raytracing
+    {
+        struct Range
+        {
+            size_t offset = 0, bytes = 0;
+        };
+
+        struct Arena
+        {
+            size_t capacity = 0, end = 0;
+            std::map<size_t, size_t> free;
+        };
+
+        struct Allocation
+        {
+            Range nodes, shading, triangles;
+        };
+
+        struct Retired
+        {
+            GLsync fence;
+            std::vector<Range> ranges[2];
+        };
+
+        static Arena arenas[2];
+        static std::map<MeshData *, Allocation> allocations;
+        static Range toplevel, descriptors;
+        static std::vector<Retired> retired;
+        static PFNGLFENCESYNCPROC fencesync;
+        static PFNGLCLIENTWAITSYNCPROC pollsync;
+        static PFNGLDELETESYNCPROC deletesync;
+        static bool capacityfailed;
+
+        bool arenasupported()
+        {
+            if(!fencesync)
+            {
+                fencesync = reinterpret_cast<PFNGLFENCESYNCPROC>(SDL_GL_GetProcAddress("glFenceSync"));
+                pollsync = reinterpret_cast<PFNGLCLIENTWAITSYNCPROC>(SDL_GL_GetProcAddress("glClientWaitSync"));
+                deletesync = reinterpret_cast<PFNGLDELETESYNCPROC>(SDL_GL_GetProcAddress("glDeleteSync"));
+            }
+            return fencesync && pollsync && deletesync && glBufferSubData_ && glCopyBufferSubData_;
+        }
+
+        static void recycle(Arena &arena, Range range)
+        {
+            if(!range.bytes) return;
+            auto next = arena.free.lower_bound(range.offset);
+            if(next != arena.free.begin())
+            {
+                auto previous = std::prev(next);
+                if(previous->first + previous->second == range.offset)
+                {
+                    range.offset = previous->first;
+                    range.bytes += previous->second;
+                    arena.free.erase(previous);
+                }
+            }
+            if(next != arena.free.end() && range.offset + range.bytes == next->first)
+            {
+                range.bytes += next->second;
+                arena.free.erase(next);
+            }
+            if(range.offset + range.bytes == arena.end) arena.end = range.offset;
+            else arena.free.emplace(range.offset, range.bytes);
+        }
+
+        static void collect()
+        {
+            for(auto i = retired.begin(); i != retired.end();)
+            {
+                GLenum status = i->fence ? pollsync(i->fence, 0, 0) : GL_WAIT_FAILED;
+                if(status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
+                {
+                    ++i;
+                    continue;
+                }
+                deletesync(i->fence);
+                for(int arena = 0; arena < 2; ++arena)
+                    for(Range range : i->ranges[arena]) recycle(arenas[arena], range);
+                i = retired.erase(i);
+            }
+        }
+
+        static bool reserve(Arena &arena, GLuint &buffer, size_t required, size_t limit)
+        {
+            if(required <= arena.capacity) return true;
+            if(required > limit)
+            {
+                capacityfailed = true;
+                return false;
+            }
+            size_t capacity = min(limit, max(required, max(size_t(65536), arena.capacity + arena.capacity/2)));
+            GLuint replacement = 0;
+            glGenBuffers_(1, &replacement);
+            glBindBuffer_(GL_COPY_WRITE_BUFFER, replacement);
+            glBufferData_(GL_COPY_WRITE_BUFFER, GLsizeiptr(capacity), NULL, GL_DYNAMIC_DRAW);
+            if(buffer)
+            {
+                glBindBuffer_(GL_COPY_READ_BUFFER, buffer);
+                glCopyBufferSubData_(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, GLsizeiptr(arena.capacity));
+            }
+            if(glGetError() != GL_NO_ERROR)
+            {
+                glDeleteBuffers_(1, &replacement);
+                return false;
+            }
+            if(buffer) glDeleteBuffers_(1, &buffer);
+            buffer = replacement;
+            arena.capacity = capacity;
+            return true;
+        }
+
+        static bool write(Storage &storage, int index, Range &range, const void *data, size_t bytes, size_t limit, size_t &uploaded)
+        {
+            if(!bytes) return true;
+            Arena &arena = arenas[index];
+            auto slot = arena.free.begin();
+            while(slot != arena.free.end() && slot->second < bytes) ++slot;
+            if(slot == arena.free.end())
+            {
+                if(!reserve(arena, storage.buffers[index], arena.end + bytes, limit)) return false;
+                range = { arena.end, bytes };
+                arena.end += bytes;
+            }
+            else
+            {
+                range = { slot->first, bytes };
+                size_t remaining = slot->second - bytes;
+                arena.free.erase(slot);
+                if(remaining) arena.free.emplace(range.offset + bytes, remaining);
+            }
+            glBindBuffer_(GL_COPY_WRITE_BUFFER, storage.buffers[index]);
+            glBufferSubData_(GL_COPY_WRITE_BUFFER, GLintptr(range.offset), GLsizeiptr(bytes), data);
+            uploaded += bytes;
+            return glGetError() == GL_NO_ERROR;
+        }
+
+        static bool uploadmesh(const Update &update, Storage &storage, MeshData &mesh, Allocation &allocation, size_t limit, size_t &uploaded)
+        {
+            const Scene &geometry = mesh.geometry;
+            const auto &words = geometry.layouts[geometry.layout].words;
+            const size_t split = words[3], shading = words.size() - split;
+            auto prior = update.previous.find(&mesh);
+            if(prior != update.previous.end())
+            {
+                const auto resident = allocations.find(prior->second.get());
+                if(resident != allocations.end())
+                {
+                    const Scene &old = prior->second->geometry;
+                    const auto &before = old.layouts[old.layout].words;
+                    if(before[3] == split && std::equal(words.begin(), words.begin() + split, before.begin()))
+                        allocation.nodes = resident->second.nodes;
+                    if(before.size() - before[3] == shading && std::equal(words.begin() + split, words.end(), before.begin() + before[3]))
+                        allocation.shading = resident->second.shading;
+                    if(old.triangles.size() == geometry.triangles.size() &&
+                       !memcmp(old.triangles.data(), geometry.triangles.data(), geometry.triangles.size()*sizeof(Triangle)))
+                        allocation.triangles = resident->second.triangles;
+                }
+            }
+            return (allocation.nodes.bytes || write(storage, 0, allocation.nodes, words.data(), split*sizeof(uint), limit, uploaded)) &&
+                   (allocation.shading.bytes ||
+                    write(storage, 0, allocation.shading, words.data() + split, shading*sizeof(uint), limit, uploaded)) &&
+                   (allocation.triangles.bytes ||
+                    write(storage, 1, allocation.triangles, geometry.triangles.data(), geometry.triangles.size()*sizeof(Triangle), limit, uploaded));
+        }
+
+        static void ranges(const std::map<MeshData *, Allocation> &meshes, Range root, Range records, std::map<size_t, Range> (&used)[2])
+        {
+            if(root.bytes) used[0].emplace(root.offset, root);
+            if(records.bytes) used[0].emplace(records.offset, records);
+            for(const auto &entry : meshes)
+            {
+                const Allocation &a = entry.second;
+                if(a.nodes.bytes) used[0].emplace(a.nodes.offset, a.nodes);
+                if(a.shading.bytes) used[0].emplace(a.shading.offset, a.shading);
+                if(a.triangles.bytes) used[1].emplace(a.triangles.offset, a.triangles);
+            }
+        }
+
+        static void retire(const std::map<size_t, Range> (&before)[2], const std::map<size_t, Range> (&after)[2])
+        {
+            Retired batch = {};
+            for(int i = 0; i < 2; ++i)
+                for(const auto &entry : before[i])
+                    if(!after[i].count(entry.first)) batch.ranges[i].push_back(entry.second);
+            if(batch.ranges[0].empty() && batch.ranges[1].empty()) return;
+            batch.fence = fencesync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            retired.push_back(std::move(batch));
+        }
+
+        // A scene packet starts with the TLAS word address, followed by 32 words per instance.
+        void appendinstance(std::vector<uint> &records, const Instance &instance, uint nodes, uint triangles, uint shading)
+        {
+            const size_t start = records.size();
+            records.resize(start + 32);
+            uint *record = records.data() + start;
+            record[0] = nodes;
+            record[1] = triangles;
+            record[2] = shading;
+            record[3] = instance.id;
+            record[4] = instance.mask;
+            vec x(instance.forward[0], instance.forward[4], instance.forward[8]);
+            vec y(instance.forward[1], instance.forward[5], instance.forward[9]);
+            vec z(instance.forward[2], instance.forward[6], instance.forward[10]);
+            record[5] = vec().cross(x, y).dot(z) < 0;
+            memcpy(record + 8, instance.forward, sizeof(instance.forward));
+            memcpy(record + 20, instance.inverse, sizeof(instance.inverse));
+        }
+
+        static bool submit(const Update &update, const TopLevel &tree, Storage &target, size_t limit, size_t &uploaded, bool newroot)
+        {
+            capacityfailed = false;
+            collect();
+            std::map<MeshData *, Allocation> next;
+            Range root = newroot ? Range{} : toplevel;
+            const GLuint previousbuffers[] = { target.buffers[0], target.buffers[1] };
+            GLint previousread, previouswrite;
+            glGetIntegerv(GL_COPY_READ_BUFFER, &previousread);
+            glGetIntegerv(GL_COPY_WRITE_BUFFER, &previouswrite);
+            for(GLenum error; (error = glGetError()) != GL_NO_ERROR;)
+                if(glerr) glerror(__FILE__, __LINE__, error);
+
+            bool success = true;
+            for(const auto &entry : update.models)
+            {
+                // Keep shared rigid meshes resident even when no instance appears this frame.
+                auto found = allocations.find(entry.second.get());
+                if(found != allocations.end()) next.emplace(entry.second.get(), found->second);
+            }
+            std::vector<uint> records(1, ~0u);
+            for(const Instance &instance : update.instances)
+            {
+                auto found = next.try_emplace(instance.mesh);
+                if(found.second)
+                {
+                    auto old = allocations.find(instance.mesh);
+                    if(old != allocations.end()) found.first->second = old->second;
+                    else if(!uploadmesh(update, target, *instance.mesh, found.first->second, limit, uploaded))
+                    {
+                        success = false;
+                        break;
+                    }
+                }
+                const Allocation &allocation = found.first->second;
+                appendinstance(records, instance, uint(allocation.nodes.offset/sizeof(uint)),
+                               uint(allocation.triangles.offset/sizeof(Triangle)), uint(allocation.shading.offset/sizeof(uint)));
+            }
+            if(success && newroot)
+                success = write(target, 0, root, tree.data.words.data(), tree.data.words.size()*sizeof(uint), limit, uploaded);
+
+            Range descriptor;
+            if(success && !update.instances.empty())
+            {
+                records[0] = uint(root.offset/sizeof(uint));
+                success = write(target, 0, descriptor, records.data(), records.size()*sizeof(uint), limit, uploaded);
+            }
+
+            std::map<size_t, Range> before[2], after[2];
+            ranges(allocations, toplevel, descriptors, before);
+            ranges(next, root, descriptor, after);
+            if(success)
+            {
+                retire(before, after);
+                allocations.swap(next);
+                toplevel = root;
+                descriptors = descriptor;
+                target.scenebase = uint(descriptor.offset/sizeof(uint));
+                target.bytes = descriptor.bytes ? arenas[0].capacity + arenas[1].capacity : 0;
+            }
+            else retire(after, before);
+            for(int i = 0; i < BUFFER_COUNT; ++i)
+            {
+                if(!previousbuffers[i] || previousbuffers[i] == target.buffers[i]) continue;
+                if(GLuint(previousread) == previousbuffers[i]) previousread = target.buffers[i];
+                if(GLuint(previouswrite) == previousbuffers[i]) previouswrite = target.buffers[i];
+            }
+            glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(previousread));
+            glBindBuffer_(GL_COPY_WRITE_BUFFER, GLuint(previouswrite));
+            return success;
+        }
+
+        bool publishscene(const Update &update, const TopLevel &tree, Storage &target, size_t limit, size_t &uploaded, bool newroot)
+        {
+            if(submit(update, tree, target, limit, uploaded, newroot)) return true;
+            if(!capacityfailed || !target.bytes) return false;
+
+            // At the block limit fragmented space or simultaneous old/new ranges may prevent
+            // staging. Compact into fresh buffers and keep the previous snapshot until commit.
+            Arena oldarenas[] = { std::move(arenas[0]), std::move(arenas[1]) };
+            arenas[0] = Arena{};
+            arenas[1] = Arena{};
+            auto oldallocations = std::move(allocations);
+            auto oldretired = std::move(retired);
+            allocations.clear();
+            retired.clear();
+            Range oldroot = toplevel, olddescriptors = descriptors;
+            toplevel = descriptors = {};
+            Storage replacement;
+            if(submit(update, tree, replacement, limit, uploaded, true))
+            {
+                for(const Retired &batch : oldretired) if(batch.fence) deletesync(batch.fence);
+                release(target);
+                target = replacement;
+                return true;
+            }
+            for(const Retired &batch : retired) if(batch.fence) deletesync(batch.fence);
+            release(replacement);
+            arenas[0] = std::move(oldarenas[0]);
+            arenas[1] = std::move(oldarenas[1]);
+            allocations = std::move(oldallocations);
+            retired = std::move(oldretired);
+            toplevel = oldroot;
+            descriptors = olddescriptors;
+            return false;
+        }
+
+        void releasearena()
+        {
+            for(const Retired &batch : retired) if(batch.fence) deletesync(batch.fence);
+            retired.clear();
+            allocations.clear();
+            toplevel = descriptors = {};
+            arenas[0] = Arena{};
+            arenas[1] = Arena{};
+            fencesync = NULL;
+            pollsync = NULL;
+            deletesync = NULL;
+        }
+    }
+}

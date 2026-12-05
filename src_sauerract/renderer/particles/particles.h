@@ -386,7 +386,8 @@ namespace renderer
                 GLint depthprojection, lightingmode, lightingquality, lightingblendrange, viewport, suncolor;
                 GLint radialfog, depthscale, depthformat, multisample, soft, brightness;
                 GLint transparency, sceneviewscale, oitdepth, alphathreshold;
-                GLint collisionview, collisionworld, collisionviewport, collisiondepthscale, collisiondepthmode, debugview, debugscale;
+                GLint collisionview, collisionworld, collisionviewport, collisiondepthscale, collisiondepthmode, collisionscenebase;
+                GLint debugview, debugscale;
             };
             struct ShaderPrograms
             {

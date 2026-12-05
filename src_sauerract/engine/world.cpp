@@ -206,7 +206,7 @@ int spotlights = 0, nospeclights = 0, smalphalights = 0;
 
 static bool modifyoctaent(int flags, int id, extentity &e)
 {
-    if(e.type == ET_MAPMODEL && (flags&MODOE_CHANGED)) renderer::raytracing::worldchanged();
+    if(e.type == ET_MAPMODEL && (flags&MODOE_CHANGED)) renderer::raytracing::instanceschanged();
     if(flags&MODOE_ADD ? e.flags&EF_OCTA : !(e.flags&EF_OCTA)) return false;
 
     ivec o, r;
