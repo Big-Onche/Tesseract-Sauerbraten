@@ -4,6 +4,7 @@
 #include "../renderer/hmm.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/profiler.h"
+#include "../renderer/raytracing/raytracing.h"
 #include "../renderer/volumetrics.h"
 
 #include <deque>
@@ -3065,6 +3066,7 @@ void gl_setupframe(bool force)
 
 void gl_drawframe()
 {
+    renderer::raytracing::update();
     synctimers();
     if(renderer::profiling::renderprofiler) renderer::profiling::beginframe(!mainmenu);
     else if(renderer::profiling::sessionactive) renderer::profiling::cleanup();

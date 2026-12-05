@@ -223,6 +223,7 @@ struct skelmodel : animmodel
             m.numtris = numtris;
             m.pos = (const uchar *)&verts->pos;
             m.posstride = sizeof(vert);
+            m.normal = (const uchar *)&verts->norm;
             m.tc = (const uchar *)&verts->tc;
             m.tcstride = sizeof(vert);
         }

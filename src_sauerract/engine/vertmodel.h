@@ -68,6 +68,7 @@ struct vertmodel : animmodel
             m.numtris = numtris;
             m.pos = (const uchar *)&verts->pos;
             m.posstride = sizeof(vert);
+            m.normal = (const uchar *)&verts->norm;
             m.tc = (const uchar *)&tcverts->tc;
             m.tcstride = sizeof(tcvert);
         }

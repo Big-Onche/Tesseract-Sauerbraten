@@ -22,6 +22,9 @@ namespace renderer
         void require(Consumer consumer, bool enabled);
         void setsurfacedata(SurfaceData read);
         void worldchanged();
+        void worldready();
+        void mapchanged();
+        void update();
         void cleanup();
 
         // Call prepare before binding or dispatching a world query.

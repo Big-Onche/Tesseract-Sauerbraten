@@ -4,14 +4,14 @@
 	<Project>
 		<Option title="Sauerract" />
 		<Option default_target="client64" />
-		<Option compiler="gcc" />
+		<Option compiler="winlibs_gcc_1620_ucrt" />
 		<Build>
 			<Target title="client64">
 				<Option output="../../binaries/windows/sauerract.exe" prefix_auto="0" extension_auto="0" />
 				<Option working_dir="../../" />
 				<Option object_output=".objs/client64" />
 				<Option type="0" />
-				<Option compiler="gcc" />
+				<Option compiler="winlibs_gcc_1620_ucrt" />
 				<Option parameters="-t0 -w640 -h480 -qhome -fullscreen0" />
 				<Compiler>
 					<Add option="-fomit-frame-pointer" />
@@ -58,7 +58,7 @@
 				<Option working_dir="../../" />
 				<Option object_output=".objs/debug64" />
 				<Option type="0" />
-				<Option compiler="gcc" />
+				<Option compiler="winlibs_gcc_1620_ucrt" />
 				<Option parameters="-t0 -w640 -h480 -qhome -fullscreen0" />
 				<Compiler>
 					<Add option="-Wall" />
@@ -192,13 +192,6 @@
 		<Unit filename="../game/waypoint.cpp" />
 		<Unit filename="../game/weapon.cpp" />
 		<Unit filename="../renderer/bloom.cpp" />
-		<Unit filename="../renderer/raytracing/raytracing.cpp" />
-		<Unit filename="../renderer/raytracing/bvh.cpp" />
-		<Unit filename="../renderer/raytracing/scene.cpp" />
-		<Unit filename="../renderer/raytracing/dispatch.cpp" />
-		<Unit filename="../renderer/particles/collisionmaterials.cpp" />
-		<Unit filename="../renderer/raytracing/raytracing.h" />
-		<Unit filename="../renderer/raytracing/internal.h" />
 		<Unit filename="../renderer/cortao.cpp" />
 		<Unit filename="../renderer/cortao.h" />
 		<Unit filename="../renderer/hdr.h" />
@@ -206,31 +199,39 @@
 		<Unit filename="../renderer/hmm.h" />
 		<Unit filename="../renderer/impactfx.cpp" />
 		<Unit filename="../renderer/impactfx.h" />
-		<Unit filename="../renderer/particles/particles.h" />
+		<Unit filename="../renderer/particles/collisionmaterials.cpp" />
 		<Unit filename="../renderer/particles/collisions.cpp" />
 		<Unit filename="../renderer/particles/commands.cpp" />
+		<Unit filename="../renderer/particles/composition.cpp" />
 		<Unit filename="../renderer/particles/debug.cpp" />
-		<Unit filename="../renderer/particles/profiler.cpp" />
 		<Unit filename="../renderer/particles/definitions.cpp" />
+		<Unit filename="../renderer/particles/distortion.cpp" />
 		<Unit filename="../renderer/particles/emitters.cpp" />
 		<Unit filename="../renderer/particles/legacy.cpp" />
 		<Unit filename="../renderer/particles/lighting.cpp" />
 		<Unit filename="../renderer/particles/materials.cpp" />
 		<Unit filename="../renderer/particles/particles.cpp" />
+		<Unit filename="../renderer/particles/particles.h" />
 		<Unit filename="../renderer/particles/physics.cpp" />
 		<Unit filename="../renderer/particles/pool.cpp" />
+		<Unit filename="../renderer/particles/profiler.cpp" />
 		<Unit filename="../renderer/particles/rendering.cpp" />
-		<Unit filename="../renderer/particles/transparency.cpp" />
-		<Unit filename="../renderer/particles/composition.cpp" />
-		<Unit filename="../renderer/particles/distortion.cpp" />
 		<Unit filename="../renderer/particles/shaders.cpp" />
 		<Unit filename="../renderer/particles/shadows.cpp" />
 		<Unit filename="../renderer/particles/simulation.cpp" />
-		<Unit filename="../renderer/particles/trails.cpp" />
 		<Unit filename="../renderer/particles/sorting.cpp" />
+		<Unit filename="../renderer/particles/trails.cpp" />
+		<Unit filename="../renderer/particles/transparency.cpp" />
 		<Unit filename="../renderer/pbr.cpp" />
 		<Unit filename="../renderer/profiler.cpp" />
 		<Unit filename="../renderer/profiler.h" />
+		<Unit filename="../renderer/raytracing/benchmark.cpp" />
+		<Unit filename="../renderer/raytracing/bvh.cpp" />
+		<Unit filename="../renderer/raytracing/dispatch.cpp" />
+		<Unit filename="../renderer/raytracing/internal.h" />
+		<Unit filename="../renderer/raytracing/raytracing.cpp" />
+		<Unit filename="../renderer/raytracing/raytracing.h" />
+		<Unit filename="../renderer/raytracing/scene.cpp" />
 		<Unit filename="../renderer/renderer.cpp" />
 		<Unit filename="../renderer/renderer.h" />
 		<Unit filename="../renderer/skylight.cpp" />

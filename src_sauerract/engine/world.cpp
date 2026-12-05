@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/skylight.h"
+#include "../renderer/raytracing/raytracing.h"
 
 VARR(mapversion, 1, MAPVERSION, 0);
 VARNR(mapscale, worldscale, 1, 0, 0);
@@ -205,6 +206,7 @@ int spotlights = 0, nospeclights = 0, smalphalights = 0;
 
 static bool modifyoctaent(int flags, int id, extentity &e)
 {
+    if(e.type == ET_MAPMODEL && (flags&MODOE_CHANGED)) renderer::raytracing::worldchanged();
     if(flags&MODOE_ADD ? e.flags&EF_OCTA : !(e.flags&EF_OCTA)) return false;
 
     ivec o, r;
@@ -1477,6 +1479,7 @@ void splitocta(cube *c, int size)
 
 void resetmap()
 {
+    renderer::raytracing::mapchanged();
     clearoverrides();
     clearmapsounds();
     resetblendmap();

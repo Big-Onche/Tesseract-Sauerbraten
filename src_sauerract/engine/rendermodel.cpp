@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/raytracing/raytracing.h"
 
 VAR(oqdynent, 0, 1, 1);
 VAR(animationinterpolationtime, 0, 200, 1000);
@@ -341,6 +342,7 @@ void mapmodel(char *name)
     mapmodelinfo &mmi = mapmodels.add();
     copystring(mmi.name, name);
     mmi.m = mmi.collide = NULL;
+    renderer::raytracing::worldchanged();
 }
 
 void mapmodelcompat(int* rad, int* h, int* tex, char* name, char* shadow)
@@ -351,7 +353,10 @@ void mapmodelcompat(int* rad, int* h, int* tex, char* name, char* shadow)
 void mapmodelreset(int *n)
 {
     if(!(identflags&IDF_OVERRIDDEN) && !game::allowedittoggle()) return;
-    mapmodels.shrink(clamp(*n, 0, mapmodels.length()));
+    int count = clamp(*n, 0, mapmodels.length());
+    if(count == mapmodels.length()) return;
+    mapmodels.shrink(count);
+    renderer::raytracing::worldchanged();
 }
 
 const char *mapmodelname(int i) { return mapmodels.inrange(i) ? mapmodels[i].name : NULL; }
@@ -504,6 +509,7 @@ void clearmodel(char *name)
     models.remove(name);
     m->cleanup();
     delete m;
+    renderer::raytracing::worldchanged();
     conoutf("cleared model %s", name);
 }
 

@@ -5,12 +5,10 @@ namespace renderer
 {
     namespace raytracing
     {
-        void bindscene()
+        void bind(const Storage &storage)
         {
-            ASSERT(ready());
-            const GLuint *buffers = scenebuffers();
-            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, NODE_BINDING, buffers[0]);
-            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, TRIANGLE_BINDING, buffers[1]);
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, NODE_BINDING, storage.buffers[0]);
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, TRIANGLE_BINDING, storage.buffers[1]);
         }
 
         void dispatchindirect(unsigned int offset)

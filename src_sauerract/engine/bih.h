@@ -51,6 +51,7 @@ struct BIH
         int numtris;
         const uchar *pos, *tc;
         int posstride, tcstride;
+        const uchar *normal = NULL;
         Texture *tex;
         int flags;
         vec bbmin, bbmax;
@@ -58,6 +59,7 @@ struct BIH
         mesh() : numnodes(0), numtris(0), tex(NULL), flags(0) {}
 
         vec getpos(int i) const { return *(const vec *)(pos + i*posstride); }
+        vec getnormal(int i) const { return *(const vec *)(normal + i*posstride); }
         vec2 gettc(int i) const { return *(const vec2 *)(tc + i*tcstride); }
     };
 

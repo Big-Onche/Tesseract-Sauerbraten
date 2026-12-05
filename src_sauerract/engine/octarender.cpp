@@ -1284,7 +1284,6 @@ vtxarray *newva(const ivec &o, int size)
 
 void destroyva(vtxarray *va, bool reparent)
 {
-    renderer::raytracing::worldchanged();
     renderer::hmm::remove(va);
     wverts -= va->verts;
     wtris -= va->tris + va->blends + va->alphatris + va->decaltris;
@@ -1857,7 +1856,7 @@ void octarender(bool worldcleared)                               // creates va s
     loadprogress = 0;
     flushvbo();
     renderer::hmm::endbuild();
-    renderer::raytracing::worldchanged();
+    renderer::raytracing::worldready();
 
     explicitsky = 0;
     loopv(valist)

@@ -66,7 +66,7 @@ CLIENT_LIBS= -Lenet -lenet -L/usr/X11R6/lib -lX11 `sdl2-config --libs` -lSDL2_im
 endif
 endif
 ifeq ($(PLATFORM),LINUX)
-CLIENT_LIBS+= -lrt
+CLIENT_LIBS+= -lrt -pthread
 else
 ifneq (,$(findstring GNU,$(PLATFORM))) 
 CLIENT_LIBS+= -lrt 
@@ -127,6 +127,7 @@ CLIENT_OBJS= \
 	renderer/raytracing/bvh.o \
 	renderer/raytracing/scene.o \
 	renderer/raytracing/dispatch.o \
+	renderer/raytracing/benchmark.o \
 	renderer/particles/collisionmaterials.o \
 	renderer/cortao.o \
 	renderer/particles/particles.o \
@@ -546,11 +547,15 @@ renderer/tonemap.o renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT
     renderer/profiler.h
 
 renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): renderer/particles/particles.h
-engine/main.o engine/octarender.o $(filter renderer/raytracing/% renderer/particles/%,$(CLIENT_OBJS)): renderer/raytracing/raytracing.h
+engine/main.o engine/octarender.o engine/world.o engine/rendergl.o engine/rendermodel.o \
+$(filter renderer/raytracing/% renderer/particles/%,$(CLIENT_OBJS)): renderer/raytracing/raytracing.h
 $(filter renderer/raytracing/%,$(CLIENT_OBJS)): renderer/raytracing/internal.h
-renderer/raytracing/bvh.o: $(wildcard thirdparty/tinybvh/tiny_bvh*.h)
+renderer/raytracing/bvh.o: $(wildcard ../tinybvh/tiny_bvh*.h thirdparty/tinybvh/tiny_bvh*.h)
+ifeq ($(PLATFORM),LINUX)
+renderer/raytracing/bvh.o: CXXFLAGS += -pthread
+endif
 renderer/raytracing/scene.o: renderer/hmm.h
-renderer/raytracing/raytracing.o: engine/geometryprofile.h
+renderer/raytracing/benchmark.o: renderer/profiler.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h
 shared/cube.h.gch: shared/command.h shared/glexts.h shared/glemu.h
