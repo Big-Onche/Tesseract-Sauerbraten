@@ -78,11 +78,12 @@ namespace renderer
             return depth;
         }
 
-        // Header: layout and maximum depth, node count, primitive-order offset, attribute offset.
-        static uint *pack(LayoutData &data, int layout, const void *nodes, uint count, uint stride, uint primitives,
+        // Header: layout and maximum depth, node count, leaf-data offset, attribute offset.
+        // Leaf data is a primitive permutation for binary trees and a TinyBVH triangle stream for CWBVH.
+        static uint *pack(LayoutData &data, int layout, const void *nodes, uint count, uint stride, uint leafwords,
                           const std::vector<Shading> &shading)
         {
-            uint order = 4 + count*stride, attributes = order + primitives;
+            uint order = 4 + count*stride, attributes = order + leafwords;
             data.nodes = count;
             data.words.resize(attributes);
             uint *words = data.words.data();
@@ -105,6 +106,10 @@ namespace renderer
 
         static void exportwide(tinybvh::BVH &tree, LayoutData &data, const std::vector<Shading> &shading)
         {
+            static_assert(sizeof(tinybvh::bvhvec4) == 4*sizeof(uint), "Unexpected TinyBVH CWBVH block size");
+            #ifdef CWBVH_COMPRESSED_TRIS
+                #error CWBVH traversal expects TinyBVH's default three-block triangle format
+            #endif
             Clock::time_point start = Clock::now();
             tree.SplitLeafs(3);
             tree.Refit();
@@ -113,11 +118,9 @@ namespace renderer
             wide.ConvertFrom(tree);
             tinybvh::BVH8_CWBVH compressed;
             compressed.ConvertFrom(wide);
-            uint count = compressed.usedBlocks/5, primitives = compressed.usedTriBlocks/3;
-            // TinyBVH stores the original primitive ID in the third float4's w lane.
-            // Keep only that permutation and fetch vertices from the shared triangle store.
-            uint *order = pack(data, CWBVH, compressed.bvh8Data, count, 20, primitives, shading);
-            for(uint i = 0; i < primitives; ++i) memcpy(order + i, &compressed.bvh8Tris[i*3 + 2].w, sizeof(uint));
+            const uint count = compressed.usedBlocks/5, triwords = 4*compressed.usedTriBlocks;
+            uint *triangles = pack(data, CWBVH, compressed.bvh8Data, count, 20, triwords, shading);
+            memcpy(triangles, compressed.bvh8Tris, size_t(triwords)*sizeof(uint));
             data.conversionms = milliseconds(start);
         }
 

@@ -71,7 +71,8 @@ namespace renderer
                 triangles.insert(triangles.end(), geometry.triangles.begin(), geometry.triangles.end());
             }
             std::vector<uint> records(1, uint(words.size()));
-            words.insert(words.end(), scene.benchmarkroot.words.begin(), scene.benchmarkroot.words.end());
+            const auto &root = scene.benchmarkroot.words;
+            words.insert(words.end(), root.begin(), root.end());
             for(const Instance &instance : scene.benchmarkinstances)
             {
                 const auto &address = addresses.at(instance.mesh);
@@ -108,6 +109,7 @@ namespace renderer
             }
             replacement.scenebase = scenebase;
             replacement.bytes = nodebytes + trianglebytes;
+            replacement.packedbytes = replacement.bytes;
             release(target);
             target = replacement;
             if(elapsed) *elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -386,6 +388,17 @@ namespace renderer
             return world.bytes != 0 && !uploadfailed;
         }
 
+        bool reflectionworldonly()
+        {
+            return residentinstances.size() == 1 && residentinstances.front().mask == WORLD &&
+                   residentinstances.front().mesh->geometry.layout == CWBVH;
+        }
+
+        bool reflectionwideblases()
+        {
+            return published && published->layout == CWBVH;
+        }
+
         unsigned int generation()
         {
             return revision;
@@ -394,6 +407,16 @@ namespace renderer
         unsigned long long bytes()
         {
             return world.bytes;
+        }
+
+        unsigned int traversalstackwords()
+        {
+            return world.stackwords;
+        }
+
+        size_t packedgeometrybytes()
+        {
+            return world.packedbytes;
         }
 
         void bindscene(int scenelocation)
