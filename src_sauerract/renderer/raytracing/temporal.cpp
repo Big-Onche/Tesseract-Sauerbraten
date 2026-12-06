@@ -41,29 +41,33 @@ namespace renderer
                 int sampling, samples, depthformat, fardepth, antialias;
                 float neardepth, roughnessscale, specularscale;
             };
-            Program programs[2][2];
-            History histories[2];
-            Frame previous;
-            GLuint debugtexture;
-            int width, height, viewportwidth, viewportheight, index;
-            bool valid;
-
-            void releasetextures()
+            Program programs[2][2][2];
+            struct TemporalHistory
             {
-                for(History &history : histories)
+                History histories[2];
+                Frame previous;
+                GLuint debugtexture;
+                int width, height, viewportwidth, viewportheight, index;
+                bool valid;
+            };
+            TemporalHistory temporalhistories[REFLECTION_SURFACES];
+
+            void releasetextures(TemporalHistory &state)
+            {
+                for(History &history : state.histories)
                 {
                     if(!history.specular && !history.frames && !history.surface) continue;
                     const GLuint textures[] = { history.specular, history.frames, history.surface };
                     glDeleteTextures(3, textures);
                     history = {};
                 }
-                if(debugtexture) glDeleteTextures(1, &debugtexture);
-                debugtexture = 0;
-                width = height = viewportwidth = viewportheight = index = 0;
-                valid = false;
+                if(state.debugtexture) glDeleteTextures(1, &state.debugtexture);
+                state.debugtexture = 0;
+                state.width = state.height = state.viewportwidth = state.viewportheight = state.index = 0;
+                state.valid = false;
             }
 
-            bool load(Program &program, bool multisampled, bool debug)
+            bool load(Program &program, bool multisampled, bool debug, bool receiver)
             {
                 if(program.attempted) return program.name != 0;
                 program.attempted = true;
@@ -73,7 +77,7 @@ namespace renderer
                 const char *sources[] =
                 {
                     "#version 430\n", multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
-                    debug ? "#define RT_TEMPORAL_DEBUG\n" : "", source
+                    debug ? "#define RT_TEMPORAL_DEBUG\n" : "", receiver ? "#define RT_REFLECTION_RECEIVER\n" : "", source
                 };
                 program.name = compilecomputeprogram(debug ? "Reflection temporal diagnostics" : "Reflection temporal accumulation",
                                                      sources, sizeof(sources)/sizeof(sources[0]));
@@ -99,7 +103,7 @@ namespace renderer
                 glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, channels, channels == GL_RG_INTEGER ? GL_UNSIGNED_INT : GL_FLOAT, NULL);
             }
 
-            bool matches(const Frame &current)
+            bool matches(const Frame &previous, const Frame &current)
             {
                 return previous.sampling == current.sampling && previous.samples == current.samples && previous.depthformat == current.depthformat &&
                        previous.fardepth == current.fardepth && previous.neardepth == current.neardepth && previous.antialias == current.antialias &&
@@ -111,92 +115,100 @@ namespace renderer
 
         VARFP(rtreflectiontemporal, 0, 1, 1,
         {
-            if(!rtreflectiontemporal) releasetextures();
+            if(!rtreflectiontemporal) resetreflectiontemporal();
             else invalidatereflectiontemporal();
         });
 
-        void invalidatereflectiontemporal()
+        void invalidatereflectiontemporal(ReflectionSurface surface)
         {
-            valid = false;
+            if(surface == REFLECTION_SURFACES)
+                for(TemporalHistory &history : temporalhistories) history.valid = false;
+            else temporalhistories[surface].valid = false;
         }
 
-        void resetreflectiontemporal()
+        void resetreflectiontemporal(ReflectionSurface surface)
         {
-            releasetextures();
+            if(surface == REFLECTION_SURFACES)
+                for(TemporalHistory &history : temporalhistories) releasetextures(history);
+            else releasetextures(temporalhistories[surface]);
         }
 
-        bool preparereflectiontemporal(int w, int h, bool debug)
+        bool preparereflectiontemporal(ReflectionSurface surface, int w, int h, bool debug)
         {
-            if(!rtreflectiontemporal || !load(programs[msaasamples != 0][debug], msaasamples != 0, debug))
+            TemporalHistory &state = temporalhistories[surface];
+            const bool receiver = surface != REFLECTION_OPAQUE;
+            if(!rtreflectiontemporal || !load(programs[receiver][msaasamples != 0][debug], msaasamples != 0, debug, receiver))
             {
-                invalidatereflectiontemporal();
+                invalidatereflectiontemporal(surface);
                 return false;
             }
-            if(width != w || height != h || viewportwidth != vieww || viewportheight != viewh) releasetextures();
-            if(!debug && debugtexture)
+            if(state.width != w || state.height != h || state.viewportwidth != vieww || state.viewportheight != viewh) releasetextures(state);
+            if(!debug && state.debugtexture)
             {
-                glDeleteTextures(1, &debugtexture);
-                debugtexture = 0;
+                glDeleteTextures(1, &state.debugtexture);
+                state.debugtexture = 0;
             }
-            if(histories[0].specular && (!debug || debugtexture)) return true;
+            if(state.histories[0].specular && (!debug || state.debugtexture)) return true;
 
             glActiveTexture_(GL_TEXTURE0);
             for(GLenum error; (error = glGetError()) != GL_NO_ERROR;)
             {
                 if(glerr) glerror(__FILE__, __LINE__, error);
             }
-            if(!histories[0].specular)
+            if(!state.histories[0].specular)
             {
-                for(History &history : histories)
+                for(History &history : state.histories)
                 {
                     allocatetexture(history.specular, GL_RGBA16F, GL_RGBA, w, h, true);
                     allocatetexture(history.frames, GL_R16F, GL_RED, w, h, true);
-                    allocatetexture(history.surface, GL_RG32UI, GL_RG_INTEGER, vieww, viewh, false);
+                    allocatetexture(history.surface, GL_RG32UI, GL_RG_INTEGER, receiver ? w : vieww, receiver ? h : viewh, false);
                 }
             }
-            if(debug) allocatetexture(debugtexture, GL_RGBA16F, GL_RGBA, w, h, false);
+            if(debug) allocatetexture(state.debugtexture, GL_RGBA16F, GL_RGBA, w, h, false);
             glBindTexture(GL_TEXTURE_2D, 0);
             const GLenum error = glGetError();
-            if(error != GL_NO_ERROR || !histories[0].specular || !histories[0].frames || !histories[0].surface ||
-               !histories[1].specular || !histories[1].frames || !histories[1].surface || (debug && !debugtexture))
+            if(error != GL_NO_ERROR || !state.histories[0].specular || !state.histories[0].frames || !state.histories[0].surface ||
+               !state.histories[1].specular || !state.histories[1].frames || !state.histories[1].surface || (debug && !state.debugtexture))
             {
                 if(error != GL_NO_ERROR && glerr) glerror(__FILE__, __LINE__, error);
-                releasetextures();
+                releasetextures(state);
                 return false;
             }
-            width = w;
-            height = h;
-            viewportwidth = vieww;
-            viewportheight = viewh;
+            state.width = w;
+            state.height = h;
+            state.viewportwidth = vieww;
+            state.viewportheight = viewh;
             return true;
         }
 
-        unsigned int accumulatereflections(unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
+        unsigned int accumulatereflections(ReflectionSurface surface, unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
                                            int sampling, bool rough, int debug, bool timed)
         {
+            TemporalHistory &state = temporalhistories[surface];
+            const bool receiver = surface != REFLECTION_OPAQUE;
             // Cube's world matrix includes projection jitter. Offset its pixel input to recover Candela's unjittered coordinates.
-            const vec2 jitter(0.5f * viewportwidth * (nojittermatrix.c.x - projmatrix.c.x),
-                              0.5f * viewportheight * (nojittermatrix.c.y - projmatrix.c.y));
-            const Frame frame = { projection, worldmatrix, camera1->o, camdir, camera1, jitter, sampling, msaasamples, gdepthformat, farplane, tqaa,
-                                  nearplane, pbrroughnessscale, pbrspecularscale };
-            const bool reuse = valid && matches(frame);
-            const Program &program = programs[msaasamples != 0][debug != 0];
+            const vec2 jitter(0.5f * state.viewportwidth * (nojittermatrix.c.x - projmatrix.c.x),
+                              0.5f * state.viewportheight * (nojittermatrix.c.y - projmatrix.c.y));
+            const Frame frame = { projection, receiver ? linearworldmatrix : worldmatrix, camera1->o, camdir, camera1, jitter, sampling, msaasamples,
+                                  gdepthformat, farplane, tqaa, nearplane, pbrroughnessscale, pbrspecularscale };
+            const bool reuse = state.valid && matches(state.previous, frame);
+            const Program &program = programs[receiver][msaasamples != 0][debug != 0];
             const GLint *locations = program.uniforms;
-            const History &output = histories[index], &input = histories[index ^ 1];
+            const History &output = state.histories[state.index], &input = state.histories[state.index ^ 1];
             const GLuint textures[] = { current, reuse ? input.specular : 0, reuse ? input.frames : 0, reuse ? input.surface : 0 };
             profiling::Scope timer(profiling::RT_REFLECTION_TEMPORAL, timed);
             glUseProgram_(program.name);
             glUniformMatrix4fv_(locations[CURRENT_WORLD_MATRIX], 1, GL_FALSE, frame.world.a.v);
             if(reuse)
             {
-                glUniformMatrix4fv_(locations[PREVIOUS_WORLD], 1, GL_FALSE, previous.world.a.v);
-                glUniformMatrix4fv_(locations[PREVIOUS_PROJECTION], 1, GL_FALSE, previous.projection.a.v);
-                glUniform2f_(locations[PREVIOUS_JITTER], previous.jitter.x, previous.jitter.y);
+                glUniformMatrix4fv_(locations[PREVIOUS_WORLD], 1, GL_FALSE, state.previous.world.a.v);
+                glUniformMatrix4fv_(locations[PREVIOUS_PROJECTION], 1, GL_FALSE, state.previous.projection.a.v);
+                glUniform2f_(locations[PREVIOUS_JITTER], state.previous.jitter.x, state.previous.jitter.y);
             }
             glUniform3fv_(locations[CAMERA], 1, frame.camera.v);
             glUniform2f_(locations[PIXEL_OFFSET], pixeloffset.x, pixeloffset.y);
             glUniform2f_(locations[JITTER], jitter.x, jitter.y);
-            glUniform2i_(locations[VIEWPORT], viewportwidth, viewportheight);
+            glUniform2i_(locations[VIEWPORT], state.viewportwidth, state.viewportheight);
             glUniform1i_(locations[DEPTH_FORMAT], frame.depthformat);
             glUniform1f_(locations[NEAR_PLANE], frame.neardepth);
             glUniform1f_(locations[FAR_PLANE], float(frame.fardepth));
@@ -213,8 +225,8 @@ namespace renderer
             glBindImageTexture_(0, output.specular, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
             glBindImageTexture_(1, output.frames, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
             glBindImageTexture_(2, output.surface, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RG32UI);
-            if(debug) glBindImageTexture_(3, debugtexture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-            glDispatchCompute_((width + 15)/16, (height + 15)/16, 1);
+            if(debug) glBindImageTexture_(3, state.debugtexture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+            glDispatchCompute_((state.width + 15)/16, (state.height + 15)/16, 1);
             glMemoryBarrier_(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
             glBindImageTexture_(1, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R16F);
             glBindImageTexture_(2, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RG32UI);
@@ -225,22 +237,24 @@ namespace renderer
                 glBindTexture(GL_TEXTURE_2D, 0);
             }
             glActiveTexture_(GL_TEXTURE0);
-            previous = frame;
-            index ^= 1;
-            valid = true;
-            return debug ? debugtexture : output.specular;
+            state.previous = frame;
+            state.index ^= 1;
+            state.valid = true;
+            return debug ? state.debugtexture : output.specular;
         }
 
-        unsigned long long reflectiontemporalbytes()
+        unsigned long long reflectiontemporalbytes(ReflectionSurface surface)
         {
-            const unsigned long long pixels = static_cast<unsigned long long>(width) * height;
-            return 2 * (10 * pixels + 8ull * viewportwidth * viewportheight) + (debugtexture ? 8 * pixels : 0);
+            const TemporalHistory &state = temporalhistories[surface];
+            const unsigned long long pixels = static_cast<unsigned long long>(state.width) * state.height;
+            const unsigned long long surfacepixels = surface == REFLECTION_OPAQUE ? 1ull * state.viewportwidth * state.viewportheight : pixels;
+            return 2 * (10 * pixels + 8 * surfacepixels) + (state.debugtexture ? 8 * pixels : 0);
         }
 
         void cleanupreflectiontemporal()
         {
-            releasetextures();
-            for(auto &multisampled : programs) for(Program &program : multisampled)
+            resetreflectiontemporal();
+            for(auto &receivers : programs) for(auto &multisampled : receivers) for(Program &program : multisampled)
             {
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};

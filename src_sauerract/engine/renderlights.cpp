@@ -962,8 +962,11 @@ void setupgbuffer()
     if(gw != hudw || gh != hudh) setupscale(gw, gh, hudw, hudh);
 }
 
+static void cleanupreflectionreceivers();
+
 void cleanupgbuffer()
 {
+    cleanupreflectionreceivers();
     renderer::raytracing::cleanupreflections();
     renderer::particles::cleanuptransparency();
     renderer::particles::detail::cleanupdistortion();
@@ -4955,11 +4958,203 @@ FVAR(refractdepth, 1e-3f, 16, 1e3f);
 
 int transparentlayer = 0;
 
+namespace
+{
+    using namespace renderer::raytracing;
+
+    GLuint receiverfbo, receiverdepth, receivercolor;
+    int receiverwidth, receiverheight, receiversamples;
+    GLenum receiverdepthformat;
+
+    bool hasreflectionreceiver(ReflectionSurface surface)
+    {
+        loopk(4)
+        {
+            if(surface == REFLECTION_GLASS)
+            {
+                if(!glasssurfs[k].empty()) return true;
+            }
+            else
+            {
+                if(!waterfallsurfs[k].empty()) return true;
+                const vector<materialsurface> &water = watersurfs[k];
+                loopv(water) if(camera1->o.z >= water[i].o.z - WATER_OFFSET) return true;
+            }
+        }
+        return false;
+    }
+
+    GLenum reflectionreceivertarget()
+    {
+        return msaasamples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+    }
+
+    bool setupreflectionreceiver()
+    {
+        const GLenum depthformat = ghasstencil > 1 ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24;
+        if(receiverwidth != vieww || receiverheight != viewh || receiversamples != msaasamples || receiverdepthformat != depthformat)
+            cleanupreflectionreceivers();
+        if(!receiverfbo)
+        {
+            glGenFramebuffers_(1, &receiverfbo);
+            glGenRenderbuffers_(1, &receiverdepth);
+            if(!receiverfbo || !receiverdepth)
+            {
+                cleanupreflectionreceivers();
+                return false;
+            }
+            glBindFramebuffer_(GL_FRAMEBUFFER, receiverfbo);
+            glBindRenderbuffer_(GL_RENDERBUFFER, receiverdepth);
+            if(msaasamples) glRenderbufferStorageMultisample_(GL_RENDERBUFFER, msaasamples, depthformat, vieww, viewh);
+            else glRenderbufferStorage_(GL_RENDERBUFFER, depthformat, vieww, viewh);
+            glBindRenderbuffer_(GL_RENDERBUFFER, 0);
+            glFramebufferRenderbuffer_(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, receiverdepth);
+            glDrawBuffer(GL_COLOR_ATTACHMENT0);
+            receiverwidth = vieww;
+            receiverheight = viewh;
+            receiversamples = msaasamples;
+            receiverdepthformat = depthformat;
+        }
+        else glBindFramebuffer_(GL_FRAMEBUFFER, receiverfbo);
+
+        const GLenum target = reflectionreceivertarget();
+        glActiveTexture_(GL_TEXTURE0);
+        if(!receivercolor)
+        {
+            glGenTextures(1, &receivercolor);
+            if(!receivercolor) return false;
+            glBindTexture(target, receivercolor);
+            if(msaasamples) glTexImage2DMultisample_(target, msaasamples, GL_RG32UI, vieww, viewh, GL_TRUE);
+            else
+            {
+                glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glTexImage2D(target, 0, GL_RG32UI, vieww, viewh, 0, GL_RG_INTEGER, GL_UNSIGNED_INT, NULL);
+            }
+            glBindTexture(target, 0);
+        }
+        glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, receivercolor, 0);
+        if(glCheckFramebufferStatus_(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return true;
+        cleanupreflectionreceivers();
+        return false;
+    }
+
+    bool reflectionreceivershaders(ReflectionSurface surface)
+    {
+        static const char *const watershaders[] = { "waterrtcapture", "waterrt", "waterrtcaustics", "waterfallrtcapture", "waterfallrt" };
+        static const char *const glassshaders[] = { "glassrtcapture", "glassrt" };
+        const char *const *names = surface == REFLECTION_WATER ? watershaders : glassshaders;
+        const int count = surface == REFLECTION_WATER ? sizeof(watershaders)/sizeof(watershaders[0]) : sizeof(glassshaders)/sizeof(glassshaders[0]);
+        loopi(count)
+        {
+            Shader *shader = useshaderbyname(names[i]);
+            if(!shader || !shader->loaded()) return false;
+        }
+        return true;
+    }
+
+    void tracetransparentreflections()
+    {
+        using namespace renderer::profiling;
+
+        bool haveframebuffers = false, enabled = false, depthinitialized = false;
+        GLint previousdraw = 0, previousread = 0;
+        for(int i = REFLECTION_WATER; i < REFLECTION_SURFACES; ++i)
+        {
+            const ReflectionSurface surface = ReflectionSurface(i);
+            if(!transparentreflectionenabled(surface))
+            {
+                skiptransparentreflection(surface);
+                continue;
+            }
+            enabled = true;
+            if(!hasreflectionreceiver(surface) || !reflectionreceivershaders(surface) || !preparereflections(surface))
+            {
+                skiptransparentreflection(surface);
+                continue;
+            }
+            if(!haveframebuffers)
+            {
+                glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousdraw);
+                glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousread);
+                haveframebuffers = true;
+            }
+            bool captured;
+            {
+                Scope total(RT_REFLECTION_ALL), preparation(RT_REFLECTION_RECEIVERS);
+                captured = setupreflectionreceiver();
+                if(captured)
+                {
+                    // Glass follows liquids in the main pass. Reuse the captured water depth when available.
+                    // SSR still reads opaque depth directly, before any transparency layer writes to it.
+                    if(!depthinitialized)
+                    {
+                        glBindFramebuffer_(GL_READ_FRAMEBUFFER, msaasamples ? msfbo : gfbo);
+                        glBlitFramebuffer_(0, 0, vieww, viewh, 0, 0, vieww, viewh, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+                        depthinitialized = true;
+                    }
+                    static const GLuint clearreceiver[4] = { 0, 0, 0, 0 };
+                    glClearBufferuiv_(GL_COLOR, 0, clearreceiver);
+                    glDisable(GL_CULL_FACE);
+                    if(surface == REFLECTION_WATER)
+                    {
+                        renderwater(true);
+                        renderwaterfalls(true);
+                    }
+                    else renderglass(true);
+                    glEnable(GL_CULL_FACE);
+                    glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, reflectionreceivertarget(), 0, 0);
+                }
+            }
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previousdraw);
+            glBindFramebuffer_(GL_READ_FRAMEBUFFER, previousread);
+            if(!captured || !tracereflections(surface, receivercolor)) skiptransparentreflection(surface);
+        }
+        if(!enabled) cleanupreflectionreceivers();
+
+        const int samples = max(1, receiversamples);
+        unsigned long long bytes = receiverdepth ? 4ull * receiverwidth * receiverheight * samples : 0;
+        if(receivercolor) bytes += 8ull * receiverwidth * receiverheight * samples;
+        bytes += transparentreflectionbytes();
+        if(bytes) record(track(RT_REFLECTION_RECEIVER_VRAM), RT_REFLECTION_RECEIVER_VRAM, double(bytes)/1024.0);
+    }
+
+    bool bindtransparentreflection(ReflectionSurface surface)
+    {
+        const GLuint reflection = reflectiontexture(surface);
+        if(!reflection) return false;
+        glActiveTexture_(GL_TEXTURE5);
+        glBindSampler_(5, 0);
+        glBindTexture(GL_TEXTURE_2D, reflection);
+        glActiveTexture_(GL_TEXTURE6);
+        glBindSampler_(6, 0);
+        glBindTexture(GL_TEXTURE_2D, reflectionmetadata(surface));
+        glActiveTexture_(GL_TEXTURE0);
+
+        const vec2 sample = msaasamples && !msaapositions.empty() ? msaapositions[0] : vec2(0.5f, 0.5f);
+        GLOBALPARAM(rtReceiverSample, sample);
+        return true;
+    }
+}
+
+static void cleanupreflectionreceivers()
+{
+    if(receivercolor) glDeleteTextures(1, &receivercolor);
+    if(receiverdepth) glDeleteRenderbuffers_(1, &receiverdepth);
+    if(receiverfbo) glDeleteFramebuffers_(1, &receiverfbo);
+    receivercolor = receiverdepth = receiverfbo = 0;
+    receiverwidth = receiverheight = receiversamples = 0;
+    receiverdepthformat = 0;
+}
+
 void rendertransparent()
 {
     int hasalphavas = findalphavas();
     int hasmats = findmaterials();
     bool hasmodels = transmdlsx1 < transmdlsx2 && transmdlsy1 < transmdlsy2;
+    if(!drawtex) tracetransparentreflections();
     if(!hasalphavas && !hasmats && !hasmodels)
     {
         if(!editmode) renderparticles();
@@ -5105,14 +5300,14 @@ void rendertransparent()
         switch(layer)
         {
         case 0:
-            renderliquidmaterials();
+            renderliquidmaterials(!drawtex && bindtransparentreflection(renderer::raytracing::REFLECTION_WATER));
             break;
         case 1:
             renderalphageom(1);
             break;
         case 2:
             if(hasalphavas&2) renderalphageom(2);
-            if(hasmats&2) rendersolidmaterials();
+            if(hasmats&2) rendersolidmaterials(!drawtex && bindtransparentreflection(renderer::raytracing::REFLECTION_GLASS));
             renderstains(STAINBUF_TRANSPARENT, true, layer+1);
             break;
         case 3:

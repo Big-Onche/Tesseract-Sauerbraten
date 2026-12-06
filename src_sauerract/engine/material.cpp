@@ -663,7 +663,7 @@ GETMATIDXVAR(glass, spec, int)
 
 VARFP(glassenv, 0, 1, 1, preloadglassshaders());
 
-void renderglass()
+void renderglass(bool capture, bool hybrid)
 {
     loopk(4)
     {
@@ -689,11 +689,14 @@ void renderglass()
         GLOBALPARAMF(glassspec, spec/100.0f);
 
         short envmap = EMID_NONE;
-        if(!glassenv) SETSHADER(glass);
+        if(capture || hybrid) GLOBALPARAMF(rtReceiverTag, float(k + 9));
+        if(capture) SETSHADER(glassrtcapture);
+        else if(hybrid) SETSHADER(glassrt);
+        else SETSHADER(glass);
         loopv(surfs)
         {
             materialsurface &m = surfs[i];
-            if(m.envmap != envmap && glassenv)
+            if(!capture && !hybrid && m.envmap != envmap && glassenv)
             {
                 xtraverts += gle::end();
                 if(m.envmap != EMID_NONE && glassenv) SETSHADER(glassenv);
@@ -707,22 +710,22 @@ void renderglass()
     }
 }
 
-void renderliquidmaterials()
+void renderliquidmaterials(bool hybrid)
 {
     glDisable(GL_CULL_FACE);
 
     renderlava();
-    renderwater();
-    renderwaterfalls();
+    renderwater(false, hybrid);
+    renderwaterfalls(false, hybrid);
 
     glEnable(GL_CULL_FACE);
 }
 
-void rendersolidmaterials()
+void rendersolidmaterials(bool hybrid)
 {
     glDisable(GL_CULL_FACE);
 
-    renderglass();
+    renderglass(false, hybrid);
 
     glEnable(GL_CULL_FACE);
 }

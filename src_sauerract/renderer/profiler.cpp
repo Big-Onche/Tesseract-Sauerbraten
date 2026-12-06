@@ -26,13 +26,14 @@ namespace renderer
                 "Static BVH update (CPU)", "Instanced BLAS update (CPU)", "TLAS update (CPU)",
                 "Static BVH nodes / ray", "TLAS + BLAS nodes / ray", "AABB tests / ray", "Triangle tests / ray", "BLAS entries / ray",
                 "SSR attempted rays", "SSR successful intersections", "SSR success rate", "SSR taps / attempted ray",
-                "RT fallback rays", "Fallback mask VRAM", "Fallback ray storage VRAM"
+                "RT fallback rays", "Fallback mask VRAM", "Fallback ray storage VRAM",
+                "RT reflection total", "Water reflections", "Glass reflections", "Transparent reflection preparation", "Transparent reflection VRAM",
+                "Water SSR success rate", "Glass SSR success rate", "Water RT fallback rays", "Glass RT fallback rays"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 64, "Invalid render profiler passes");
 
             constexpr uint64_t reflectiontotals = (1ull << RT_REFLECTION_TOTAL) | (1ull << RT_REFLECTION_TOTAL_CHECKERBOARD) |
                                                   (1ull << RT_REFLECTION_TOTAL_TEMPORAL) | (1ull << RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL);
-            const char *const reflectiontotal = "RT reflection total";
 
             struct QueryFrame
             {
@@ -333,10 +334,11 @@ namespace renderer
                 const Summary &row = summaries[i];
                 if(!row.count || (reflectiontotals & (1ull << i))) continue;
                 const char *format = "%.2f";
-                if(i < RT_STATIC_NODES) format = "%.2f ms";
-                else if(i == RT_SSR_SUCCESS) format = "%.2f%%";
-                else if(i >= RT_FALLBACK_MASK_VRAM) format = "%.1f KiB";
-                else if(i == RT_SSR_RAYS || i == RT_SSR_HITS || i == RT_FALLBACK_RAYS) format = "%.0f";
+                if(i < RT_STATIC_NODES || (i >= RT_REFLECTION_ALL && i <= RT_REFLECTION_RECEIVERS)) format = "%.2f ms";
+                else if(i == RT_SSR_SUCCESS || i == RT_WATER_SSR_SUCCESS || i == RT_GLASS_SSR_SUCCESS) format = "%.2f%%";
+                else if(i == RT_FALLBACK_MASK_VRAM || i == RT_FALLBACK_RAY_VRAM || i == RT_REFLECTION_RECEIVER_VRAM) format = "%.1f KiB";
+                else if(i == RT_SSR_RAYS || i == RT_SSR_HITS || i == RT_FALLBACK_RAYS ||
+                        i == RT_WATER_FALLBACK_RAYS || i == RT_GLASS_FALLBACK_RAYS) format = "%.0f";
                 string average;
                 string p95;
                 string p99;
@@ -354,24 +356,15 @@ namespace renderer
             refresh();
             const char *title = "\f2SAUERRACT  |  GLOBAL GPU PROFILER";
             const uint64_t passes = recordingframe ? activepasses : visiblepasses;
-            const uint64_t totals = passes & reflectiontotals;
-            int reflectionpass = -1;
-            for(int i = RT_REFLECTION_TOTAL; totals && i <= RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL; ++i)
-                if(totals & (1ull << i))
-                {
-                    reflectionpass = i;
-                    break;
-                }
+            const auto onscreen = [&](int pass)
+            {
+                return (passes & (1ull << pass)) && (pass < RT_UPLOAD || (pass >= RT_REFLECTION_ALL && pass <= RT_REFLECTION_RECEIVERS));
+            };
             int rows = 0;
             float labelwidth = text_widthf("Render pass");
-            loopi(RT_UPLOAD) if(passes & (1ull << i))
+            loopi(FRAME) if(onscreen(i))
             {
                 labelwidth = max(labelwidth, text_widthf(labels[i]));
-                ++rows;
-            }
-            if(reflectionpass >= 0)
-            {
-                labelwidth = max(labelwidth, text_widthf(reflectiontotal));
                 ++rows;
             }
             const float step = FONTH*1.05f, columnwidth = 3.2f*FONTH;
@@ -395,7 +388,7 @@ namespace renderer
                 draw_text("\f2P95", columns[1], y);
                 draw_text("\f2P99", columns[2], y);
                 y += step;
-                loopi(RT_UPLOAD) if(passes & (1ull << i))
+                loopi(FRAME) if(onscreen(i))
                 {
                     const Summary &row = summaries[i];
                     draw_text(labels[i], x, y);
@@ -405,14 +398,6 @@ namespace renderer
                         if(row.count) draw_textf("%.2f ms", columns[j], y, values[j]);
                         else draw_text("-", columns[j], y);
                     }
-                    y += step;
-                }
-                if(reflectionpass >= 0)
-                {
-                    const Summary &row = summaries[reflectionpass];
-                    draw_text(reflectiontotal, x, y);
-                    if(row.count) draw_textf("%.2f ms", firstcolumn, y, row.average);
-                    else draw_text("-", firstcolumn, y);
                     y += step;
                 }
                 draw_textf("\f2TOTAL GPU FRAME  \f7%.2f ms", x, y, framems);

@@ -546,13 +546,13 @@ void renderlava()
     }
 }
 
-void renderwaterfalls()
+void renderwaterfalls(bool capture, bool hybrid)
 {
     loopk(4)
     {
         vector<materialsurface> &surfs = waterfallsurfs[k];
         if(surfs.empty()) continue;
-        renderer::profiling::Scope profile(renderer::profiling::WATER);
+        renderer::profiling::Scope profile(renderer::profiling::WATER, !capture);
 
         MatSlot &wslot = lookupmaterialslot(MAT_WATER+k);
 
@@ -576,13 +576,16 @@ void renderwaterfalls()
         GLOBALPARAMF(waterfallrefract, refractcolor.x*refractscale, refractcolor.y*refractscale, refractcolor.z*refractscale, refract*viewh);
         GLOBALPARAMF(waterfallspec, spec/100.0f);
 
-        if(waterfallenv) SETSHADER(waterfallenv);
+        if(capture || hybrid) GLOBALPARAMF(rtReceiverTag, float(k + 5));
+        if(capture) SETSHADER(waterfallrtcapture);
+        else if(hybrid) SETSHADER(waterfallrt);
+        else if(waterfallenv) SETSHADER(waterfallenv);
         else SETSHADER(waterfall);
 
         glBindTexture(GL_TEXTURE_2D, tex->id);
         glActiveTexture_(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, wslot.sts.inrange(2) ? (wslot.sts.inrange(3) ? wslot.sts[3].t->id : notexture->id) : (wslot.sts.inrange(1) ? wslot.sts[1].t->id : notexture->id));
-        if(waterfallenv)
+        if(waterfallenv && !capture && !hybrid)
         {
             glActiveTexture_(GL_TEXTURE3);
             glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(wslot));
@@ -598,13 +601,13 @@ void renderwaterfalls()
     }
 }
 
-void renderwater()
+void renderwater(bool capture, bool hybrid)
 {
     loopk(4)
     {
         vector<materialsurface> &surfs = watersurfs[k];
         if(surfs.empty()) continue;
-        renderer::profiling::Scope profile(renderer::profiling::WATER);
+        renderer::profiling::Scope profile(renderer::profiling::WATER, !capture);
 
         MatSlot &wslot = lookupmaterialslot(MAT_WATER+k);
 
@@ -619,8 +622,8 @@ void renderwater()
         glBindTexture(GL_TEXTURE_2D, tex->id);
         glActiveTexture_(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, wslot.sts.inrange(1) ? wslot.sts[1].t->id : notexture->id);
-        if(caustics && causticscale && causticmillis) setupcaustics(2);
-        if(waterenvmap && !waterreflect && drawtex != DRAWTEX_MINIMAP)
+        if(!capture && caustics && causticscale && causticmillis) setupcaustics(2);
+        if(!capture && !hybrid && waterenvmap && !waterreflect && drawtex != DRAWTEX_MINIMAP)
         {
             glActiveTexture_(GL_TEXTURE4);
             glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(wslot));
@@ -654,23 +657,27 @@ void renderwater()
             which##shader = name##shader; \
         } while(0)
 
+        if(capture || hybrid) GLOBALPARAMF(rtReceiverTag, float(k + 1));
         Shader *aboveshader = NULL;
-        if(drawtex == DRAWTEX_MINIMAP) SETWATERSHADER(above, waterminimap);
+        if(capture) SETWATERSHADER(above, waterrtcapture);
+        else if(drawtex == DRAWTEX_MINIMAP) SETWATERSHADER(above, waterminimap);
         else if(caustics && causticscale && causticmillis)
         {
-            if(waterreflect) SETWATERSHADER(above, waterreflectcaustics);
+            if(hybrid) SETWATERSHADER(above, waterrtcaustics);
+            else if(waterreflect) SETWATERSHADER(above, waterreflectcaustics);
             else if(waterenvmap) SETWATERSHADER(above, waterenvcaustics);
             else SETWATERSHADER(above, watercaustics);
         }
         else
         {
-            if(waterreflect) SETWATERSHADER(above, waterreflect);
+            if(hybrid) SETWATERSHADER(above, waterrt);
+            else if(waterreflect) SETWATERSHADER(above, waterreflect);
             else if(waterenvmap) SETWATERSHADER(above, waterenv);
             else SETWATERSHADER(above, water);
         }
 
         Shader *belowshader = NULL;
-        if(drawtex != DRAWTEX_MINIMAP) SETWATERSHADER(below, underwater);
+        if(!capture && drawtex != DRAWTEX_MINIMAP) SETWATERSHADER(below, underwater);
 
         aboveshader->set();
         loopv(surfs)

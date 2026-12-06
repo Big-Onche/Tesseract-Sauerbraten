@@ -80,22 +80,28 @@ namespace renderer
         bool debugview();
         const char *profilesummary();
         bool reflectionsupported();
-        bool preparereflections();
+        enum ReflectionSurface { REFLECTION_OPAQUE, REFLECTION_WATER, REFLECTION_GLASS, REFLECTION_SURFACES };
+        constexpr unsigned int reflectionreceiverunit = 22;
+        bool preparereflections(ReflectionSurface surface = REFLECTION_OPAQUE);
+        bool transparentreflectionenabled(ReflectionSurface surface);
+        void skiptransparentreflection(ReflectionSurface surface);
+        bool tracereflections(ReflectionSurface surface = REFLECTION_OPAQUE, unsigned int receiver = 0);
+        unsigned int reflectiontexture(ReflectionSurface surface = REFLECTION_OPAQUE);
+        unsigned int reflectionmetadata(ReflectionSurface surface);
+        unsigned long long transparentreflectionbytes();
         bool reflectionspending();
         void invalidatereflectionhistory();
-        bool tracereflections();
-        unsigned int reflectiontexture();
         bool reflectiondebugview();
         const char *reflectionprofile();
         const char *reflectionresolutionprofile();
         const char *reflectionworkprofile();
         void cleanupreflections();
-        bool preparereflectiontemporal(int w, int h, bool debug);
-        void resetreflectiontemporal();
-        void invalidatereflectiontemporal();
-        unsigned int accumulatereflections(unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
+        bool preparereflectiontemporal(ReflectionSurface surface, int w, int h, bool debug);
+        void resetreflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);
+        void invalidatereflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);
+        unsigned int accumulatereflections(ReflectionSurface surface, unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
                                            int sampling, bool rough, int debug, bool timed);
-        unsigned long long reflectiontemporalbytes();
+        unsigned long long reflectiontemporalbytes(ReflectionSurface surface);
         void cleanupreflectiontemporal();
     }
 }
