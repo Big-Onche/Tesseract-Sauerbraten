@@ -87,9 +87,11 @@ namespace renderer
         unsigned int reflectiontexture();
         bool reflectiondebugview();
         const char *reflectionprofile();
+        const char *reflectionresolutionprofile();
         const char *reflectionworkprofile();
         void cleanupreflections();
-        bool preparereflectiontemporal(bool debug);
+        bool preparereflectiontemporal(int w, int h, bool debug);
+        void resetreflectiontemporal();
         void invalidatereflectiontemporal();
         unsigned int accumulatereflections(unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
                                            int sampling, bool rough, int debug, bool timed);

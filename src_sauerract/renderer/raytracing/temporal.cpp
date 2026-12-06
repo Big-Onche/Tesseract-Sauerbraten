@@ -45,7 +45,7 @@ namespace renderer
             History histories[2];
             Frame previous;
             GLuint debugtexture;
-            int width, height, index;
+            int width, height, viewportwidth, viewportheight, index;
             bool valid;
 
             void releasetextures()
@@ -59,7 +59,7 @@ namespace renderer
                 }
                 if(debugtexture) glDeleteTextures(1, &debugtexture);
                 debugtexture = 0;
-                width = height = index = 0;
+                width = height = viewportwidth = viewportheight = index = 0;
                 valid = false;
             }
 
@@ -120,14 +120,19 @@ namespace renderer
             valid = false;
         }
 
-        bool preparereflectiontemporal(bool debug)
+        void resetreflectiontemporal()
+        {
+            releasetextures();
+        }
+
+        bool preparereflectiontemporal(int w, int h, bool debug)
         {
             if(!rtreflectiontemporal || !load(programs[msaasamples != 0][debug], msaasamples != 0, debug))
             {
                 invalidatereflectiontemporal();
                 return false;
             }
-            if(width != vieww || height != viewh) releasetextures();
+            if(width != w || height != h || viewportwidth != vieww || viewportheight != viewh) releasetextures();
             if(!debug && debugtexture)
             {
                 glDeleteTextures(1, &debugtexture);
@@ -140,17 +145,16 @@ namespace renderer
             {
                 if(glerr) glerror(__FILE__, __LINE__, error);
             }
-            const int halfwidth = (vieww + 1)/2, halfheight = (viewh + 1)/2;
             if(!histories[0].specular)
             {
                 for(History &history : histories)
                 {
-                    allocatetexture(history.specular, GL_RGBA16F, GL_RGBA, halfwidth, halfheight, true);
-                    allocatetexture(history.frames, GL_R16F, GL_RED, halfwidth, halfheight, true);
+                    allocatetexture(history.specular, GL_RGBA16F, GL_RGBA, w, h, true);
+                    allocatetexture(history.frames, GL_R16F, GL_RED, w, h, true);
                     allocatetexture(history.surface, GL_RG32UI, GL_RG_INTEGER, vieww, viewh, false);
                 }
             }
-            if(debug) allocatetexture(debugtexture, GL_RGBA16F, GL_RGBA, halfwidth, halfheight, false);
+            if(debug) allocatetexture(debugtexture, GL_RGBA16F, GL_RGBA, w, h, false);
             glBindTexture(GL_TEXTURE_2D, 0);
             const GLenum error = glGetError();
             if(error != GL_NO_ERROR || !histories[0].specular || !histories[0].frames || !histories[0].surface ||
@@ -160,8 +164,10 @@ namespace renderer
                 releasetextures();
                 return false;
             }
-            width = vieww;
-            height = viewh;
+            width = w;
+            height = h;
+            viewportwidth = vieww;
+            viewportheight = viewh;
             return true;
         }
 
@@ -169,7 +175,8 @@ namespace renderer
                                            int sampling, bool rough, int debug, bool timed)
         {
             // Cube's world matrix includes projection jitter. Offset its pixel input to recover Candela's unjittered coordinates.
-            const vec2 jitter(0.5f * width * (nojittermatrix.c.x - projmatrix.c.x), 0.5f * height * (nojittermatrix.c.y - projmatrix.c.y));
+            const vec2 jitter(0.5f * viewportwidth * (nojittermatrix.c.x - projmatrix.c.x),
+                              0.5f * viewportheight * (nojittermatrix.c.y - projmatrix.c.y));
             const Frame frame = { projection, worldmatrix, camera1->o, camdir, camera1, jitter, sampling, msaasamples, gdepthformat, farplane, tqaa,
                                   nearplane, pbrroughnessscale, pbrspecularscale };
             const bool reuse = valid && matches(frame);
@@ -189,7 +196,7 @@ namespace renderer
             glUniform3fv_(locations[CAMERA], 1, frame.camera.v);
             glUniform2f_(locations[PIXEL_OFFSET], pixeloffset.x, pixeloffset.y);
             glUniform2f_(locations[JITTER], jitter.x, jitter.y);
-            glUniform2i_(locations[VIEWPORT], width, height);
+            glUniform2i_(locations[VIEWPORT], viewportwidth, viewportheight);
             glUniform1i_(locations[DEPTH_FORMAT], frame.depthformat);
             glUniform1f_(locations[NEAR_PLANE], frame.neardepth);
             glUniform1f_(locations[FAR_PLANE], float(frame.fardepth));
@@ -207,7 +214,7 @@ namespace renderer
             glBindImageTexture_(1, output.frames, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
             glBindImageTexture_(2, output.surface, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RG32UI);
             if(debug) glBindImageTexture_(3, debugtexture, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-            glDispatchCompute_(((width + 1)/2 + 15)/16, ((height + 1)/2 + 15)/16, 1);
+            glDispatchCompute_((width + 15)/16, (height + 15)/16, 1);
             glMemoryBarrier_(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
             glBindImageTexture_(1, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R16F);
             glBindImageTexture_(2, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RG32UI);
@@ -226,8 +233,8 @@ namespace renderer
 
         unsigned long long reflectiontemporalbytes()
         {
-            const unsigned long long halfpixels = ((width + 1)/2) * static_cast<unsigned long long>((height + 1)/2);
-            return 2 * (10 * halfpixels + 8ull * width * height) + (debugtexture ? 8 * halfpixels : 0);
+            const unsigned long long pixels = static_cast<unsigned long long>(width) * height;
+            return 2 * (10 * pixels + 8ull * viewportwidth * viewportheight) + (debugtexture ? 8 * pixels : 0);
         }
 
         void cleanupreflectiontemporal()

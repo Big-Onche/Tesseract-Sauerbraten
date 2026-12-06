@@ -35,7 +35,7 @@ namespace renderer
         void endframe();
         void cleanup();
         void draw(int width, int height, float scale);
-        void reflectionsettings(unsigned long long settings, int width, int height);
+        void reflectionsettings(unsigned long long settings, int viewwidth, int viewheight, int width, int height);
 
         // Existing query owners can tag a pass at submission and publish its result once ready.
         unsigned int track(Pass pass);

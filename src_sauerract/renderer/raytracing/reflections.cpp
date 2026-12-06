@@ -25,7 +25,8 @@ namespace renderer
                 LIT, SUN_COLOR, AMBIENT, CASCADE_MASK, CSM_MATRIX, CSM_TC, CSM_OFFSET, CSM_Z, ATLAS_SCALE,
                 HYBRID, FULL_RT, ROUGH_SPEC, VIEW_PROJECTION, VIEWPORT, NEAR_PLANE, TRACE_TIME, PACKED_NORMAL,
                 DEBUG, MOTION_VALID, PREVIOUS_SCREEN, DEBUG_WORLD, DEBUG_LIGHT_SCALE, DEBUG_HDR_GAMMA,
-                HALF_WIDTH, FRAME_PARITY, CURRENT_PROJECTION, PREVIOUS_PROJECTION, MATERIAL_RANGE, MATERIAL_TIME, LEGACY_SCALE, UNIFORM_COUNT
+                REFLECTION_SIZE, CHECKERBOARD, FRAME_PARITY, CURRENT_PROJECTION, PREVIOUS_PROJECTION, MATERIAL_RANGE, MATERIAL_TIME, LEGACY_SCALE,
+                UNIFORM_COUNT
             };
             enum TraceProgram { BINDLESS_TRACE, COVERAGE_TRACE, BATCHED_TRACE, BATCH_SHADE, TRACE_PROGRAMS };
             enum Counter
@@ -45,7 +46,7 @@ namespace renderer
                 "rtLit", "rtSunColor", "rtAmbient", "rtCascadeMask", "csmmatrix", "csmtc", "csmoffset", "csmz",
                 "shadowatlasscale", "rtHybrid", "rtFullRT", "rtRoughSpec", "rtViewProjection", "rtViewport", "rtNearPlane",
                 "rtTraceTime", "rtPackedNormal", "rtDebug", "rtMotionValid", "rtPreviousScreen", "rtDebugWorld", "rtDebugLightScale",
-                "rtDebugHDRGamma", "rtHalfWidth", "rtFrameParity", "rtCurrentProjection", "rtPreviousProjection",
+                "rtDebugHDRGamma", "rtReflectionSize", "rtCheckerboard", "rtFrameParity", "rtCurrentProjection", "rtPreviousProjection",
                 "rtMaterialRange", "rtTime", "rtLegacyScale"
             };
             struct Program
@@ -127,7 +128,7 @@ namespace renderer
             void releasetextures()
             {
                 if(result) glDeleteTextures(1, &result);
-                glDeleteTextures(3, hitimages);
+                if(hitimages[0] || hitimages[1] || hitimages[2]) glDeleteTextures(3, hitimages);
                 memset(hitimages, 0, sizeof(hitimages));
                 releasecheckerboard();
                 result = 0;
@@ -258,16 +259,15 @@ namespace renderer
                 glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, integer ? GL_RGBA_INTEGER : GL_RGBA, integer ? GL_UNSIGNED_INT : GL_FLOAT, NULL);
             }
 
-            bool preparetextures(bool scratch, bool checkerboard)
+            bool preparetextures(int w, int h, bool scratch, bool checkerboard)
             {
-                const int w = (vieww + 1)/2, h = (viewh + 1)/2;
                 const int packedwidth = checkerboard ? (w + 1)/2 : w;
                 if(result && viewportwidth == vieww && viewportheight == viewh && (hitimages[0] != 0) == scratch &&
-                   tracewidth == packedwidth && (checkerboardraw[0] != 0) == checkerboard) return true;
+                   width == w && height == h && tracewidth == packedwidth && (checkerboardraw[0] != 0) == checkerboard) return true;
                 sampled = false;
                 if(statsfence) releasestats();
                 if(!checkerboard) releasecheckerboard();
-                if(viewportwidth != vieww || viewportheight != viewh) historyvalid = false;
+                if(viewportwidth != vieww || viewportheight != viewh || width != w || height != h) invalidatereflectionhistory();
                 if(!scratch && hitimages[0])
                 {
                     glDeleteTextures(3, hitimages);
@@ -314,6 +314,7 @@ namespace renderer
                 glUniform1f_(locations[NEAR_PLANE], nearplane);
                 glUniform1f_(locations[FAR_PLANE], float(farplane));
                 glUniform2f_(locations[PIXEL_OFFSET], pixeloffset.x, pixeloffset.y);
+                glUniform2i_(locations[VIEWPORT], viewportwidth, viewportheight);
                 glUniform1i_(locations[DEPTH_FORMAT], gdepthformat);
                 glUniform1i_(locations[FRAME_PARITY], frameparity);
                 glUniform1i_(locations[MOTION_VALID], reuse);
@@ -407,6 +408,14 @@ namespace renderer
         VARP(rtreflectionhybrid, 0, 1, 1);
         VARP(rtreflectionfullrt, 0, 0, 1);
         VARP(rtreflectionrough, 0, 1, 1);
+        FVARFP(rtreflectionresolution, 0.25f, 0.5f, 1.0f,
+        {
+            releasetextures();
+            resetreflectiontemporal();
+            if(statsfence) releasestats();
+            batches = 0;
+            sampled = false;
+        });
         VAR(rtreflectionprofilestage, 0, 0, 6);
         VAR(rtreflectionprofilefixedseed, 0, 0, 1);
         VARFP(rtreflectionstats, 0, 0, 1,
@@ -501,9 +510,12 @@ namespace renderer
                 }
             }
 
-            const bool checkerboard = rtreflectioncheckerboard && !debug && loadcheckerboard(multisampled, checkerboarddebug());
+            const int w = max(1, int(ceilf(vieww * rtreflectionresolution))), h = max(1, int(ceilf(viewh * rtreflectionresolution)));
+            // A single texel has no fresh neighbor to reconstruct from on the alternate parity.
+            const bool checkerboard = rtreflectioncheckerboard && !debug && (w > 1 || h > 1) &&
+                                      loadcheckerboard(multisampled, checkerboarddebug());
             const bool split = tracemode != BINDLESS_TRACE;
-            if(!preparetextures(split, checkerboard) && (!checkerboard || !preparetextures(split, false)))
+            if(!preparetextures(w, h, split, checkerboard) && (!checkerboard || !preparetextures(w, h, split, false)))
             {
                 invalidatereflectionhistory();
                 return false;
@@ -513,14 +525,14 @@ namespace renderer
             if(!debugmode && !split && rtreflectionprofilestage &&
                load(tracemode, multisampled, rectangle, false, usebluenoise, false, rtreflectionprofilestage))
                 profilestage = rtreflectionprofilestage;
-            temporal = (!debugmode || temporaldebug()) && preparereflectiontemporal(temporaldebug());
+            temporal = (!debugmode || temporaldebug()) && preparereflectiontemporal(width, height, temporaldebug());
             if(!temporal)
             {
                 invalidatereflectiontemporal();
                 if(temporaldebug())
                 {
                     debugmode = 0;
-                    temporal = preparereflectiontemporal(false);
+                    temporal = preparereflectiontemporal(width, height, false);
                 }
             }
             batches = count;
@@ -566,7 +578,7 @@ namespace renderer
             const bool hasstatic = staticgeometrybytes() != 0, hasinstances = instancetraversalactive();
             const uint64_t profilesettings = settings | (uint64_t(reflectionwideblases()) << 31) |
                                               (uint64_t(traversalvariant) << 32) | (uint64_t(hasstatic) << 35) | (uint64_t(hasinstances) << 36);
-            reflectionsettings(profilesettings, vieww, viewh);
+            reflectionsettings(profilesettings, viewportwidth, viewportheight, width, height);
             const uint64_t countersmode = profilesettings | (uint(debugmode) << 21) | (uint(debugworld) << 26);
             if(statsmode != countersmode)
             {
@@ -628,10 +640,11 @@ namespace renderer
                 glUniform1i_(locations[FULL_RT], fullrt);
                 glUniform1i_(locations[ROUGH_SPEC], rough);
                 glUniform1i_(locations[PACKED_NORMAL], usepacknorm());
-                glUniform1i_(locations[HALF_WIDTH], checkerboard ? width : 0);
+                glUniform2i_(locations[REFLECTION_SIZE], width, height);
+                glUniform1i_(locations[CHECKERBOARD], checkerboard);
                 glUniform1i_(locations[FRAME_PARITY], frameparity);
                 glUniformMatrix4fv_(locations[VIEW_PROJECTION], 1, GL_FALSE, camprojmatrix.a.v);
-                glUniform2f_(locations[VIEWPORT], float(vieww), float(viewh));
+                glUniform2i_(locations[VIEWPORT], viewportwidth, viewportheight);
                 glUniform1f_(locations[NEAR_PLANE], nearplane);
                 glUniform1f_(locations[TRACE_TIME], rtreflectionprofilefixedseed ? 1.0f : float(totalmillis)*0.001f);
                 if(tracedebug())
@@ -777,13 +790,6 @@ namespace renderer
         {
             if(mainmenu || !presented) return NULL;
             static string summary;
-            const int noisekib = bluenoisetexture ? noisesize*noisesize/1024 : 0;
-            const bool checkerboard = checkerboardraw[0] != 0;
-            const int pixels = checkerboard ? (width*height + (frameparity == 1 ? 1 : 0))/2 : width*height;
-            const double rawbytes = checkerboard ? 16.0*tracewidth*height : 0.0;
-            const double scratchbytes = hitimages[0] ? 48.0*tracewidth*height : 0.0;
-            const double kib = (8.0*width*height + rawbytes + scratchbytes + (statsbuffer ? sizeof(counts) : 0))/1024 +
-                               noisekib + reflectiontemporalbytes()/1024.0;
             const char *const modes[] = { "Bindless", "Coverage + batched shading", "Batched traversal + shading" };
             string detail;
             if(rtreflectionstats && sampled && sampledkey == statsepoch)
@@ -800,10 +806,25 @@ namespace renderer
             const char *const stages[] = { "", "Ray generation", "Geometry", "Alpha acceptance", "Attributes", "Material", "Complete" };
             const char *stage = rtreflectionprofilestage && !presentedstage ? "Profile stage unavailable" : stages[presentedstage];
             const char *kernel = presentedwide ? "TinyBVH CWBVH" : "Binary BVH";
-            formatstring(summary, "%s  %s  %s  Blue Noise %s  %d pixels  %u batches  %.1f KiB  %s  %s  %s",
-                         modes[presentedmode], samplingmode,
-                         presentedrough ? "Rough" : "Mirror", presentedblue ? "on" : "off", pixels,
-                         presentedmode == BINDLESS_TRACE ? 0 : presentedbatches, kib, stage, kernel, detail);
+            formatstring(summary, "%s  %s  %s  Blue Noise %s  %u batches  %s  %s  %s", modes[presentedmode], samplingmode,
+                         presentedrough ? "Rough" : "Mirror", presentedblue ? "on" : "off",
+                         presentedmode == BINDLESS_TRACE ? 0 : presentedbatches, stage, kernel, detail);
+            return summary;
+        }
+
+        const char *reflectionresolutionprofile()
+        {
+            if(mainmenu || !presented) return NULL;
+            static string summary;
+            const bool checkerboard = checkerboardraw[0] != 0;
+            const unsigned long long pixels = static_cast<unsigned long long>(width) * height;
+            // After reconstruction, frameparity is the parity for the next frame.
+            const unsigned long long candidates = checkerboard ? (pixels + frameparity)/2 : pixels;
+            const double tracepixels = double(tracewidth) * height;
+            const double bytes = 8.0 * pixels + (checkerboard ? 16.0 * tracepixels : 0.0) + (hitimages[0] ? 48.0 * tracepixels : 0.0) +
+                                 (statsbuffer ? sizeof(counts) : 0) + (bluenoisetexture ? noisesize * noisesize : 0) + reflectiontemporalbytes();
+            formatstring(summary, "Reflection trace %d x %d  Reconstruction %d x %d  %llu candidate rays  %.1f KiB VRAM",
+                         tracewidth, height, width, height, candidates, bytes/1024.0);
             return summary;
         }
 
