@@ -1,5 +1,5 @@
 #include "../../engine/engine.h"
-#include "raytracing.h"
+#include "internal.h"
 #include "../profiler.h"
 #include "../renderer.h"
 
@@ -21,12 +21,13 @@ namespace renderer
         {
             enum Uniform
             {
-                SCENE, MATRIX, CAMERA, FAR_PLANE, PIXEL_OFFSET, DEPTH_FORMAT, FIRST, LAST, COLLECT,
+                SCENE, MATRIX, CAMERA, FAR_PLANE, PIXEL_OFFSET, DEPTH_FORMAT, FIRST, LAST,
                 LIT, SUN_COLOR, AMBIENT, CASCADE_MASK, CSM_MATRIX, CSM_TC, CSM_OFFSET, CSM_Z, ATLAS_SCALE,
                 HYBRID, FULL_RT, ROUGH_SPEC, VIEW_PROJECTION, VIEWPORT, NEAR_PLANE, TRACE_TIME, PACKED_NORMAL,
                 DEBUG, MOTION_VALID, PREVIOUS_SCREEN, DEBUG_WORLD, DEBUG_LIGHT_SCALE, DEBUG_HDR_GAMMA,
-                HALF_WIDTH, FRAME_PARITY, CURRENT_PROJECTION, PREVIOUS_PROJECTION, UNIFORM_COUNT
+                HALF_WIDTH, FRAME_PARITY, CURRENT_PROJECTION, PREVIOUS_PROJECTION, MATERIAL_RANGE, MATERIAL_TIME, LEGACY_SCALE, UNIFORM_COUNT
             };
+            enum TraceProgram { BINDLESS_TRACE, COVERAGE_TRACE, BATCHED_TRACE, BATCH_SHADE, TRACE_PROGRAMS };
             enum Counter { SOURCE_RAYS, SCREEN_RAYS, SCREEN_HITS, BVH_RAYS, ENVIRONMENT_RAYS, BVH_HITS, SCREEN_TAPS, SCREEN_REJECTED, COUNTER_COUNT };
             constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1, noiseunit = shadowunit + 1;
             constexpr int noisesize = 1024;
@@ -34,10 +35,11 @@ namespace renderer
             const char *const uniformnames[UNIFORM_COUNT] =
             {
                 "rtSceneBase", "rtWorldMatrix", "rtCamera", "rtFarPlane", "rtPixelOffset", "rtDepthFormat", "rtFirstBatch", "rtLastBatch",
-                "rtCollectStats", "rtLit", "rtSunColor", "rtAmbient", "rtCascadeMask", "csmmatrix", "csmtc", "csmoffset", "csmz",
+                "rtLit", "rtSunColor", "rtAmbient", "rtCascadeMask", "csmmatrix", "csmtc", "csmoffset", "csmz",
                 "shadowatlasscale", "rtHybrid", "rtFullRT", "rtRoughSpec", "rtViewProjection", "rtViewport", "rtNearPlane",
                 "rtTraceTime", "rtPackedNormal", "rtDebug", "rtMotionValid", "rtPreviousScreen", "rtDebugWorld", "rtDebugLightScale",
-                "rtDebugHDRGamma", "rtHalfWidth", "rtFrameParity", "rtCurrentProjection", "rtPreviousProjection"
+                "rtDebugHDRGamma", "rtHalfWidth", "rtFrameParity", "rtCurrentProjection", "rtPreviousProjection",
+                "rtMaterialRange", "rtTime", "rtLegacyScale"
             };
             struct Program
             {
@@ -45,15 +47,17 @@ namespace renderer
                 GLint uniforms[UNIFORM_COUNT];
                 bool attempted;
             };
-            Program programs[2][2][2][2], checkerboardprograms[2][2];
-            GLuint result, presentedtexture, checkerboardraw[2], bestdistance, statsbuffer, bluenoisetexture;
-            int width, height, tracewidth, viewportwidth, viewportheight, frameparity, nextsample, debugmode, pendingdebug, sampleddebug;
-            uint batches, presentedbatches;
-            bool checked, available, presented, sampled, debugworld, pendingdebugworld, sampleddebugworld;
+            Program programs[TRACE_PROGRAMS][2][2][2][2][2], checkerboardprograms[2][2];
+            GLuint result, presentedtexture, checkerboardraw[2], hitimages[3], statsbuffer, bluenoisetexture;
+            int width, height, tracewidth, viewportwidth, viewportheight, frameparity, nextsample, debugmode;
+            uint batches, presentedbatches, pendingkey, sampledkey, presentedkey, historykey, statsmode, statsepoch;
+            uint preparedmaterials;
+            TraceProgram tracemode, presentedmode;
+            bool bindlesssupported, statsavailable, presentedrough, presentedblue;
+            bool checked, available, presented, sampled, debugworld;
             bool bluenoisesupported, bluenoiseattempted, usebluenoise, historyvalid, temporal;
             int historysamples, historydepthformat;
             matrix4 previousprojection;
-            profiling::Pass pendingpass, sampledpass, presentedpass, historypass;
             uint counts[COUNTER_COUNT];
             uint *mappedstats;
             GLsync statsfence;
@@ -98,15 +102,17 @@ namespace renderer
             void releasetextures()
             {
                 if(result) glDeleteTextures(1, &result);
-                if(bestdistance) glDeleteTextures(1, &bestdistance);
+                glDeleteTextures(3, hitimages);
+                memset(hitimages, 0, sizeof(hitimages));
                 releasecheckerboard();
-                result = bestdistance = 0;
+                result = 0;
                 width = height = tracewidth = viewportwidth = viewportheight = 0;
                 presented = false;
             }
 
-            bool load(Program &program, bool multisampled, bool rectangle, bool debug, bool bluenoise)
+            bool load(TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise, bool stats = false)
             {
+                Program &program = programs[kind][multisampled][rectangle][debug][bluenoise][stats];
                 if(program.attempted) return program.name != 0;
                 program.attempted = true;
                 if(!execfile("sauerract/config/glsl/raytracing/reflections.cfg")) return false;
@@ -114,12 +120,21 @@ namespace renderer
                 if(!source || !*source) return false;
                 const char *sources[] =
                 {
-                    "#version 430\n", multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
+                    "#version 430\n",
+                    kind == BINDLESS_TRACE ? "#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : require\n"
+                                             "#define RT_REFLECTION_BINDLESS\n" : "#define RT_REFLECTION_SPLIT\n",
+                    kind == COVERAGE_TRACE ? "#define RT_REFLECTION_COVERAGE\n" : "",
+                    kind == BATCHED_TRACE ? "#define RT_REFLECTION_BATCHED\n" : "",
+                    kind == BATCH_SHADE ? "#define RT_REFLECTION_SHADE\n" : "",
+                    multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
                     rectangle ? "#define RT_REFLECTION_RECT_SHADOW\n" : "", debug ? "#define RT_REFLECTION_DEBUG\n" : "",
-                    bluenoise ? "#define RT_REFLECTION_BLUE_NOISE\n" : "", source
+                    bluenoise ? "#define RT_REFLECTION_BLUE_NOISE\n" : "", stats ? "#define RT_REFLECTION_STATS\n" : "", source
                 };
-                program.name = compilecomputeprogram(debug ? "Reflection diagnostics" : "TinyBVH reflections",
-                                                     sources, sizeof(sources)/sizeof(sources[0]));
+                const char *const names[] =
+                {
+                    "Bindless reflection trace and shade", "Reflection coverage trace", "Batched reflection trace", "Reflection hit shading"
+                };
+                program.name = compilecomputeprogram(names[kind], sources, sizeof(sources)/sizeof(sources[0]));
                 if(!program.name) return false;
                 loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
                 return true;
@@ -199,23 +214,24 @@ namespace renderer
                 glBindTexture(GL_TEXTURE_2D, texture);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, format == GL_R32F ? GL_RED : GL_RGBA, GL_FLOAT, NULL);
+                const bool integer = format == GL_RGBA32UI;
+                glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, integer ? GL_RGBA_INTEGER : GL_RGBA, integer ? GL_UNSIGNED_INT : GL_FLOAT, NULL);
             }
 
             bool preparetextures(bool scratch, bool checkerboard)
             {
                 const int w = (vieww + 1)/2, h = (viewh + 1)/2;
                 const int packedwidth = checkerboard ? (w + 1)/2 : w;
-                if(result && viewportwidth == vieww && viewportheight == viewh && (bestdistance != 0) == scratch &&
+                if(result && viewportwidth == vieww && viewportheight == viewh && (hitimages[0] != 0) == scratch &&
                    tracewidth == packedwidth && (checkerboardraw[0] != 0) == checkerboard) return true;
                 sampled = false;
                 if(statsfence) releasestats();
                 if(!checkerboard) releasecheckerboard();
                 if(viewportwidth != vieww || viewportheight != viewh) historyvalid = false;
-                if(!scratch && bestdistance)
+                if(!scratch && hitimages[0])
                 {
-                    glDeleteTextures(1, &bestdistance);
-                    bestdistance = 0;
+                    glDeleteTextures(3, hitimages);
+                    memset(hitimages, 0, sizeof(hitimages));
                 }
                 glActiveTexture_(GL_TEXTURE0 + skyunit);
                 for(GLenum error; (error = glGetError()) != GL_NO_ERROR;)
@@ -224,13 +240,15 @@ namespace renderer
                 }
                 if(!result || width != w || height != h) allocatetexture(result, GL_RGBA16F, w, h);
                 const bool tracesizediffers = tracewidth != packedwidth || height != h;
-                if(scratch && (!bestdistance || tracesizediffers)) allocatetexture(bestdistance, GL_R32F, packedwidth, h);
+                if(scratch && (!hitimages[0] || tracesizediffers))
+                    for(GLuint &image : hitimages) allocatetexture(image, GL_RGBA32UI, packedwidth, h);
                 if(checkerboard && (!checkerboardraw[0] || tracesizediffers))
                     for(GLuint &raw : checkerboardraw) allocatetexture(raw, GL_RGBA16F, packedwidth, h);
                 glBindTexture(GL_TEXTURE_2D, 0);
                 glActiveTexture_(GL_TEXTURE0);
                 const GLenum error = glGetError();
-                if(error != GL_NO_ERROR || !result || (scratch && !bestdistance) || (checkerboard && (!checkerboardraw[0] || !checkerboardraw[1])))
+                if(error != GL_NO_ERROR || !result || (scratch && (!hitimages[0] || !hitimages[1] || !hitimages[2])) ||
+                   (checkerboard && (!checkerboardraw[0] || !checkerboardraw[1])))
                 {
                     releasetextures();
                     return false;
@@ -243,11 +261,11 @@ namespace renderer
                 return true;
             }
 
-            void reconstructcheckerboard(profiling::Pass pass, const matrix4 &projection, const vec2 &pixeloffset)
+            void reconstructcheckerboard(uint sampling, const matrix4 &projection, const vec2 &pixeloffset)
             {
                 const Program &program = checkerboardprograms[msaasamples != 0][checkerboarddebug()];
                 const GLint *locations = program.uniforms;
-                const bool reuse = historyvalid && historypass == pass && historysamples == msaasamples && historydepthformat == gdepthformat;
+                const bool reuse = historyvalid && historykey == sampling && historysamples == msaasamples && historydepthformat == gdepthformat;
                 glUseProgram_(program.name);
                 glUniformMatrix4fv_(locations[MATRIX], 1, GL_FALSE, worldmatrix.a.v);
                 glUniformMatrix4fv_(locations[CURRENT_PROJECTION], 1, GL_FALSE, projection.a.v);
@@ -271,14 +289,14 @@ namespace renderer
                 glActiveTexture_(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, 0);
                 previousprojection = projection;
-                historypass = pass;
+                historykey = sampling;
                 historysamples = msaasamples;
                 historydepthformat = gdepthformat;
                 historyvalid = true;
                 frameparity ^= 1;
             }
 
-            bool samplestats(profiling::Pass pass)
+            bool samplestats(bool enabled)
             {
                 if(statsfence)
                 {
@@ -290,14 +308,12 @@ namespace renderer
                     {
                         memcpy(counts, mappedstats, sizeof(counts));
                         sampled = true;
-                        sampledpass = pendingpass;
-                        sampleddebug = pendingdebug;
-                        sampleddebugworld = pendingdebugworld;
+                        sampledkey = pendingkey;
                     }
                     else releasestats();
                 }
-                if(!profiling::recordingframe ||
-                   (pass == pendingpass && debugmode == pendingdebug && debugworld == pendingdebugworld && totalmillis < nextsample) ||
+                if(!enabled || !profiling::recordingframe ||
+                   (statsepoch == pendingkey && totalmillis < nextsample) ||
                    !bufferstorage || !glMapBufferRange_ ||
                    !fencesync || !pollsync || !deletesync) return false;
                 nextsample = totalmillis + 200;
@@ -317,9 +333,7 @@ namespace renderer
                 }
                 memset(mappedstats, 0, sizeof(counts));
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING_COUNT, statsbuffer);
-                pendingpass = pass;
-                pendingdebug = debugmode;
-                pendingdebugworld = debugworld;
+                pendingkey = statsepoch;
                 return true;
             }
         }
@@ -337,6 +351,15 @@ namespace renderer
         VARP(rtreflectionhybrid, 0, 1, 1);
         VARP(rtreflectionfullrt, 0, 0, 1);
         VARP(rtreflectionrough, 0, 1, 1);
+        VARFP(rtreflectionstats, 0, 0, 1,
+        {
+            if(!rtreflectionstats)
+            {
+                releasestats();
+                sampled = false;
+                nextsample = 0;
+            }
+        });
         VARFP(rtreflectioncheckerboard, 0, 1, 1,
         {
             invalidatereflectionhistory();
@@ -367,6 +390,9 @@ namespace renderer
                 available = units > shadowunit && hwtexunits >= 18 &&
                             bindings > MATERIAL_BINDING_COUNT && blocks >= BUFFER_COUNT + 2;
                 bluenoisesupported = units > noiseunit;
+                // ARB_bindless_texture alone requires dynamically uniform sampler selection.
+                bindlesssupported = bindings > REFLECTION_HANDLE_BINDING && blocks >= BUFFER_COUNT + 3 &&
+                                    SDL_GL_ExtensionSupported("GL_ARB_bindless_texture") && SDL_GL_ExtensionSupported("GL_NV_gpu_shader5");
                 checked = true;
                 bufferstorage = glversion >= 440 || SDL_GL_ExtensionSupported("GL_ARB_buffer_storage")
                     ? reinterpret_cast<BufferStorage>(SDL_GL_GetProcAddress("glBufferStorage")) : NULL;
@@ -390,28 +416,35 @@ namespace renderer
             debugmode = rtreflectiondebug;
             const bool debug = tracedebug();
             debugworld = debug && rtreflectiondebugbvh;
-            // Use the same material batches in every sampling mode.
-            const uint count = preparematerials(REFLECTION_MATERIAL_TEXTURES);
-            if(!count)
+            if(!preparereflectionmaterials())
             {
                 invalidatereflectionhistory();
                 return false;
             }
-            if(!rtreflectionhybrid) releasebluenoise();
-            usebluenoise = rtreflectionhybrid && rtreflectionbluenoise && preparebluenoise();
-            if(usebluenoise && !load(programs[multisampled][rectangle][debug][true], multisampled, rectangle, debug, true))
+            const bool requestblue = rtreflectionbluenoise && preparebluenoise();
+            auto loadtrace = [&](TraceProgram kind)
             {
-                releasebluenoise();
-                bluenoiseattempted = true;
-                conoutf(CON_WARN, "Could not load the reflection Blue Noise shader. Using hash sampling.");
-            }
-            if(!usebluenoise && !load(programs[multisampled][rectangle][debug][false], multisampled, rectangle, debug, false))
+                usebluenoise = requestblue && load(kind, multisampled, rectangle, debug, true);
+                return usebluenoise || load(kind, multisampled, rectangle, debug, false);
+            };
+
+            uint count = 1;
+            tracemode = BINDLESS_TRACE;
+            if(!bindlesssupported || !loadtrace(tracemode) || !preparebindlessmaterials())
             {
-                invalidatereflectionhistory();
-                return false;
+                count = preparereflectionbatches();
+                tracemode = COVERAGE_TRACE;
+                if(!loadtrace(tracemode) || !preparecoveragematerials()) tracemode = BATCHED_TRACE;
+                if(!count || (tracemode == BATCHED_TRACE && !loadtrace(tracemode)) || !load(BATCH_SHADE, multisampled, rectangle, debug, false))
+                {
+                    invalidatereflectionhistory();
+                    return false;
+                }
             }
+
             const bool checkerboard = rtreflectioncheckerboard && !debug && loadcheckerboard(multisampled, checkerboarddebug());
-            if(!preparetextures(count > 1, checkerboard) && (!checkerboard || !preparetextures(count > 1, false)))
+            const bool split = tracemode != BINDLESS_TRACE;
+            if(!preparetextures(split, checkerboard) && (!checkerboard || !preparetextures(split, false)))
             {
                 invalidatereflectionhistory();
                 return false;
@@ -427,7 +460,10 @@ namespace renderer
                     temporal = preparereflectiontemporal(false);
                 }
             }
+            statsavailable = rtreflectionstats && profiling::renderprofiler && bufferstorage && glMapBufferRange_ && fencesync && pollsync &&
+                             deletesync && load(tracemode, multisampled, rectangle, debug, usebluenoise, true);
             batches = count;
+            preparedmaterials = materialgeneration();
             return true;
         }
 
@@ -445,8 +481,10 @@ namespace renderer
         bool tracereflections()
         {
             if(!batches) return false;
-            const Program &program = programs[msaasamples != 0][shadowatlastarget == GL_TEXTURE_RECTANGLE][tracedebug()][usebluenoise];
-            const GLint *locations = program.uniforms;
+            // Particle updates can publish a scene between G-buffer preparation and reflection tracing.
+            if((preparedmaterials != materialgeneration() || !ready()) && !preparereflections()) return false;
+            const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
+            const bool split = tracemode != BINDLESS_TRACE;
             const GLuint inputs[] = { msaasamples ? msdepthtex : gdepthtex, msaasamples ? msnormaltex : gnormaltex,
                                        msaasamples ? mscolortex : gcolortex };
             const GLenum target = msaasamples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
@@ -457,60 +495,68 @@ namespace renderer
 
             const bool lit = !rtreflectionunlit || debugmode == 7 || debugmode == 8 || debugmode == 11 || debugmode == 13 || debugmode == 14;
             const bool hybrid = rtreflectionhybrid != 0, fullrt = hybrid && rtreflectionfullrt != 0;
-            const bool rough = hybrid && rtreflectionrough != 0;
+            const bool rough = rtreflectionrough != 0;
+            const uint sampling = uint(tracemode) | (uint(hybrid) << 2) | (uint(fullrt) << 3) | (uint(rough) << 4) |
+                                  (uint(usebluenoise) << 5) | (uint(lit) << 6) | (uint(checkerboard) << 7);
+            const uint settings = sampling | (uint(temporal) << 8) | (uint(msaasamples) << 9) | (uint(gdepthformat) << 17);
             using namespace profiling;
-            static const Pass hybridpasses[2][2][2][2] =
+            reflectionsettings(settings, vieww, viewh);
+            const uint countersmode = settings | (uint(debugmode) << 21) | (uint(debugworld) << 26);
+            if(statsmode != countersmode)
             {
-                {
-                    { { RT_REFLECTIONS_HYBRID, RT_REFLECTIONS_HYBRID_UNLIT }, { RT_REFLECTIONS_FULL_RT, RT_REFLECTIONS_FULL_RT_UNLIT } },
-                    { { RT_REFLECTIONS_HYBRID_BLUE, RT_REFLECTIONS_HYBRID_BLUE_UNLIT },
-                      { RT_REFLECTIONS_FULL_RT_BLUE, RT_REFLECTIONS_FULL_RT_BLUE_UNLIT } }
-                },
-                {
-                    { { RT_REFLECTIONS_HYBRID_ROUGH, RT_REFLECTIONS_HYBRID_ROUGH_UNLIT },
-                      { RT_REFLECTIONS_FULL_RT_ROUGH, RT_REFLECTIONS_FULL_RT_ROUGH_UNLIT } },
-                    { { RT_REFLECTIONS_HYBRID_ROUGH_BLUE, RT_REFLECTIONS_HYBRID_ROUGH_BLUE_UNLIT },
-                      { RT_REFLECTIONS_FULL_RT_ROUGH_BLUE, RT_REFLECTIONS_FULL_RT_ROUGH_BLUE_UNLIT } }
-                }
-            };
-            const Pass pass = hybrid ? hybridpasses[rough][usebluenoise][fullrt][!lit] : (lit ? RT_REFLECTIONS : RT_REFLECTIONS_UNLIT);
-            const bool collect = samplestats(pass);
+                statsmode = countersmode;
+                ++statsepoch;
+            }
+            const bool collect = samplestats(statsavailable);
+            const Program &program = programs[tracemode][multisampled][rectangle][tracedebug()][usebluenoise][collect];
             static const Pass totalpasses[2][2] =
             {
                 { RT_REFLECTION_TOTAL, RT_REFLECTION_TOTAL_CHECKERBOARD },
                 { RT_REFLECTION_TOTAL_TEMPORAL, RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL }
             };
-            const int totalscope = !debugmode && recordingframe ? begin(totalpasses[temporal][checkerboard]) : -1;
+            const Pass totalpass = totalpasses[temporal][checkerboard], tracepass = split ? RT_REFLECTION_TRACE : RT_REFLECTION_TRACE_SHADE;
+            if(collect && !debugmode)
             {
-                profiling::Scope timer(checkerboard ? RT_REFLECTION_TRACE_CHECKERBOARD : pass, !debugmode);
-                loopi(3)
-                {
-                    glActiveTexture_(GL_TEXTURE0 + MATERIAL_TEXTURE_UNITS + i);
-                    glBindTexture(target, inputs[i]);
-                }
-                glActiveTexture_(GL_TEXTURE0 + skyunit);
-                glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(EMID_SKY));
-                glUseProgram_(program.name);
+                track(totalpass);
+                track(tracepass);
+                if(split) track(RT_REFLECTION_SHADE);
+            }
+            const bool timed = !debugmode && !collect;
+            const int totalscope = timed && recordingframe ? begin(totalpass) : -1;
+            loopi(3)
+            {
+                glActiveTexture_(GL_TEXTURE0 + MATERIAL_TEXTURE_UNITS + i);
+                glBindTexture(target, inputs[i]);
+            }
+            glActiveTexture_(GL_TEXTURE0 + skyunit);
+            glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(EMID_SKY));
+            if(usebluenoise)
+            {
+                glActiveTexture_(GL_TEXTURE0 + noiseunit);
+                glBindSampler_(noiseunit, 0);
+                glBindTexture(GL_TEXTURE_2D, bluenoisetexture);
+            }
+
+            int cascades = 0;
+            const uint cascademask = lit || rough ? bindreflectionlighting(shadowunit, cascades, lit) : 0;
+            const float *ambient = lit || rough ? getglobalparam("lightscale")->fval : NULL;
+            const float scale = ambient ? 1.0f/ambient[3] : 1.0f;
+            auto bindprogram = [&](const Program &active)
+            {
+                const GLint *locations = active.uniforms;
+                glUseProgram_(active.name);
+                bindmaterialstate(locations[MATERIAL_TIME], locations[LEGACY_SCALE]);
                 glUniform1i_(locations[LIT], lit);
                 glUniform1i_(locations[HYBRID], hybrid);
+                glUniform1i_(locations[FULL_RT], fullrt);
                 glUniform1i_(locations[ROUGH_SPEC], rough);
                 glUniform1i_(locations[PACKED_NORMAL], usepacknorm());
                 glUniform1i_(locations[HALF_WIDTH], checkerboard ? width : 0);
                 glUniform1i_(locations[FRAME_PARITY], frameparity);
-                if(usebluenoise)
-                {
-                    glActiveTexture_(GL_TEXTURE0 + noiseunit);
-                    glBindSampler_(noiseunit, 0);
-                    glBindTexture(GL_TEXTURE_2D, bluenoisetexture);
-                }
-                if(hybrid)
-                {
-                    glUniform1i_(locations[FULL_RT], fullrt);
-                    glUniformMatrix4fv_(locations[VIEW_PROJECTION], 1, GL_FALSE, camprojmatrix.a.v);
-                    glUniform2f_(locations[VIEWPORT], float(vieww), float(viewh));
-                    glUniform1f_(locations[NEAR_PLANE], nearplane);
-                    glUniform1f_(locations[TRACE_TIME], float(totalmillis)*0.001f);
-                }
+                glUniformMatrix4fv_(locations[VIEW_PROJECTION], 1, GL_FALSE, camprojmatrix.a.v);
+                glUniform2f_(locations[VIEWPORT], float(vieww), float(viewh));
+                glUniform1f_(locations[NEAR_PLANE], nearplane);
+                glUniform1f_(locations[TRACE_TIME], float(totalmillis)*0.001f);
                 if(tracedebug())
                 {
                     glUniform1i_(locations[DEBUG], debugmode);
@@ -520,22 +566,13 @@ namespace renderer
                     glUniform1i_(locations[MOTION_VALID], motionvalid);
                     if(motionvalid) glUniformMatrix4fv_(locations[PREVIOUS_SCREEN], 1, GL_FALSE, tqaaprevscreenmatrix.a.v);
                 }
-                uint cascademask = 0;
-                int cascades = 0;
-                if(lit || rough)
+                if(ambient) glUniform3f_(locations[AMBIENT], ambient[0]*scale, ambient[1]*scale, ambient[2]*scale);
+                glUniform1i_(locations[CASCADE_MASK], cascademask);
+                if(lit)
                 {
-                    cascademask = bindreflectionlighting(shadowunit, cascades, lit);
-                    const float *ambient = getglobalparam("lightscale")->fval;
-                    // The deferred reflection composite applies lightscale.a to radiance.
-                    const float scale = 1.0f/ambient[3];
-                    glUniform3f_(locations[AMBIENT], ambient[0]*scale, ambient[1]*scale, ambient[2]*scale);
-                    if(lit)
-                    {
-                        glUniform1i_(locations[CASCADE_MASK], cascademask);
-                        const float *sun = getglobalparam("sunlightcolor")->fval;
-                        glUniform3f_(locations[SUN_COLOR], sun[0]*scale, sun[1]*scale, sun[2]*scale);
-                        if(debugmode == 14) glUniform1f_(locations[DEBUG_LIGHT_SCALE], ambient[3]);
-                    }
+                    const float *sun = getglobalparam("sunlightcolor")->fval;
+                    glUniform3f_(locations[SUN_COLOR], sun[0]*scale, sun[1]*scale, sun[2]*scale);
+                    if(debugmode == 14) glUniform1f_(locations[DEBUG_LIGHT_SCALE], ambient[3]);
                 }
                 if(cascademask)
                 {
@@ -550,28 +587,59 @@ namespace renderer
                 glUniform1f_(locations[FAR_PLANE], float(farplane));
                 glUniform2f_(locations[PIXEL_OFFSET], pixeloffset.x, pixeloffset.y);
                 glUniform1i_(locations[DEPTH_FORMAT], gdepthformat);
-                bindscene(locations[SCENE]);
-                glBindImageTexture_(0, checkerboard ? checkerboardraw[frameparity] : result, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA16F);
-                if(bestdistance) glBindImageTexture_(1, bestdistance, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32F);
+            };
+
+            glBindImageTexture_(0, checkerboard ? checkerboardraw[frameparity] : result, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+            if(split) loopi(3) glBindImageTexture_(1 + i, hitimages[i], 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32UI);
+            auto dispatch = [&]() { glDispatchCompute_((tracewidth + 15)/16, (height + 15)/16, 1); };
+            {
+                profiling::Scope timer(tracepass, timed);
+                bindprogram(program);
+                bindscene(program.uniforms[SCENE]);
+                // Order writes to targets reused across frames after earlier reads of those targets.
                 glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+                if(tracemode == BATCHED_TRACE)
+                {
+                    bindreflectionmaterials();
+                    for(uint batch = 0; batch < batches; ++batch)
+                    {
+                        if(batch) glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | (collect ? GL_SHADER_STORAGE_BARRIER_BIT : 0));
+                        bindreflectionbatch(program.uniforms[MATERIAL_RANGE], batch);
+                        glUniform1i_(program.uniforms[FIRST], batch == 0);
+                        glUniform1i_(program.uniforms[LAST], batch + 1 == batches);
+                        dispatch();
+                    }
+                }
+                else
+                {
+                    if(split) bindcoveragematerials();
+                    else bindbindlessmaterials();
+                    dispatch();
+                }
+                GLbitfield barriers = split ? GL_SHADER_IMAGE_ACCESS_BARRIER_BIT : GL_TEXTURE_FETCH_BARRIER_BIT;
+                if(collect) barriers |= GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT;
+                glMemoryBarrier_(barriers);
+            }
+            if(split)
+            {
+                profiling::Scope timer(RT_REFLECTION_SHADE, timed);
+                const Program &shade = programs[BATCH_SHADE][multisampled][rectangle][tracedebug()][false][false];
+                bindprogram(shade);
+                if(tracemode == COVERAGE_TRACE) bindreflectionmaterials();
+                // Each pixel belongs to one shading batch. Scratch is read-only throughout shading.
                 for(uint batch = 0; batch < batches; ++batch)
                 {
-                    const bool last = batch + 1 == batches;
-                    bindmaterialbatch(program.name, batch);
-                    glUniform1i_(locations[FIRST], batch == 0);
-                    glUniform1i_(locations[LAST], last);
-                    glUniform1i_(locations[COLLECT], collect);
-                    glDispatchCompute_((tracewidth + 15)/16, (height + 15)/16, 1);
-                    GLbitfield barriers = last ? GL_TEXTURE_FETCH_BARRIER_BIT : GL_SHADER_IMAGE_ACCESS_BARRIER_BIT;
-                    if(collect) barriers |= last ? GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT : GL_SHADER_STORAGE_BARRIER_BIT;
-                    glMemoryBarrier_(barriers);
+                    bindreflectionbatch(shade.uniforms[MATERIAL_RANGE], batch);
+                    dispatch();
                 }
-                if(cascademask) glBindSampler_(shadowunit, 0);
-                if(usebluenoise)
-                {
-                    glActiveTexture_(GL_TEXTURE0 + noiseunit);
-                    glBindTexture(GL_TEXTURE_2D, 0);
-                }
+                glMemoryBarrier_(GL_TEXTURE_FETCH_BARRIER_BIT);
+            }
+            else glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, REFLECTION_HANDLE_BINDING, 0);
+            if(cascademask) glBindSampler_(shadowunit, 0);
+            if(usebluenoise)
+            {
+                glActiveTexture_(GL_TEXTURE0 + noiseunit);
+                glBindTexture(GL_TEXTURE_2D, 0);
             }
             if(collect)
             {
@@ -584,19 +652,22 @@ namespace renderer
             if(checkerboard)
             {
                 profiling::Scope timer(RT_REFLECTION_RECONSTRUCT, !debugmode);
-                reconstructcheckerboard(pass, projection, pixeloffset);
+                reconstructcheckerboard(sampling, projection, pixeloffset);
             }
-            presentedtexture = temporal ? accumulatereflections(result, projection, pixeloffset, 2 * pass + checkerboard, rough,
+            presentedtexture = temporal ? accumulatereflections(result, projection, pixeloffset, int(sampling), rough,
                                                                 temporaldebug() ? debugmode : 0) : result;
             if(totalscope >= 0) end(totalscope);
             glBindImageTexture_(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
-            if(bestdistance) glBindImageTexture_(1, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+            if(split) loopi(3) glBindImageTexture_(1 + i, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32UI);
             for(uint binding = NODE_BINDING; binding < MATERIAL_BINDING_COUNT; ++binding)
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, binding, 0);
             glUseProgram_(GLuint(previousprogram));
             glActiveTexture_(GL_TEXTURE0);
             presentedbatches = batches;
-            presentedpass = pass;
+            presentedkey = settings;
+            presentedmode = tracemode;
+            presentedrough = rough;
+            presentedblue = usebluenoise;
             presented = true;
             batches = 0;
             return true;
@@ -630,23 +701,26 @@ namespace renderer
             const bool checkerboard = checkerboardraw[0] != 0;
             const int pixels = checkerboard ? (width*height + (frameparity == 1 ? 1 : 0))/2 : width*height;
             const double rawbytes = checkerboard ? 16.0*tracewidth*height : 0.0;
-            const double extra = (rawbytes - (bestdistance ? 4.0*(width - tracewidth)*height : 0.0))/1024;
-            const double temporalkib = reflectiontemporalbytes()/1024.0;
-            const double kib = (8.0*width*height + rawbytes + (bestdistance ? 4.0*tracewidth*height : 0.0) +
-                                (statsbuffer ? sizeof(counts) : 0))/1024 + noisekib + temporalkib;
-            if(sampled && sampledpass == presentedpass && sampleddebug == debugmode && sampleddebugworld == debugworld)
+            const double scratchbytes = hitimages[0] ? 48.0*tracewidth*height : 0.0;
+            const double kib = (8.0*width*height + rawbytes + scratchbytes + (statsbuffer ? sizeof(counts) : 0))/1024 +
+                               noisekib + reflectiontemporalbytes()/1024.0;
+            const char *const modes[] = { "Bindless", "Coverage + batched shading", "Batched traversal + shading" };
+            string detail;
+            if(rtreflectionstats && sampled && sampledkey == statsepoch)
             {
                 const double success = counts[SCREEN_RAYS] ? 100.0*counts[SCREEN_HITS]/counts[SCREEN_RAYS] : 0.0;
                 const double meantaps = counts[SCREEN_RAYS] ? double(counts[SCREEN_TAPS])/counts[SCREEN_RAYS] : 0.0;
-                formatstring(summary, "Reflections %dx%d  %d pixels  %u batches  Primary %u  SSR %u/%u (%.1f%%)  BVH %u queries / %u hits"
-                                      "  Env %u  %.1f taps/ray  %u rejected  %.1f KiB (+%.1f checkerboard, %d noise, %.1f temporal)",
-                             tracewidth, height, pixels, presentedbatches, counts[SOURCE_RAYS], counts[SCREEN_HITS], counts[SCREEN_RAYS], success,
-                             counts[BVH_RAYS], counts[BVH_HITS], counts[ENVIRONMENT_RAYS], meantaps, counts[SCREEN_REJECTED],
-                             kib, extra, noisekib, temporalkib);
+                formatstring(detail, "Primary %u  SSR %u/%u (%.1f%%, %.1f taps)  ClosestHit %u  World hits %u  Env %u  Rejected %u",
+                             counts[SOURCE_RAYS], counts[SCREEN_HITS], counts[SCREEN_RAYS], success, meantaps,
+                             counts[BVH_RAYS], counts[BVH_HITS], counts[ENVIRONMENT_RAYS], counts[SCREEN_REJECTED]);
             }
-            else formatstring(summary, "Reflections %dx%d  %d pixels  %u batches  %.1f KiB (+%.1f checkerboard, %d noise, %.1f temporal)  ray statistics %s",
-                              tracewidth, height, pixels, presentedbatches, kib, extra, noisekib, temporalkib,
-                              bufferstorage && glMapBufferRange_ && fencesync && pollsync && deletesync ? "pending" : "unavailable");
+            else formatstring(detail, "Ray statistics %s", !rtreflectionstats ? "off" :
+                              (statsavailable ? "pending" : "unavailable"));
+            const char *samplingmode = presentedkey & (1u << 3) ? "Hybrid FullRT" : (presentedkey & (1u << 2) ? "Hybrid" : "RT-only");
+            formatstring(summary, "%s  %s  %s  Blue Noise %s  %d pixels  %u material batches  %.1f KiB  %s",
+                         modes[presentedmode], samplingmode,
+                         presentedrough ? "Rough" : "Mirror", presentedblue ? "on" : "off", pixels,
+                         presentedmode == BINDLESS_TRACE ? 0 : presentedbatches, kib, detail);
             return summary;
         }
 
@@ -655,7 +729,9 @@ namespace renderer
             releasetextures();
             cleanupreflectiontemporal();
             releasebluenoise();
-            for(auto &multisampled : programs) for(auto &rectangle : multisampled) for(auto &debug : rectangle) for(Program &program : debug)
+            releasereflectionmaterials();
+            for(auto &kind : programs) for(auto &multisampled : kind) for(auto &rectangle : multisampled)
+            for(auto &debug : rectangle) for(auto &noise : debug) for(Program &program : noise)
             {
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};

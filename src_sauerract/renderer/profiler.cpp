@@ -18,16 +18,7 @@ namespace renderer
                 "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Water", "GPU particles", "Decals",
                 "Transparency", "Grass", "Lens flares", "Post-processing",
                 "Ray tracing upload", "Ray tracing surface queries", "Particles with ray queries",
-                "World-space reflections (M10)", "World-space reflections (M10, unlit)",
-                "Hybrid reflections (mirror)", "Hybrid reflections (mirror, unlit)",
-                "Hybrid reflections (mirror, FullRT)", "Hybrid reflections (mirror, FullRT, unlit)",
-                "Hybrid reflections (mirror, Blue Noise)", "Hybrid reflections (mirror, Blue Noise, unlit)",
-                "Hybrid reflections (mirror, Blue Noise, FullRT)", "Hybrid reflections (mirror, Blue Noise, FullRT, unlit)",
-                "Hybrid reflections (rough, hash)", "Hybrid reflections (rough, hash, unlit)",
-                "Hybrid reflections (rough, hash, FullRT)", "Hybrid reflections (rough, hash, FullRT, unlit)",
-                "Hybrid reflections (rough, Blue Noise)", "Hybrid reflections (rough, Blue Noise, unlit)",
-                "Hybrid reflections (rough, Blue Noise, FullRT)", "Hybrid reflections (rough, Blue Noise, FullRT, unlit)",
-                "Reflection trace (checkerboard)", "Checkerboard reconstruction",
+                "Reflection trace + shading", "Reflection trace", "Reflection hit shading", "Checkerboard reconstruction",
                 "Reflection total (standard, temporal off)", "Reflection total (checkerboard, temporal off)",
                 "Reflection temporal accumulation", "Reflection total (standard, temporal on)", "Reflection total (checkerboard, temporal on)"
             };
@@ -60,9 +51,10 @@ namespace renderer
             Sample history[HISTORY_SLOTS];
             Summary summaries[FRAME];
             QueryFrame *recording;
-            unsigned int serial, latestframe;
+            unsigned int serial, latestframe, reflectionstart, lastreflectionsettings;
+            bool reflectionsettingsvalid;
             uint64_t activepasses, visiblepasses;
-            int head, pending, lastrefresh, displayedwindow;
+            int head, pending, lastrefresh, displayedwindow, reflectionwidth, reflectionheight;
             float framems = -1;
             bool timestampchecked, timestamps, dirty;
 
@@ -257,11 +249,25 @@ namespace renderer
             memset(summaries, 0, sizeof(summaries));
             recording = NULL;
             recordingframe = latestframe = 0;
+            reflectionsettingsvalid = false;
+            reflectionstart = 0;
             activepasses = visiblepasses = 0;
             head = pending = displayedwindow = 0;
             framems = -1;
             sessionactive = dirty = false;
             timestampchecked = timestamps = false;
+        }
+
+        void reflectionsettings(unsigned int settings, int width, int height)
+        {
+            if(reflectionsettingsvalid && settings == lastreflectionsettings && width == reflectionwidth && height == reflectionheight) return;
+            reflectionsettingsvalid = true;
+            lastreflectionsettings = settings;
+            reflectionwidth = width;
+            reflectionheight = height;
+            reflectionstart = recordingframe ? recordingframe : serial + 1;
+            for(int i = RT_REFLECTION_TRACE_SHADE; i <= RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL; ++i) summaries[i] = {};
+            dirty = true;
         }
 
         static void refresh()
@@ -278,6 +284,7 @@ namespace renderer
                 loopj(displayedwindow)
                 {
                     const unsigned int number = latestframe - j;
+                    if(i >= RT_REFLECTION_TRACE_SHADE && i <= RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL && number < reflectionstart) continue;
                     const Sample &sample = history[number%HISTORY_SLOTS];
                     if(sample.number != number || !(sample.valid & (1ull << i))) continue;
                     values[count++] = sample.ms[i];

@@ -2,6 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/raytracing/raytracing.h"
 #include "SDL_image.h"
 
 #ifndef SDL_IMAGE_VERSION_ATLEAST
@@ -3641,7 +3642,12 @@ GLuint lookupenvmap(ushort emid)
 void cleanuptexture(Texture *t)
 {
     DELETEA(t->alphamask);
-    if(t->id) { glDeleteTextures(1, &t->id); t->id = 0; }
+    if(t->id)
+    {
+        renderer::raytracing::forgetmaterialtexture(t->id);
+        glDeleteTextures(1, &t->id);
+        t->id = 0;
+    }
     if(t->type&Texture::TRANSIENT) textures.remove(t->name);
 }
 
@@ -3699,6 +3705,11 @@ void reloadtex(char *name)
     }
     else
     {
+        if(oldtex.id)
+        {
+            renderer::raytracing::forgetmaterialtexture(oldtex.id);
+            glDeleteTextures(1, &oldtex.id);
+        }
         const bool resized = t->xs != oldtex.xs || t->ys != oldtex.ys;
         if(resized || !renderer::hmm::reloadheightmap(t))
         {

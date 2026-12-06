@@ -29,9 +29,28 @@ namespace renderer
         };
 
         static std::vector<MaterialSource> surfaces;
-        static std::vector<Material> uploaded, records;
-        static std::vector<MaterialBatch> batches;
-        static GLuint buffer;
+        struct MaterialBuffer
+        {
+            GLuint name = 0;
+            std::vector<Material> uploaded;
+        };
+
+        using TextureHandle = std::array<uint, 2>;
+        static_assert(sizeof(TextureHandle) == 8, "Bindless handle layout must match std430 uvec2");
+        typedef uint64_t (APIENTRYP GetTextureHandle)(GLuint);
+        typedef void (APIENTRYP SetTextureResidency)(uint64_t);
+        static std::vector<Material> reflectionrecords, reflectionstaging;
+        static std::vector<MaterialBatch> batches, reflectionbatches;
+        static MaterialBatch coveragebatch;
+        static MaterialBuffer materials, reflectionmaterials, coveragematerials, bindlessmaterials;
+        static std::vector<TextureHandle> uploadedhandles;
+        static std::map<GLuint, uint64_t> residenthandles;
+        static GLuint handlebuffer;
+        static uint materialrevision;
+        static int retrybindless;
+        static bool bindlesstablevalid, coveragetablevalid, coverageoverflow, reflectionbatchesvalid;
+        static GetTextureHandle gethandle;
+        static SetTextureResidency makeresident, makenonresident;
         static GLint64EXT materiallimit;
         static bool checkedlimits;
 
@@ -189,57 +208,81 @@ namespace renderer
         void setsurfacematerials(const std::vector<MaterialSource> &sources)
         {
             surfaces = sources;
+            ++materialrevision;
+        }
+
+        unsigned int materialgeneration()
+        {
+            return materialrevision;
+        }
+
+        static void releasebuffer(MaterialBuffer &storage)
+        {
+            if(storage.name) glDeleteBuffers_(1, &storage.name);
+            storage = {};
+        }
+
+        static void releasebindlessmaterials()
+        {
+            if(!residenthandles.empty())
+            {
+                // Texture residency must outlive queued dispatches that reference these handles.
+                glFinish();
+                for(const auto &entry : residenthandles) makenonresident(entry.second);
+                residenthandles.clear();
+            }
+            if(handlebuffer) glDeleteBuffers_(1, &handlebuffer);
+            handlebuffer = 0;
+            uploadedhandles.clear();
+            releasebuffer(bindlessmaterials);
+            retrybindless = 0;
+            bindlesstablevalid = false;
+        }
+
+        void forgetmaterialtexture(unsigned int texture)
+        {
+            ++materialrevision;
+            auto entry = residenthandles.find(texture);
+            if(entry != residenthandles.end())
+            {
+                glFinish();
+                makenonresident(entry->second);
+                residenthandles.erase(entry);
+                bindlesstablevalid = false;
+            }
+            retrybindless = 0;
+        }
+
+        void releasereflectionmaterials()
+        {
+            releasebindlessmaterials();
+            releasebuffer(reflectionmaterials);
+            releasebuffer(coveragematerials);
+            std::vector<Material>().swap(reflectionrecords);
+            std::vector<Material>().swap(reflectionstaging);
+            std::vector<MaterialBatch>().swap(reflectionbatches);
+            coveragetablevalid = coverageoverflow = reflectionbatchesvalid = false;
+            gethandle = NULL;
+            makeresident = NULL;
+            makenonresident = NULL;
         }
 
         void releasematerials()
         {
-            if(buffer) glDeleteBuffers_(1, &buffer);
-            buffer = 0;
+            releasebuffer(materials);
             std::vector<MaterialSource>().swap(surfaces);
-            std::vector<Material>().swap(uploaded);
-            std::vector<Material>().swap(records);
             std::vector<MaterialBatch>().swap(batches);
             materiallimit = 0;
             checkedlimits = false;
         }
 
-        static void resolvebatch(Material &material, uint index, uint texturemask)
-        {
-            MaterialBatch *batch = &batches.back();
-            uint count = batch->count, units[TEXTURE_ROLES] = {};
-            for(uint i = 0; i < TEXTURE_ROLES; ++i)
-            {
-                GLuint texture = (texturemask & (1u << i)) ? material.maps[i] : 0;
-                if(!texture) continue;
-                GLuint *slot = std::find(batch->textures, batch->textures + count, texture);
-                if(slot == batch->textures + count)
-                {
-                    if(count == MATERIAL_TEXTURE_UNITS)
-                    {
-                        batch->end = index;
-                        batches.push_back({ index, index, 0, {} });
-                        resolvebatch(material, index, texturemask);
-                        return;
-                    }
-                    *slot = texture;
-                    ++count;
-                }
-                units[i] = uint(slot - batch->textures) + 1;
-            }
-            batch->count = count;
-            batch->end = index + 1;
-            memcpy(material.maps, units, sizeof(units));
-        }
+        static constexpr uint reflectionmaps = (1u << DIFFUSE) | (1u << GLOW) | (1u << COVERAGE) | (1u << DETAIL_DIFFUSE) | (1u << DECAL);
 
-        unsigned int preparematerials(MaterialTextures textures)
+        static bool readmaterials(std::vector<Material> &records)
         {
-            if(!prepare() || surfaces.empty() || !materialsupported() || surfaces.size() > size_t(materiallimit)/sizeof(Material)) return 0;
-            const uint texturemask = textures == REFLECTION_MATERIAL_TEXTURES
-                ? (1u << DIFFUSE) | (1u << GLOW) | (1u << COVERAGE) | (1u << DETAIL_DIFFUSE) | (1u << DECAL) : (1u << TEXTURE_ROLES) - 1;
+            if(!prepare() || surfaces.empty() || !materialsupported() || surfaces.size() > size_t(materiallimit)/sizeof(Material)) return false;
             records.clear();
             records.reserve(surfaces.size());
-            batches.clear();
-            batches.push_back({ 0, 0, 0, {} });
             for(uint i = 0; i < surfaces.size(); ++i)
             {
                 const MaterialSource &source = surfaces[i];
@@ -248,11 +291,12 @@ namespace renderer
                 material.info[0] = source.mesh < 0 ? source.surface : 0x80000000u | i;
                 if(source.mesh < 0) worldmaterial(source.surface, material);
                 else modelmaterial(source, material);
-                resolvebatch(material, i, texturemask);
             }
+            return true;
+        }
 
-            const size_t size = records.size()*sizeof(Material);
-            if(buffer && records.size() == uploaded.size() && !memcmp(records.data(), uploaded.data(), size)) return uint(batches.size());
+        static bool uploadtable(GLuint &buffer, const void *data, size_t size)
+        {
             GLint previous = 0;
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previous);
             for(GLenum error; (error = glGetError()) != GL_NO_ERROR;)
@@ -260,40 +304,244 @@ namespace renderer
                 if(glerr) glerror(__FILE__, __LINE__, error);
             }
             if(!buffer) glGenBuffers_(1, &buffer);
+            if(!buffer) return false;
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, buffer);
-            glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(size), records.data(), GL_DYNAMIC_DRAW);
+            glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(size), data, GL_DYNAMIC_DRAW);
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(previous));
-            if(!buffer || glGetError() != GL_NO_ERROR)
-            {
-                uploaded.clear();
-                return 0;
-            }
-            uploaded.swap(records);
-            return uint(batches.size());
+            return glGetError() == GL_NO_ERROR;
         }
 
-        void bindmaterialbatch(unsigned int program, unsigned int batch)
+        static bool uploadmaterials(MaterialBuffer &storage, std::vector<Material> &records)
         {
-            ASSERT(batch < batches.size());
-            const MaterialBatch &entry = batches[batch];
-            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING, buffer);
-            glUniform2ui_(glGetUniformLocation_(program, "rtMaterialRange"), entry.first, entry.end);
-            glUniform1f_(glGetUniformLocation_(program, "rtTime"), float(lastmillis));
-            glUniform2f_(glGetUniformLocation_(program, "rtLegacyScale"), pbrroughnessscale, pbrspecularscale);
-            GLint active = GL_TEXTURE0;
-            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            const size_t size = records.size()*sizeof(Material);
+            if(storage.name && records.size() == storage.uploaded.size() && !memcmp(records.data(), storage.uploaded.data(), size)) return true;
+            if(!uploadtable(storage.name, records.data(), size))
+            {
+                storage.uploaded.clear();
+                return false;
+            }
+            storage.uploaded.swap(records);
+            return true;
+        }
+
+        static bool resolveunits(Material &material, MaterialBatch &batch, uint texturemask)
+        {
+            uint count = batch.count, units[TEXTURE_ROLES] = {};
+            for(uint i = 0; i < TEXTURE_ROLES; ++i)
+            {
+                const GLuint texture = (texturemask & (1u << i)) ? material.maps[i] : 0;
+                if(!texture) continue;
+                GLuint *slot = std::find(batch.textures, batch.textures + count, texture);
+                if(slot == batch.textures + count)
+                {
+                    if(count == MATERIAL_TEXTURE_UNITS) return false;
+                    *slot = texture;
+                    ++count;
+                }
+                units[i] = uint(slot - batch.textures) + 1;
+            }
+            batch.count = count;
+            memcpy(material.maps, units, sizeof(units));
+            return true;
+        }
+
+        static uint preparebatches(std::vector<Material> &records, uint texturemask, MaterialBuffer &storage, std::vector<MaterialBatch> &entries)
+        {
+            entries.clear();
+            entries.push_back({});
+            for(uint i = 0; i < records.size(); ++i)
+            {
+                if(!resolveunits(records[i], entries.back(), texturemask))
+                {
+                    entries.push_back({ i, i, 0, {} });
+                    if(!resolveunits(records[i], entries.back(), texturemask)) return 0;
+                }
+                entries.back().end = i + 1;
+            }
+            return uploadmaterials(storage, records) ? uint(entries.size()) : 0;
+        }
+
+        unsigned int preparematerials(MaterialTextures textures)
+        {
+            std::vector<Material> records;
+            if(!readmaterials(records)) return 0;
+            return preparebatches(records, textures == REFLECTION_MATERIAL_TEXTURES ? reflectionmaps : (1u << TEXTURE_ROLES) - 1,
+                                  materials, batches);
+        }
+
+        bool preparereflectionmaterials()
+        {
+            if(!readmaterials(reflectionstaging)) return false;
+            if(reflectionstaging.size() == reflectionrecords.size() &&
+               !memcmp(reflectionstaging.data(), reflectionrecords.data(), reflectionrecords.size()*sizeof(Material))) return true;
+            reflectionrecords.swap(reflectionstaging);
+            bindlesstablevalid = coveragetablevalid = coverageoverflow = reflectionbatchesvalid = false;
+            retrybindless = 0;
+            return true;
+        }
+
+        bool preparecoveragematerials()
+        {
+            if(coveragetablevalid || coverageoverflow) return coveragetablevalid;
+            coveragebatch = {};
+            auto records = reflectionrecords;
+            for(Material &material : records)
+            {
+                // Only cutouts need texture access during traversal.
+                if(material.colorcutoff.w < 0.0f) material.maps[COVERAGE] = 0;
+                if(!resolveunits(material, coveragebatch, 1u << COVERAGE))
+                {
+                    coverageoverflow = true;
+                    return false;
+                }
+            }
+            return coveragetablevalid = uploadmaterials(coveragematerials, records);
+        }
+
+        unsigned int preparereflectionbatches()
+        {
+            if(reflectionbatchesvalid) return uint(reflectionbatches.size());
+            auto records = reflectionrecords;
+            const uint count = preparebatches(records, reflectionmaps, reflectionmaterials, reflectionbatches);
+            reflectionbatchesvalid = count != 0;
+            return count;
+        }
+
+        bool preparebindlessmaterials()
+        {
+            if(bindlesstablevalid) return true;
+            if(totalmillis < retrybindless) return false;
+            if(!gethandle || !makeresident || !makenonresident)
+            {
+                gethandle = reinterpret_cast<GetTextureHandle>(SDL_GL_GetProcAddress("glGetTextureHandleARB"));
+                makeresident = reinterpret_cast<SetTextureResidency>(SDL_GL_GetProcAddress("glMakeTextureHandleResidentARB"));
+                makenonresident = reinterpret_cast<SetTextureResidency>(SDL_GL_GetProcAddress("glMakeTextureHandleNonResidentARB"));
+                if(!gethandle || !makeresident || !makenonresident)
+                {
+                    retrybindless = totalmillis + 1000;
+                    return false;
+                }
+            }
+
+            auto records = reflectionrecords;
+            std::map<GLuint, uint> indices;
+            std::vector<TextureHandle> handles(1);
+            for(GLenum error; (error = glGetError()) != GL_NO_ERROR;)
+            {
+                if(glerr) glerror(__FILE__, __LINE__, error);
+            }
+            for(Material &material : records) for(uint role = 0; role < TEXTURE_ROLES; ++role)
+            {
+                uint &texture = material.maps[role];
+                if(!(reflectionmaps & (1u << role))) texture = 0;
+                if(!texture) continue;
+                const auto added = indices.emplace(texture, uint(handles.size()));
+                if(added.second)
+                {
+                    const auto cached = residenthandles.find(texture);
+                    uint64_t handle;
+                    if(cached != residenthandles.end()) handle = cached->second;
+                    else
+                    {
+                        handle = gethandle(texture);
+                        if(handle) makeresident(handle);
+                        const GLenum error = glGetError();
+                        if(!handle || error != GL_NO_ERROR)
+                        {
+                            releasebindlessmaterials();
+                            retrybindless = totalmillis + 1000;
+                            return false;
+                        }
+                        residenthandles.emplace(texture, handle);
+                    }
+                    handles.push_back({ uint(handle), uint(handle >> 32) });
+                }
+                texture = added.first->second;
+            }
+
+            if(handles.size() > size_t(materiallimit)/sizeof(TextureHandle) ||
+               ((handles != uploadedhandles || !handlebuffer) && !uploadtable(handlebuffer, handles.data(), handles.size()*sizeof(TextureHandle))) ||
+               !uploadmaterials(bindlessmaterials, records))
+            {
+                releasebindlessmaterials();
+                retrybindless = totalmillis + 1000;
+                return false;
+            }
+            uploadedhandles.swap(handles);
+            if(residenthandles.size() > indices.size())
+            {
+                glFinish();
+                for(auto entry = residenthandles.begin(); entry != residenthandles.end();)
+                {
+                    if(indices.count(entry->first)) ++entry;
+                    else
+                    {
+                        makenonresident(entry->second);
+                        entry = residenthandles.erase(entry);
+                    }
+                }
+            }
+            return bindlesstablevalid = true;
+        }
+
+        static void bindtextures(const MaterialBatch &entry, GLenum restoreunit)
+        {
             for(uint i = 0; i < entry.count; ++i)
             {
                 glActiveTexture_(GL_TEXTURE0 + i);
                 if(glBindSampler_) glBindSampler_(i, 0);
                 glBindTexture(GL_TEXTURE_2D, entry.textures[i]);
             }
-            glActiveTexture_(GLenum(active));
+            glActiveTexture_(restoreunit);
+        }
+
+        void bindmaterialstate(int time, int scale)
+        {
+            glUniform1f_(time, float(lastmillis));
+            glUniform2f_(scale, pbrroughnessscale, pbrspecularscale);
+        }
+
+        void bindmaterialbatch(unsigned int program, unsigned int batch)
+        {
+            ASSERT(batch < batches.size());
+            const MaterialBatch &entry = batches[batch];
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING, materials.name);
+            glUniform2ui_(glGetUniformLocation_(program, "rtMaterialRange"), entry.first, entry.end);
+            bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"));
+            GLint active = GL_TEXTURE0;
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            bindtextures(entry, GLenum(active));
+        }
+
+        void bindreflectionmaterials()
+        {
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING, reflectionmaterials.name);
+        }
+
+        void bindreflectionbatch(int range, unsigned int batch)
+        {
+            ASSERT(batch < reflectionbatches.size());
+            const MaterialBatch &entry = reflectionbatches[batch];
+            glUniform2ui_(range, entry.first, entry.end);
+            bindtextures(entry, GL_TEXTURE0);
+        }
+
+        void bindcoveragematerials()
+        {
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING, coveragematerials.name);
+            bindtextures(coveragebatch, GL_TEXTURE0);
+        }
+
+        void bindbindlessmaterials()
+        {
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING, bindlessmaterials.name);
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, REFLECTION_HANDLE_BINDING, handlebuffer);
         }
 
         unsigned long long materialbytes()
         {
-            return uploaded.size()*sizeof(Material);
+            return (materials.uploaded.size() + reflectionmaterials.uploaded.size() + coveragematerials.uploaded.size() +
+                    bindlessmaterials.uploaded.size())*sizeof(Material) + uploadedhandles.size()*sizeof(TextureHandle);
         }
     }
 }

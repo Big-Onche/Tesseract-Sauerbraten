@@ -15,7 +15,8 @@ namespace renderer
             NODE_BINDING = 8, TRIANGLE_BINDING, BINDING_COUNT,
             BUFFER_COUNT = 2,
             MATERIAL_BINDING = BINDING_COUNT, MATERIAL_BINDING_COUNT,
-            MATERIAL_TEXTURE_UNITS = 16
+            MATERIAL_TEXTURE_UNITS = 16,
+            REFLECTION_HANDLE_BINDING = MATERIAL_BINDING_COUNT + 1
         };
 
         enum Consumer
@@ -74,6 +75,7 @@ namespace renderer
         // Bind the query program first. Binding a batch modifies units 0-15, including their sampler objects.
         unsigned int preparematerials(MaterialTextures textures = ALL_MATERIAL_TEXTURES);
         void bindmaterialbatch(unsigned int program, unsigned int batch);
+        void forgetmaterialtexture(unsigned int texture);
         unsigned long long materialbytes();
         bool debugview();
         const char *profilesummary();

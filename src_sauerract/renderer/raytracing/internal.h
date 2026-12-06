@@ -188,6 +188,17 @@ namespace renderer
         void release(Storage &storage);
         void setsurfacematerials(const std::vector<MaterialSource> &sources);
         void releasematerials();
+        unsigned int materialgeneration();
+        bool preparereflectionmaterials();
+        bool preparebindlessmaterials();
+        bool preparecoveragematerials();
+        unsigned int preparereflectionbatches();
+        void bindmaterialstate(int time, int scale);
+        void bindbindlessmaterials();
+        void bindcoveragematerials();
+        void bindreflectionmaterials();
+        void bindreflectionbatch(int range, unsigned int batch);
+        void releasereflectionmaterials();
         void releasedebug();
 
         void startbenchmark(bool validate);
