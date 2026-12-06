@@ -198,7 +198,8 @@ namespace renderer
             retired.push_back(std::move(batch));
         }
 
-        // A scene packet starts with the TLAS word address, followed by 32 words per instance.
+        // The scene header holds the TLAS address/mask and a compact static descriptor.
+        // The TLAS instances follow it, using 32 words each.
         void appendinstance(std::vector<uint> &records, const Instance &instance, uint nodes, uint triangles, uint shading)
         {
             const size_t start = records.size();
@@ -237,10 +238,31 @@ namespace renderer
                 auto found = allocations.find(entry.second.get());
                 if(found != allocations.end()) next.emplace(entry.second.get(), found->second);
             }
-            std::vector<uint> records(1, ~0u);
-            uint blaswords = 0;
+            std::vector<uint> records(SCENE_HEADER_WORDS, 0);
+            records[0] = records[2] = ~0u;
+            uint blaswords = 0, staticwords = 0;
+            size_t staticbytes = 0;
+            if(update.staticworld && !update.staticworld->geometry.triangles.empty())
+            {
+                MeshData &mesh = *update.staticworld;
+                const Scene &geometry = mesh.geometry;
+                const auto &words = geometry.layouts[geometry.layout].words;
+                auto result = next.try_emplace(&mesh);
+                Allocation &allocation = result.first->second;
+                auto old = allocations.find(&mesh);
+                if(old != allocations.end()) allocation = old->second;
+                else success = uploadmesh(update, target, mesh, allocation, limit, uploaded);
+                records[2] = uint(allocation.nodes.offset/sizeof(uint));
+                records[3] = uint(allocation.triangles.offset/sizeof(Triangle));
+                records[4] = uint(allocation.shading.offset/sizeof(uint));
+                records[5] = records[4] + mesh.owneroffset - words[3];
+                records[6] = mesh.mask;
+                staticwords = (words[0] >> RT_DEPTH_SHIFT)*(geometry.layout == CWBVH ? 1u : 2u);
+                staticbytes = allocation.nodes.bytes + allocation.shading.bytes + allocation.triangles.bytes;
+            }
             for(const Instance &instance : update.instances)
             {
+                if(!success) break;
                 const Scene &geometry = instance.mesh->geometry;
                 const uint depth = geometry.layouts[geometry.layout].words[0] >> RT_DEPTH_SHIFT;
                 blaswords = max(blaswords, depth*(geometry.layout == CWBVH ? 1u : 2u));
@@ -256,6 +278,7 @@ namespace renderer
                     }
                 }
                 const Allocation &allocation = found.first->second;
+                records[1] |= instance.mask;
                 appendinstance(records, instance, uint(allocation.nodes.offset/sizeof(uint)),
                                uint(allocation.triangles.offset/sizeof(Triangle)), uint(allocation.shading.offset/sizeof(uint)));
             }
@@ -266,9 +289,9 @@ namespace renderer
             }
 
             Range descriptor;
-            if(success && !update.instances.empty())
+            if(success && (records[1] || records[6]))
             {
-                records[0] = uint(root.offset/sizeof(uint));
+                if(records[1]) records[0] = uint(root.offset/sizeof(uint));
                 success = write(target, 0, descriptor, records.data(), records.size()*sizeof(uint), limit, uploaded);
             }
 
@@ -284,8 +307,10 @@ namespace renderer
                 target.scenebase = uint(descriptor.offset/sizeof(uint));
                 target.bytes = descriptor.bytes ? arenas[0].capacity + arenas[1].capacity : 0;
                 target.packedbytes = 0;
+                target.staticbytes = staticbytes;
                 for(const auto &buffer : after) for(const auto &entry : buffer) target.packedbytes += entry.second.bytes;
-                target.stackwords = descriptor.bytes ? 2*(tree.data.words[0] >> RT_DEPTH_SHIFT) + blaswords : 0;
+                const uint dynamicwords = records[1] ? 2*(tree.data.words[0] >> RT_DEPTH_SHIFT) + blaswords : 0;
+                target.stackwords = max(staticwords, dynamicwords);
             }
             else retire(after, before);
             for(int i = 0; i < BUFFER_COUNT; ++i)

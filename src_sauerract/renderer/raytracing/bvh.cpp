@@ -130,6 +130,11 @@ namespace renderer
             for(const Ray &ray : scene.rays)
             {
                 if(scene.cancelled.load(std::memory_order_relaxed)) return;
+                if(!(ray.mask & WORLD) || ray.exclude == 1u)
+                {
+                    scene.reference.push_back({ ray.maximum, 0, 0, ~0u, ~0u });
+                    continue;
+                }
                 tinybvh::Ray reference(position(vec(ray.origin).add(vec(ray.direction).mul(ray.minimum))), position(ray.direction),
                                        ray.maximum - ray.minimum);
                 tree.Intersect(reference);
@@ -170,8 +175,26 @@ namespace renderer
                     if(angle < 0) reflection.direction.sub(vec(normal).mul(2*angle));
                     collision.origin = vec(center).add(vec(normal).mul(0.25f + float(i%16)*0.25f));
                     if(i%2 == 0) collision.direction = vec(normal).neg();
+                    Ray &visibility = scene.rays[4*RT_RAYS_PER_WORKLOAD + i];
+                    if(i%8 == 1) visibility.mask = STATIC_MODEL;
+                    if(i%8 == 2) visibility.exclude = 1u;
                 }
-                if(scene.validate) validate(scene, tree);
+                if(scene.comparematerials)
+                {
+                    std::vector<uint> candidates;
+                    for(uint i = 0; i < scene.shading.size(); ++i)
+                        if(scene.shading[i].material & 4u || (scene.shading[i].material & 3u) == 3u) candidates.push_back(i);
+                    if(!candidates.empty()) loopi(RT_RAYS_PER_WORKLOAD)
+                    {
+                        const Triangle &triangle = scene.triangles[candidates[(uint64_t(i)*2654435761u) % candidates.size()]];
+                        const vec ab = vec(triangle.b).sub(triangle.a), ac = vec(triangle.c).sub(triangle.a);
+                        vec normal = vec().cross(ab, ac).normalize();
+                        const float u = (float(i%31) + 1)/64.0f, v = (float((i/31)%31) + 1)/64.0f;
+                        const vec spot = vec(triangle.a).add(vec(ab).mul(u)).add(vec(ac).mul(v));
+                        scene.rays[2*RT_RAYS_PER_WORKLOAD + i] = { vec(spot).add(vec(normal).mul(0.05f)), 0.001f, normal.neg(), 1.0f };
+                    }
+                }
+                if(scene.validate && !scene.comparematerials) validate(scene, tree);
             }
             if(scene.cancelled.load(std::memory_order_relaxed)) return;
 
@@ -204,13 +227,7 @@ namespace renderer
         }
         void buildcomparison(Scene &scene)
         {
-            MeshData world;
-            world.lo = world.hi = scene.triangles.front().a;
-            for(const Triangle &triangle : scene.triangles)
-            {
-                world.lo.min(triangle.a).min(triangle.b).min(triangle.c);
-                world.hi.max(triangle.a).max(triangle.b).max(triangle.c);
-            }
+            if(scene.comparematerials) return;
             const auto makeprobe = [&](float offset)
             {
                 auto mesh = std::make_shared<MeshData>();
@@ -234,7 +251,6 @@ namespace renderer
             const float distant = -128.0f;
             const vec one(1, 1, 1), origin(distant, distant, 0);
             auto &instances = scene.benchmarkinstances;
-            instances.push_back(makeinstance(world, 1, WORLD, vec(0, 0, 0), 0, 0, 0, one));
             instances.push_back(makeinstance(mesh, 2, DYNAMIC, origin, 31, 27, -13, vec(2, 0.75f, 3)));
             instances.push_back(makeinstance(mesh, 3, CHARACTER, vec(origin).add(vec(0, 64, 0)), 19, -35, 7, vec(-1, 2, 0.5f)));
 
@@ -243,18 +259,17 @@ namespace renderer
             TopLevel top;
             bool refit;
             updatetlas(top, instances, refit);
-            instances[1].forward[11] += 16;
-            for(int i = 0; i < 3; ++i) instances[1].inverse[4*i + 3] -= 16*instances[1].inverse[4*i + 2];
+            instances.front().forward[11] += 16;
+            for(int i = 0; i < 3; ++i) instances.front().inverse[4*i + 3] -= 16*instances.front().inverse[4*i + 2];
             // Replace one BLAS while the other two instances continue to share the original.
             instances.back().mesh = makeprobe(6);
             updatetlas(top, instances, refit);
             scene.benchmarkroot = std::move(top.data);
-            instances.front().mesh = NULL;
 
             // Analytical interior hits cover scale, rotation, reflection, masks, self-exclusion and the old location.
             for(uint i = 0; i < RT_VALIDATION_PROBES; ++i)
             {
-                const Instance &instance = instances[i >= 6 ? 3 : (i == 1 ? 2 : 1)];
+                const Instance &instance = instances[i >= 6 ? 2 : (i == 1 ? 1 : 0)];
                 const float *f = instance.forward;
                 vec a(f[3], f[7], f[11]), ab(f[0]*4, f[4]*4, f[8]*4), ac(f[1]*4, f[5]*4, f[9]*4);
                 vec n;

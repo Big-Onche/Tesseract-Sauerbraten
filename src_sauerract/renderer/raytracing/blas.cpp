@@ -15,12 +15,9 @@ namespace renderer
             return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         }
 
-        void buildmesh(MeshData &mesh, const MeshData *previous, Update &update)
+        void extractmesh(Scene &scene)
         {
-            const auto start = Clock::now();
-            Scene &scene = mesh.geometry;
             extractworld(scene);
-            if(scene.triangles.empty()) return;
 
             // Texture batches can change primitive order. Canonicalize authored triangles by position
             // so painting a surface can reuse the hierarchy even when the renderer reorders its indices.
@@ -39,14 +36,20 @@ namespace renderer
                 shading.reserve(order.size());
                 for(uint i : order)
                 {
-                    Triangle triangle = scene.triangles[i];
-                    triangle.primitive = uint(triangles.size());
-                    triangles.push_back(triangle);
+                    triangles.push_back(scene.triangles[i]);
                     shading.push_back(scene.shading[i]);
                 }
                 triangles.swap(scene.triangles);
                 shading.swap(scene.shading);
             }
+        }
+
+        void buildmesh(MeshData &mesh, const MeshData *previous, Update &update, bool allowrefit)
+        {
+            const auto start = Clock::now();
+            Scene &scene = mesh.geometry;
+            if(!scene.source.empty()) extractmesh(scene);
+            if(scene.triangles.empty()) return;
             mesh.lo = mesh.hi = scene.triangles.front().a;
             for(const Triangle &t : scene.triangles)
             {
@@ -77,7 +80,7 @@ namespace renderer
                     vec lo = vec(t.a).min(t.b).min(t.c), hi = vec(t.a).max(t.b).max(t.c);
                     bounds.push_back({ lo.x, lo.y, lo.z, hi.x, hi.y, hi.z });
                 }
-                if(previous && previous->quality > 0 && old.size() == scene.triangles.size())
+                if(allowrefit && previous && previous->quality > 0 && old.size() == scene.triangles.size())
                 {
                     data = previous->geometry.layouts[BINARY];
                     double cost = refitbinary(data, bounds);
@@ -98,5 +101,104 @@ namespace renderer
             ++update.rebuilds;
         }
 
+        static Shading unpackshading(const LayoutData &layout, uint index)
+        {
+            const uint *header = layout.words.data() + layout.words[3];
+            const uint *frame = header + 2 + 4*index;
+            Shading shading = { { frame[0], frame[1], frame[2] }, frame[3], {} };
+            if((shading.material & 3u) == 3u)
+                memcpy(shading.uv, header + 2 + 4*header[0] + 6*(index - header[1]), sizeof(shading.uv));
+            return shading;
+        }
+
+        void buildstatic(Update &update, const MeshData *previous)
+        {
+            const auto start = Clock::now();
+            MeshData &world = *update.staticworld;
+            Scene &scene = world.geometry;
+            const LayoutData *old = previous ? &previous->geometry.layouts[scene.layout] : nullptr;
+            if(previous)
+            {
+                scene.triangles.reserve(previous->geometry.triangles.size());
+                scene.shading.reserve(previous->geometry.triangles.size());
+            }
+            std::vector<uint> owners;
+            const auto append = [&](Chunk &part, uint mask)
+            {
+                if(update.cancelled.load(std::memory_order_relaxed)) return;
+                const uint first = uint(scene.triangles.size()), owner = uint(owners.size()/5);
+                if(part.mesh)
+                {
+                    Scene &fragment = part.mesh->geometry;
+                    extractmesh(fragment);
+                    for(Triangle &t : fragment.triangles)
+                    {
+                        if(mask == STATIC_MODEL)
+                        {
+                            t.a.rotate_around_z(part.cosine, part.sine).add(part.origin);
+                            t.b.rotate_around_z(part.cosine, part.sine).add(part.origin);
+                            t.c.rotate_around_z(part.cosine, part.sine).add(part.origin);
+                        }
+                        t.owner = owner;
+                        scene.triangles.push_back(t);
+                    }
+                    scene.shading.insert(scene.shading.end(), fragment.shading.begin(), fragment.shading.end());
+                    part.mesh.reset();
+                }
+                else if(part.count)
+                {
+                    for(uint i = part.first; i < part.first + part.count; ++i)
+                    {
+                        Triangle t = previous->geometry.triangles[i];
+                        t.owner = owner;
+                        scene.triangles.push_back(t);
+                        scene.shading.push_back(unpackshading(*old, i));
+                    }
+                }
+                part.first = first;
+                part.count = uint(scene.triangles.size()) - first;
+                if(part.count)
+                {
+                    // Recover the original instance and local primitive ID from the winning triangle index.
+                    world.mask |= mask;
+                    owners.insert(owners.end(), { first, part.id, mask, 0u, 0u });
+                    memcpy(owners.data() + owners.size() - 2, &part.cosine, sizeof(float));
+                    memcpy(owners.data() + owners.size() - 1, &part.sine, sizeof(float));
+                }
+            };
+            for(auto &entry : update.chunks) append(entry.second, WORLD);
+            for(auto &entry : update.staticmodels) append(entry.second, STATIC_MODEL);
+            if(update.cancelled.load(std::memory_order_relaxed)) return;
+            if(scene.triangles.empty())
+            {
+                update.staticupdatems = milliseconds(start);
+                return;
+            }
+
+            // Refit only when the primitive ranges still refer to the same groups.
+            bool compatible = old && previous->owneroffset && owners.size() == old->words.size() - previous->owneroffset;
+            if(compatible)
+            {
+                for(size_t i = 0; i < owners.size(); i += 5)
+                {
+                    const uint *prior = old->words.data() + previous->owneroffset + i;
+                    if(owners[i] != prior[0] || owners[i + 1] != prior[1] || owners[i + 2] != prior[2])
+                    {
+                        compatible = false;
+                        break;
+                    }
+                }
+            }
+            // Establish a reference SAH cost for later binary refits, including the first build.
+            scene.deformable = scene.layout == BINARY;
+            const double lastbuild = update.buildms, lastrefit = update.refitms;
+            buildmesh(world, previous, update, compatible);
+            auto &words = scene.layouts[scene.layout].words;
+            world.owneroffset = uint(words.size());
+            words.insert(words.end(), owners.begin(), owners.end());
+            update.staticbuildms = update.buildms - lastbuild;
+            update.staticrefitms = update.refitms - lastrefit;
+            update.staticupdatems = milliseconds(start);
+        }
     }
 }

@@ -26,8 +26,11 @@ namespace renderer
                 GLuint uploadqueries[2*LAYOUT_COUNT] = {};
                 GLint rayoffset = -1, anyhit = -1, scenebase = -1;
                 int layout = BINARY, workload = 0, mode = 0, submitted = 0;
-                bool pending = false, validate = false, uploadpending = false;
+                bool pending = false, validate = false, materials = false, uploadpending = false;
+                uint materialsrevision = 0;
+                int materialtime = 0;
                 uint layoutmismatches = 0, cpumismatches = 0, tiedprimitives = 0;
+                uint cutoutaccepted = 0, cutoutrejected = 0;
                 std::vector<Hit> binary[2][RT_WORKLOADS];
                 std::vector<Hit> reference, result;
             };
@@ -87,7 +90,7 @@ namespace renderer
                 float tolerance = 0.001f + 2e-6f*max(fabsf(a.distance), fabsf(b.distance));
                 if(!(fabsf(a.distance - b.distance) <= tolerance)) return false;
                 // Equal-distance primitives can differ at shared edges or on coplanar faces.
-                return a.primitive != b.primitive || (fabsf(a.u - b.u) <= 0.002f && fabsf(a.v - b.v) <= 0.002f);
+                return a.instance != b.instance || a.primitive != b.primitive || (fabsf(a.u - b.u) <= 0.002f && fabsf(a.v - b.v) <= 0.002f);
             }
 
             void compareresults()
@@ -99,30 +102,50 @@ namespace renderer
                 loopi(RT_RAYS_PER_WORKLOAD)
                 {
                     const Hit &hit = run.result[i];
-                    const bool probe = run.workload == 2 && i < RT_VALIDATION_PROBES;
+                    const bool probe = !run.materials && run.workload == 2 && i < RT_VALIDATION_PROBES;
                     if(run.layout == CWBVH)
                     {
-                        if(!matches(hit, binary[i], anyhit, probe)) ++layoutmismatches;
-                        else if(!anyhit && hit.primitive != binary[i].primitive) ++run.tiedprimitives;
+                        const Hit &reference = binary[i];
+                        if(!matches(hit, reference, anyhit, probe)) ++layoutmismatches;
+                        else if(!anyhit && hit.primitive != NO_HIT)
+                        {
+                            if(hit.primitive == reference.primitive && hit.instance == reference.instance)
+                            {
+                                if(hit.padding[0] != reference.padding[0] || hit.padding[1] != reference.padding[1]) ++layoutmismatches;
+                            }
+                            else ++run.tiedprimitives;
+                        }
                     }
-                    if(run.validate && !matches(hit, run.reference[first + i], anyhit, probe)) ++cpumismatches;
+                    else if(run.materials && !anyhit)
+                    {
+                        if(hit.padding[2] == 1) ++run.cutoutaccepted;
+                        if(hit.padding[2] == 2) ++run.cutoutrejected;
+                    }
+                    if(run.validate && !run.materials && !matches(hit, run.reference[first + i], anyhit, probe)) ++cpumismatches;
                 }
                 if(run.layout == BINARY) binary = run.result;
                 else std::vector<Hit>().swap(binary);
                 run.layoutmismatches += layoutmismatches;
                 run.cpumismatches += cpumismatches;
                 if(run.layout == CWBVH || run.validate)
-                    conoutf("RT %s %s %s, layout mismatches %u, CPU mismatches %u", layouts[run.layout], workloads[run.workload],
-                            anyhit ? "AnyHit" : "ClosestHit", layoutmismatches, cpumismatches);
+                {
+                    if(run.materials)
+                        conoutf("RT %s %s %s, layout mismatches %u", layouts[run.layout], workloads[run.workload],
+                                anyhit ? "AnyHit" : "ClosestHit", layoutmismatches);
+                    else
+                        conoutf("RT %s %s %s, layout mismatches %u, CPU mismatches %u", layouts[run.layout], workloads[run.workload],
+                                anyhit ? "AnyHit" : "ClosestHit", layoutmismatches, cpumismatches);
+                }
             }
 
             void submit()
             {
-                struct Binding { GLint name; GLint64EXT offset, size; } previous[4] = {};
+                struct Binding { GLint name; GLint64EXT offset, size; } previous[REFLECTION_HANDLE_BINDING - 5] = {};
+                const int bindingcount = run.materials ? int(sizeof(previous)/sizeof(previous[0])) : 4;
                 GLint previousprogram = 0, previousbuffer = 0;
                 glGetIntegerv(GL_CURRENT_PROGRAM, &previousprogram);
                 glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previousbuffer);
-                loopi(4)
+                loopi(bindingcount)
                 {
                     Binding &binding = previous[i];
                     glGetIntegeri_v_(GL_SHADER_STORAGE_BUFFER_BINDING, 6 + i, &binding.name);
@@ -137,6 +160,11 @@ namespace renderer
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 6, run.buffers[0]);
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 7, run.buffers[1]);
                 bind(run.scenes[run.layout], run.scenebase);
+                if(run.materials)
+                {
+                    bindbindlessmaterials();
+                    glUniform1f_(glGetUniformLocation_(run.program, "rtTime"), float(run.materialtime));
+                }
 
                 if(!run.validate)
                 {
@@ -163,7 +191,7 @@ namespace renderer
                     glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
                     glQueryCounter_(run.queries[2*SAMPLES], GL_TIMESTAMP);
                 }
-                loopi(4)
+                loopi(bindingcount)
                 {
                     const Binding &binding = previous[i];
                     if(binding.size) glBindBufferRange_(GL_SHADER_STORAGE_BUFFER, 6 + i, GLuint(binding.name),
@@ -219,7 +247,7 @@ namespace renderer
             }
         }
 
-        void startbenchmark(bool validate)
+        void startbenchmark(bool validate, bool materials)
         {
             if(run.program || benchmarkbusy() || mainmenu || !camera1 || !supported() || !profiling::timestampsupported() ||
                !glGetIntegeri_v_ || !glGetInteger64i_v_ || !glBindBufferRange_ || !glGetBufferSubData_ || !glDispatchCompute_ ||
@@ -235,8 +263,20 @@ namespace renderer
                 conoutf(CON_WARN, "Ray tracing comparison requires four compute shader storage blocks");
                 return;
             }
+            if(materials)
+            {
+                GLint bindings = 0;
+                glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
+                if(!ready() || !hasext("GL_ARB_bindless_texture") || !hasext("GL_NV_gpu_shader5") ||
+                   bindings <= REFLECTION_HANDLE_BINDING || blocks < BUFFER_COUNT + 4)
+                {
+                    conoutf(CON_WARN, "Ray tracing material validation requires a published scene and bindless reflection support");
+                    return;
+                }
+            }
             std::vector<Ray> rays = makerays();
-            if(requestbenchmark(rays, validate)) conoutf("Queued ray tracing %s", validate ? "CPU/GPU validation" : "GPU benchmark");
+            if(requestbenchmark(rays, validate, materials))
+                conoutf("Queued ray tracing %s", materials ? "material validation" : (validate ? "CPU/GPU validation" : "GPU benchmark"));
             else conoutf(CON_WARN, "Could not queue ray tracing comparison");
         }
 
@@ -253,10 +293,21 @@ namespace renderer
                 conoutf(CON_WARN, "Ray tracing benchmark shader source is missing");
                 return;
             }
-            const char *sources[] = { "#version 430\n", source };
-            run.program = compilecomputeprogram("rtbenchmark", sources, 2);
+            if(scene.comparematerials && (!preparereflectionmaterials() || !preparebindlessmaterials()))
+            {
+                conoutf(CON_WARN, "Could not prepare bindless materials for ray tracing validation");
+                return;
+            }
+            const char *materialdefines = scene.comparematerials ?
+                "#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : require\n"
+                "#define RT_MATERIALS\n#define RT_REFLECTION_BINDLESS\n" : "";
+            const char *sources[] = { "#version 430\n", materialdefines, source };
+            run.program = compilecomputeprogram("rtbenchmark", sources, 3);
             if(!run.program) return;
             run.validate = scene.validate;
+            run.materials = scene.comparematerials;
+            run.materialsrevision = materialgeneration();
+            run.materialtime = lastmillis;
             run.rayoffset = glGetUniformLocation_(run.program, "rayOffset");
             run.anyhit = glGetUniformLocation_(run.program, "anyHit");
             double times[LAYOUT_COUNT] = {};
@@ -304,6 +355,12 @@ namespace renderer
         void pollbenchmark()
         {
             if(!run.program) return;
+            if(run.materials && (run.materialsrevision != materialgeneration() || !preparebindlessmaterials()))
+            {
+                conoutf(CON_WARN, "Ray tracing material validation stopped because its material table changed");
+                cancelbenchmark();
+                return;
+            }
             if(run.uploadpending)
             {
                 if(!profiling::queryready(run.uploadqueries[2*LAYOUT_COUNT - 1])) return;
@@ -336,11 +393,13 @@ namespace renderer
             if(++run.workload < RT_WORKLOADS) return;
             run.workload = 0;
             if(++run.layout < LAYOUT_COUNT) return;
-            if(run.validate)
-                conoutf("RT validation complete, %u binary/CWBVH disagreements and %u CPU/GPU disagreements",
-                        run.layoutmismatches, run.cpumismatches);
+            if(run.materials)
+                conoutf("RT material validation complete, %u layout disagreements, %u cutout accepts and %u rejections",
+                        run.layoutmismatches, run.cutoutaccepted, run.cutoutrejected);
+            else if(run.validate)
+                conoutf("RT validation complete, %u binary/CWBVH and %u CPU/GPU disagreements", run.layoutmismatches, run.cpumismatches);
             else conoutf("RT benchmark complete, %u binary/CWBVH disagreements", run.layoutmismatches);
-            if(run.tiedprimitives) conoutf("RT layouts selected different primitives at %u equal-distance hits", run.tiedprimitives);
+            if(run.tiedprimitives) conoutf("RT comparisons selected different primitives at %u equal-distance hits", run.tiedprimitives);
             cancelbenchmark();
         }
 
@@ -358,5 +417,6 @@ namespace renderer
 
         ICOMMAND(rtbenchmark, "", (), startbenchmark(false));
         ICOMMAND(rtvalidate, "", (), startbenchmark(true));
+        ICOMMAND(rtvalidatematerials, "", (), startbenchmark(true, true));
     }
 }

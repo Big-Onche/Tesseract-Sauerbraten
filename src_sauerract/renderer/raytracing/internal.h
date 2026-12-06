@@ -19,6 +19,7 @@ namespace renderer
         enum Layout { BINARY, CWBVH, LAYOUT_COUNT };
         enum { RT_DEPTH_SHIFT = 1 };
         enum { RT_WORKLOADS = 5, RT_RAYS_PER_WORKLOAD = 8192, RT_VALIDATION_PROBES = 8 };
+        enum { SCENE_HEADER_WORDS = 7 };
 
         struct Triangle
         {
@@ -27,7 +28,7 @@ namespace renderer
             vec b;
             uint surfacedata;
             vec c;
-            uint primitive;
+            uint owner;
         };
 
         struct Shading
@@ -107,7 +108,7 @@ namespace renderer
             std::vector<Instance> benchmarkinstances;
             uint generation = 0;
             int layout = BINARY;
-            bool comparison = false, validate = false, canonical = false, deformable = false;
+            bool comparison = false, validate = false, comparematerials = false, canonical = false, deformable = false;
             double buildms = 0;
         };
 
@@ -119,27 +120,35 @@ namespace renderer
             vec lo, hi;
             int posetime = 0;
             double quality = 0;
+            uint owneroffset = 0, mask = 0;
         };
 
         struct Chunk
         {
             std::vector<uint64_t> arrays;
             std::shared_ptr<MeshData> mesh;
+            uint id = 0, first = 0, count = 0;
+            std::string modelname;
+            vec origin = vec(0, 0, 0);
+            float cosine = 1, sine = 0;
         };
 
         struct Update
         {
             std::map<ChunkKey, Chunk> chunks;
+            std::map<uint, Chunk> staticmodels;
+            std::shared_ptr<MeshData> staticworld;
             std::map<std::string, std::shared_ptr<MeshData>> models;
             std::map<uint, std::shared_ptr<MeshData>> poses;
             std::vector<Instance> instances;
             std::vector<MaterialSource> materials;
             std::vector<std::shared_ptr<MeshData>> dirty;
             std::map<MeshData *, std::shared_ptr<MeshData>> previous;
-            uint generation = 0, geometryrevision = 0, surfacerevision = 0, modelrevision = 0;
+            uint generation = 0, geometryrevision = 0, surfacerevision = 0, modelrevision = 0, mapmodelrevision = 0;
             int layout = BINARY;
-            bool reuseworld = false, reusemodels = false;
+            bool reuseworld = false, reusemodels = false, missingmapmodels = false;
             double extractionms = 0, buildms = 0, refitms = 0;
+            double staticupdatems = 0, staticbuildms = 0, staticrefitms = 0;
             uint rebuilds = 0, refits = 0;
             std::atomic<bool> cancelled{false}, done{false};
         };
@@ -156,21 +165,24 @@ namespace renderer
         {
             GLuint buffers[BUFFER_COUNT] = {};
             uint scenebase = 0;
-            size_t bytes = 0, packedbytes = 0;
+            size_t bytes = 0, packedbytes = 0, staticbytes = 0;
             uint stackwords = 0;
         };
 
         void snapshotupdate(Update &update, const Update &published, SurfaceData surfacedata);
         void snapshotinstances(Update &update, bool create);
+        uint worldchunkid(const ChunkKey &key);
+        uint mapmodelmask(const extentity &e, const model &m);
         bool instancesneedbuild(const Update &update);
         bool trackingmodels();
         uint materialindex(std::vector<MaterialSource> &materials, uint surface, int mesh, const char *name = NULL);
         void extractmodel(Scene &scene, model &m, std::vector<MaterialSource> &materials);
-        void buildmesh(MeshData &mesh, const MeshData *previous, Update &update);
+        void buildmesh(MeshData &mesh, const MeshData *previous, Update &update, bool allowrefit = true);
+        void buildstatic(Update &update, const MeshData *previous);
         double refitbinary(LayoutData &data, const std::vector<std::array<float, 6>> &bounds);
         bool buildtlas(LayoutData &data, const std::vector<std::array<float, 6>> &bounds);
-        bool reflectionworldonly();
         bool reflectionwideblases();
+        bool instancetraversalactive();
         bool updatetlas(TopLevel &tree, const std::vector<Instance> &instances, bool &refit);
         Instance makeinstance(MeshData &mesh, uint id, uint mask, const vec &origin, float yaw, float pitch, float roll, const vec &scale);
         void clearinstances();
@@ -178,6 +190,7 @@ namespace renderer
         bool publishscene(const Update &update, const TopLevel &tree, Storage &target, size_t limit, size_t &uploaded, bool newroot);
         unsigned int traversalstackwords();
         size_t packedgeometrybytes();
+        size_t staticgeometrybytes();
         bool arenasupported();
         void releasearena();
         void profilepending(uint dirty);
@@ -186,6 +199,7 @@ namespace renderer
 
         void snapshotworld(Scene &scene, SurfaceData surfacedata);
         void extractworld(Scene &scene);
+        void extractmesh(Scene &scene);
         void buildbvh(Scene &scene);
         void packshading(LayoutData &data, const std::vector<Shading> &shading);
         void buildcomparison(Scene &scene);
@@ -207,11 +221,11 @@ namespace renderer
         void releasereflectionmaterials();
         void releasedebug();
 
-        void startbenchmark(bool validate);
+        void startbenchmark(bool validate, bool materials = false);
         void benchmarkready(Scene &scene);
         void pollbenchmark();
         void cancelbenchmark();
-        bool requestbenchmark(std::vector<Ray> &rays, bool validate);
+        bool requestbenchmark(std::vector<Ray> &rays, bool validate, bool materials);
         bool benchmarkbusy();
     }
 }

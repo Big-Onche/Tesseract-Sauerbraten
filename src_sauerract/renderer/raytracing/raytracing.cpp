@@ -11,12 +11,12 @@ namespace renderer
     namespace raytracing
     {
         static_assert(sizeof(Triangle) == 48 && offsetof(Triangle, surface) == 12 && offsetof(Triangle, surfacedata) == 28 &&
-                          offsetof(Triangle, primitive) == 44, "Ray tracing triangle layout must match std430");
+                          offsetof(Triangle, owner) == 44, "Ray tracing triangle layout must match std430");
 
         static Storage world;
         static int consumers;
         static uint revision, requested = 1, submitted;
-        static uint geometryrevision, surfacerevision, modelrevision;
+        static uint geometryrevision, surfacerevision, modelrevision, mapmodelrevision;
         static int editmillis, retrymillis;
         static bool uploadfailed;
         static std::unique_ptr<Update> published, pending;
@@ -29,7 +29,7 @@ namespace renderer
         static Scene *job;
         static SDL_Thread *worker;
         static std::vector<Ray> comparisonrays;
-        static bool comparisonvalidate;
+        static bool comparisonvalidate, comparisonmaterials;
 
         static void invalidate();
         VARFP(rtbvhlayout, BINARY, CWBVH, CWBVH, invalidate());
@@ -61,7 +61,6 @@ namespace renderer
             std::vector<uint> words = scene.layouts[layout].words;
             std::vector<Triangle> triangles = scene.triangles;
             std::map<const MeshData *, std::array<uint, 2>> addresses;
-            addresses.emplace(nullptr, std::array<uint, 2>{ 0, 0 });
             for(const auto &model : scene.benchmarkmeshes)
             {
                 const Scene &geometry = model->geometry;
@@ -70,12 +69,18 @@ namespace renderer
                 words.insert(words.end(), meshwords.begin(), meshwords.end());
                 triangles.insert(triangles.end(), geometry.triangles.begin(), geometry.triangles.end());
             }
-            std::vector<uint> records(1, uint(words.size()));
+            std::vector<uint> records(SCENE_HEADER_WORDS, 0);
             const auto &root = scene.benchmarkroot.words;
+            records[0] = root.empty() ? ~0u : uint(words.size());
             words.insert(words.end(), root.begin(), root.end());
+            records[4] = scene.comparematerials ? scene.layouts[layout].words[3] : 0;
+            records[5] = uint(words.size());
+            records[6] = WORLD;
+            words.insert(words.end(), { 0u, 1u, WORLD, 0u, 0u });
             for(const Instance &instance : scene.benchmarkinstances)
             {
                 const auto &address = addresses.at(instance.mesh);
+                records[1] |= instance.mask;
                 appendinstance(records, instance, address[0], address[1], 0);
             }
             const uint scenebase = uint(words.size());
@@ -142,6 +147,7 @@ namespace renderer
 
         void instanceschanged()
         {
+            ++mapmodelrevision;
             invalidate();
         }
 
@@ -189,11 +195,12 @@ namespace renderer
             return !comparisonrays.empty() || (job && job->comparison && !job->cancelled.load(std::memory_order_relaxed));
         }
 
-        bool requestbenchmark(std::vector<Ray> &rays, bool validate)
+        bool requestbenchmark(std::vector<Ray> &rays, bool validate, bool materials)
         {
             if(!worldvalid || benchmarkbusy() || !supported()) return false;
             comparisonrays.swap(rays);
             comparisonvalidate = validate;
+            comparisonmaterials = materials;
             return true;
         }
 
@@ -217,7 +224,9 @@ namespace renderer
             {
                 if(update.cancelled.load(std::memory_order_relaxed)) break;
                 auto previous = update.previous.find(mesh.get());
-                buildmesh(*mesh, previous == update.previous.end() ? NULL : previous->second.get(), update);
+                const MeshData *prior = previous == update.previous.end() ? nullptr : previous->second.get();
+                if(mesh == update.staticworld) buildstatic(update, prior);
+                else buildmesh(*mesh, prior, update);
             }
             update.done.store(true, std::memory_order_release);
             return 0;
@@ -232,7 +241,8 @@ namespace renderer
         {
             snapshotinstances(scene, false);
             if(built && scene.generation != requested) return false;
-            const bool cachechanged = built && (published->models != scene.models || published->poses != scene.poses);
+            const bool staticchanged = built && published->staticworld != scene.staticworld;
+            const bool cachechanged = staticchanged || (built && (published->models != scene.models || published->poses != scene.poses));
             if(!cachechanged && !uploadfailed && residentinstances.size() == scene.instances.size() &&
                std::equal(residentinstances.begin(), residentinstances.end(), scene.instances.begin(), sameinstance))
             {
@@ -264,6 +274,7 @@ namespace renderer
             toplevel = std::move(next);
             residentinstances = scene.instances;
             if(built) setsurfacematerials(scene.materials);
+            if(staticchanged) invalidatereflectionhistory();
             if(!++revision) ++revision;
             double uploadms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             profileupdates(scene, built ? &scene : NULL, newroot, refit, tlasms, uploaded, uploadms);
@@ -300,7 +311,9 @@ namespace renderer
             }
 
             if(!worldvalid || mainmenu || !supported()) return;
-            if(published && (consumers || world.bytes) && (!uploadfailed || (!pending && totalmillis >= retrymillis))) publish(*published, false);
+            if(published && (consumers || world.bytes) && (!uploadfailed || (!pending && totalmillis >= retrymillis)) &&
+               published->mapmodelrevision == mapmodelrevision && published->modelrevision == modelrevision)
+                publish(*published, false);
             if(job || pending) return;
             if(!comparisonrays.empty())
             {
@@ -309,8 +322,27 @@ namespace renderer
                 job->layout = rtbvhlayout;
                 job->comparison = true;
                 job->validate = comparisonvalidate;
+                job->comparematerials = comparisonmaterials;
                 job->rays.swap(comparisonrays);
+                if(comparisonmaterials)
+                {
+                    if(!published || !ready() || published->generation != requested)
+                    {
+                        conoutf(CON_WARN, "Ray tracing material validation requires a current published scene");
+                        delete job;
+                        job = NULL;
+                        return;
+                    }
+                    job->materials = published->materials;
+                }
                 snapshotworld(*job, readsurface);
+                if(comparisonmaterials && job->materials.size() != published->materials.size())
+                {
+                    conoutf(CON_WARN, "Ray tracing material validation could not match the snapshot material table");
+                    delete job;
+                    job = NULL;
+                    return;
+                }
                 worker = SDL_CreateThread(buildscene, "RT comparison", job);
                 if(!worker)
                 {
@@ -332,8 +364,10 @@ namespace renderer
             pending->geometryrevision = geometryrevision;
             pending->surfacerevision = surfacerevision;
             pending->modelrevision = modelrevision;
-            pending->reuseworld = published->layout == rtbvhlayout && published->surfacerevision == surfacerevision;
-            pending->reusemodels = published->layout == rtbvhlayout && published->modelrevision == modelrevision;
+            pending->mapmodelrevision = mapmodelrevision;
+            const bool sameformat = published->staticworld && published->layout == pending->layout;
+            pending->reuseworld = sameformat && published->surfacerevision == surfacerevision;
+            pending->reusemodels = sameformat && published->modelrevision == modelrevision;
             snapshotupdate(*pending, *published, readsurface);
             snapshotinstances(*pending, true);
             profilepending(uint(pending->dirty.size()));
@@ -385,18 +419,17 @@ namespace renderer
 
         bool ready()
         {
-            return world.bytes != 0 && !uploadfailed;
-        }
-
-        bool reflectionworldonly()
-        {
-            return residentinstances.size() == 1 && residentinstances.front().mask == WORLD &&
-                   residentinstances.front().mesh->geometry.layout == CWBVH;
+            return world.bytes != 0;
         }
 
         bool reflectionwideblases()
         {
             return published && published->layout == CWBVH;
+        }
+
+        bool instancetraversalactive()
+        {
+            return !residentinstances.empty();
         }
 
         unsigned int generation()
@@ -417,6 +450,11 @@ namespace renderer
         size_t packedgeometrybytes()
         {
             return world.packedbytes;
+        }
+
+        size_t staticgeometrybytes()
+        {
+            return world.staticbytes;
         }
 
         void bindscene(int scenelocation)

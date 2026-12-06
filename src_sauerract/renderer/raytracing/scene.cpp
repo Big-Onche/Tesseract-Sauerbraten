@@ -2,6 +2,7 @@
 #include "../hmm.h"
 #include "internal.h"
 
+#include <algorithm>
 #include <unordered_map>
 
 namespace renderer
@@ -46,7 +47,7 @@ namespace renderer
                     copy.indices.push_back(entry.first->second);
                 }
                 const uint surface = 0x80000000u | (mesh.tex ? mesh.tex->id : 0u);
-                uint material = scene.comparison ? 0u : (materialindex(materials, surface, j, m.name) << 3) | 3u;
+                uint material = scene.comparison && !scene.comparematerials ? 0u : (materialindex(materials, surface, j, m.name) << 3) | 3u;
                 copy.batches.push_back({ 0, uint(copy.indices.size()), surface, ~0u, material, USHRT_MAX });
             }
         }
@@ -74,7 +75,7 @@ namespace renderer
                 if(!length || element.texture == DEFAULT_SKY || element.layer == LAYER_BOTTOM) continue;
                 uint surface = element.texture;
                 auto entry = surfaces.try_emplace(surface, 0u);
-                if(entry.second && !scene.comparison) entry.first->second = materialindex(materials, surface, -1);
+                if(entry.second && (!scene.comparison || scene.comparematerials)) entry.first->second = materialindex(materials, surface, -1);
                 uint material = (entry.first->second << 3) | (j >= va.texs + va.blends ? 4u : 0u);
                 uint collision = surfacedata ? surfacedata(surface) : ~0u;
                 copy.batches.push_back({ uint(copy.indices.size()), length, surface, collision, material, element.layertexture });
@@ -93,7 +94,7 @@ namespace renderer
                 const extentity &e = *ents[i];
                 if(e.type != ET_MAPMODEL || e.flags & (EF_NOVIS | EF_ANIM)) continue;
                 model *m = loadmapmodel(e.attr2);
-                if(!m || m->animated()) continue;
+                if(!m || mapmodelmask(e, *m) != STATIC_MODEL) continue;
                 size_t first = scene.source.size();
                 extractmodel(scene, *m, scene.materials);
                 for(size_t j = first; j < scene.source.size(); ++j)
@@ -112,12 +113,56 @@ namespace renderer
                 update.models = published.models;
                 update.poses = published.poses;
             }
-            if(update.reuseworld && update.geometryrevision == published.geometryrevision)
+            const bool sameworld = update.reuseworld && update.geometryrevision == published.geometryrevision;
+            bool samestaticmodels = update.reusemodels && update.mapmodelrevision == published.mapmodelrevision;
+            if(samestaticmodels) update.staticmodels = published.staticmodels;
+            else
+            {
+                const vector<extentity *> &ents = entities::getents();
+                loopv(ents)
+                {
+                    const extentity &e = *ents[i];
+                    if(e.type != ET_MAPMODEL || e.flags & EF_NOVIS) continue;
+                    model *m = loadmapmodel(e.attr2);
+                    if(!m || !m->name || mapmodelmask(e, *m) != STATIC_MODEL) continue;
+                    uint id = 0x40000000u | uint(i);
+                    Chunk &part = update.staticmodels[id];
+                    part.id = id;
+                    part.modelname = m->name;
+                    part.origin = e.o;
+                    part.cosine = cosf(e.attr1*RAD);
+                    part.sine = sinf(e.attr1*RAD);
+                    auto old = published.staticmodels.find(id);
+                    if(update.reusemodels && old != published.staticmodels.end() && old->second.modelname == part.modelname &&
+                       old->second.origin == part.origin && old->second.cosine == part.cosine && old->second.sine == part.sine)
+                    {
+                        part = old->second;
+                        continue;
+                    }
+                    part.mesh = std::make_shared<MeshData>();
+                    extractmodel(part.mesh->geometry, *m, update.materials);
+                }
+                samestaticmodels = update.reusemodels && update.staticmodels.size() == published.staticmodels.size() &&
+                                   std::none_of(update.staticmodels.begin(), update.staticmodels.end(), [](const auto &entry)
+                {
+                    return bool(entry.second.mesh);
+                });
+            }
+            if(sameworld && samestaticmodels) update.staticworld = published.staticworld;
+            else
+            {
+                update.staticworld = std::make_shared<MeshData>();
+                update.staticworld->geometry.layout = update.layout;
+                if(published.staticworld && update.layout == published.layout)
+                    update.previous.emplace(update.staticworld.get(), published.staticworld);
+                update.dirty.push_back(update.staticworld);
+            }
+
+            if(sameworld)
             {
                 update.chunks = published.chunks;
                 return;
             }
-
 
             // VA ownership follows native octree cells, including merged geometry and T-joint dependencies.
             // Group small cells into 512-unit octree regions while retaining the owners of larger cells.
@@ -144,15 +189,13 @@ namespace renderer
                 auto old = published.chunks.find(entry.first);
                 if(update.reuseworld && old != published.chunks.end() && old->second.arrays == chunk.arrays)
                 {
-                    chunk.mesh = old->second.mesh;
+                    chunk = old->second;
                     continue;
                 }
                 chunk.mesh = std::make_shared<MeshData>();
-                if(update.layout == published.layout && old != published.chunks.end()) update.previous.emplace(chunk.mesh.get(), old->second.mesh);
-                chunk.mesh->geometry.layout = update.layout;
+                chunk.id = worldchunkid(entry.first);
                 chunk.mesh->geometry.canonical = true;
                 for(const vtxarray *va : members) snapshotarray(chunk.mesh->geometry, *va, update.materials, surfacedata, surfaces);
-                update.dirty.push_back(chunk.mesh);
             }
         }
 
@@ -194,8 +237,8 @@ namespace renderer
                         const vertex &va = mesh.vertices[a], &vb = mesh.vertices[b], &vc = mesh.vertices[c];
                         vec ab = vec(vb.pos).sub(va.pos), ac = vec(vc.pos).sub(va.pos), normal;
                         if(normal.cross(ab, ac).squaredlen() <= 1e-12f && !scene.deformable) continue;
-                        scene.triangles.push_back({ va.pos, batch.surface, vb.pos, batch.surfacedata, vc.pos, uint(scene.triangles.size()) });
-                        if(scene.comparison) continue;
+                        scene.triangles.push_back({ va.pos, batch.surface, vb.pos, batch.surfacedata, vc.pos, 0u });
+                        if(scene.comparison && !scene.comparematerials) continue;
                         const uint flat = mesh.flat ? bvec4(bvec(normal.safenormalize())).mask : 0;
                         const uint material = batch.material | (mesh.flippednormals ? uint(clamp(int(va.tc.z), 0, 2)) : 0u);
                         uint na = mesh.flat ? flat : va.norm.mask ^ flipmask, nb = mesh.flat ? flat : vb.norm.mask ^ flipmask;

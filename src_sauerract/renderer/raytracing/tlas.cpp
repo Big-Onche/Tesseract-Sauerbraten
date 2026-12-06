@@ -231,6 +231,7 @@ namespace renderer
 
         bool instancesneedbuild(const Update &update)
         {
+            if(update.missingmapmodels) return true;
             const auto posechanged = [&](const TrackedModel &record)
             {
                 auto found = update.poses.find(record.id);
@@ -256,16 +257,25 @@ namespace renderer
             return update.poses.size() != activeposes;
         }
 
+        uint worldchunkid(const ChunkKey &key)
+        {
+            auto id = chunkids.find(key);
+            if(id == chunkids.end()) id = chunkids.emplace(key, nextchunk++).first;
+            return id->second;
+        }
+
+        uint mapmodelmask(const extentity &e, const model &m)
+        {
+            if(m.deforms()) return CHARACTER;
+            if((e.flags & EF_ANIM) || m.animated() || m.spinyaw || m.spinpitch || m.spinroll) return DYNAMIC;
+            return STATIC_MODEL;
+        }
+
         void snapshotinstances(Update &update, bool create)
         {
             update.instances.clear();
+            update.missingmapmodels = false;
             const vec unit(1, 1, 1);
-            for(const auto &entry : update.chunks)
-            {
-                auto id = chunkids.find(entry.first);
-                if(id == chunkids.end()) id = chunkids.emplace(entry.first, nextchunk++).first;
-                update.instances.push_back(makeinstance(*entry.second.mesh, id->second, WORLD, vec(0, 0, 0), 0, 0, 0, unit));
-            }
 
             std::map<const void *, TrackedModel> nextmap;
             std::set<uint> activeposes;
@@ -277,9 +287,8 @@ namespace renderer
                 model *m = loadmapmodel(e.attr2);
                 if(!m || !m->name) continue;
                 const uint id = 0x40000000u | uint(i);
-                uint mask = STATIC_MODEL;
-                if(m->deforms()) mask = CHARACTER;
-                else if((e.flags & EF_ANIM) || m->animated()) mask = DYNAMIC;
+                const uint mask = mapmodelmask(e, *m);
+                if(mask == STATIC_MODEL) continue;
                 if((mask & CHARACTER) && trackingmodels() && rtanimationtriangles)
                 {
                     TrackedModel &record = nextmap[&e];
@@ -309,6 +318,7 @@ namespace renderer
                     update.instances.push_back(makeinstance(*mesh, id, mask, e.o, e.attr1 + m->spinyaw*seconds,
                                                             m->pitched() ? m->spinpitch*seconds : 0, m->spinroll*seconds, unit));
                 }
+                else update.missingmapmodels = true;
             }
             maptracked.swap(nextmap);
 
