@@ -71,8 +71,9 @@ namespace renderer
         const char *profilesummary()
         {
             static string summary;
-            formatstring(summary, "RT  %u BLAS  %u instances  %u dirty  %.2f MiB dynamic",
-                         stats.meshes, stats.instances, stats.dirty, double(stats.dynamicbytes)/(1024*1024));
+            formatstring(summary, "RT  %u BLAS  %u instances  %u dirty  %.2f MiB packed  %.2f MiB reserved",
+                         stats.meshes, stats.instances, stats.dirty,
+                         double(packedgeometrybytes())/(1024*1024), double(bytes())/(1024*1024));
             return summary;
         }
 
@@ -85,6 +86,8 @@ namespace renderer
                     stats.extractms, stats.buildms, stats.refitms, stats.tlasbuildms, stats.tlasrefitms);
             conoutf("RT latest upload %.1f KiB in %.3f ms CPU submission, %.2f MiB resident arenas",
                     double(stats.uploaded)/1024, stats.uploadms, double(bytes())/(1024*1024));
+            conoutf("RT %.2f MiB dynamic geometry, stack depth bound %u words",
+                    double(stats.dynamicbytes)/(1024*1024), traversalstackwords());
         });
     }
 }

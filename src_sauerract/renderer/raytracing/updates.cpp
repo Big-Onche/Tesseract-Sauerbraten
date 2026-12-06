@@ -144,7 +144,8 @@ namespace renderer
             return glGetError() == GL_NO_ERROR;
         }
 
-        static bool uploadmesh(const Update &update, Storage &storage, MeshData &mesh, Allocation &allocation, size_t limit, size_t &uploaded)
+        static bool uploadmesh(const Update &update, Storage &storage, MeshData &mesh, Allocation &allocation,
+                               size_t limit, size_t &uploaded)
         {
             const Scene &geometry = mesh.geometry;
             const auto &words = geometry.layouts[geometry.layout].words;
@@ -237,8 +238,12 @@ namespace renderer
                 if(found != allocations.end()) next.emplace(entry.second.get(), found->second);
             }
             std::vector<uint> records(1, ~0u);
+            uint blaswords = 0;
             for(const Instance &instance : update.instances)
             {
+                const Scene &geometry = instance.mesh->geometry;
+                const uint depth = geometry.layouts[geometry.layout].words[0] >> RT_DEPTH_SHIFT;
+                blaswords = max(blaswords, depth*(geometry.layout == CWBVH ? 1u : 2u));
                 auto found = next.try_emplace(instance.mesh);
                 if(found.second)
                 {
@@ -254,8 +259,11 @@ namespace renderer
                 appendinstance(records, instance, uint(allocation.nodes.offset/sizeof(uint)),
                                uint(allocation.triangles.offset/sizeof(Triangle)), uint(allocation.shading.offset/sizeof(uint)));
             }
-            if(success && newroot)
-                success = write(target, 0, root, tree.data.words.data(), tree.data.words.size()*sizeof(uint), limit, uploaded);
+            if(success && newroot && !tree.data.words.empty())
+            {
+                const auto &words = tree.data.words;
+                success = write(target, 0, root, words.data(), words.size()*sizeof(uint), limit, uploaded);
+            }
 
             Range descriptor;
             if(success && !update.instances.empty())
@@ -275,6 +283,9 @@ namespace renderer
                 descriptors = descriptor;
                 target.scenebase = uint(descriptor.offset/sizeof(uint));
                 target.bytes = descriptor.bytes ? arenas[0].capacity + arenas[1].capacity : 0;
+                target.packedbytes = 0;
+                for(const auto &buffer : after) for(const auto &entry : buffer) target.packedbytes += entry.second.bytes;
+                target.stackwords = descriptor.bytes ? 2*(tree.data.words[0] >> RT_DEPTH_SHIFT) + blaswords : 0;
             }
             else retire(after, before);
             for(int i = 0; i < BUFFER_COUNT; ++i)

@@ -17,6 +17,7 @@ namespace renderer
     namespace raytracing
     {
         enum Layout { BINARY, CWBVH, LAYOUT_COUNT };
+        enum { RT_DEPTH_SHIFT = 1 };
         enum { RT_WORKLOADS = 5, RT_RAYS_PER_WORKLOAD = 8192, RT_VALIDATION_PROBES = 8 };
 
         struct Triangle
@@ -155,7 +156,8 @@ namespace renderer
         {
             GLuint buffers[BUFFER_COUNT] = {};
             uint scenebase = 0;
-            size_t bytes = 0;
+            size_t bytes = 0, packedbytes = 0;
+            uint stackwords = 0;
         };
 
         void snapshotupdate(Update &update, const Update &published, SurfaceData surfacedata);
@@ -167,11 +169,15 @@ namespace renderer
         void buildmesh(MeshData &mesh, const MeshData *previous, Update &update);
         double refitbinary(LayoutData &data, const std::vector<std::array<float, 6>> &bounds);
         bool buildtlas(LayoutData &data, const std::vector<std::array<float, 6>> &bounds);
+        bool reflectionworldonly();
+        bool reflectionwideblases();
         bool updatetlas(TopLevel &tree, const std::vector<Instance> &instances, bool &refit);
         Instance makeinstance(MeshData &mesh, uint id, uint mask, const vec &origin, float yaw, float pitch, float roll, const vec &scale);
         void clearinstances();
         void appendinstance(std::vector<uint> &records, const Instance &instance, uint nodes, uint triangles, uint shading);
         bool publishscene(const Update &update, const TopLevel &tree, Storage &target, size_t limit, size_t &uploaded, bool newroot);
+        unsigned int traversalstackwords();
+        size_t packedgeometrybytes();
         bool arenasupported();
         void releasearena();
         void profilepending(uint dirty);

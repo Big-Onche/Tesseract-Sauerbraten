@@ -166,7 +166,7 @@ namespace renderer
         }
 
         unsigned int accumulatereflections(unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
-                                           int sampling, bool rough, int debug)
+                                           int sampling, bool rough, int debug, bool timed)
         {
             // Cube's world matrix includes projection jitter. Offset its pixel input to recover Candela's unjittered coordinates.
             const vec2 jitter(0.5f * width * (nojittermatrix.c.x - projmatrix.c.x), 0.5f * height * (nojittermatrix.c.y - projmatrix.c.y));
@@ -177,7 +177,7 @@ namespace renderer
             const GLint *locations = program.uniforms;
             const History &output = histories[index], &input = histories[index ^ 1];
             const GLuint textures[] = { current, reuse ? input.specular : 0, reuse ? input.frames : 0, reuse ? input.surface : 0 };
-            profiling::Scope timer(profiling::RT_REFLECTION_TEMPORAL, !debug);
+            profiling::Scope timer(profiling::RT_REFLECTION_TEMPORAL, timed);
             glUseProgram_(program.name);
             glUniformMatrix4fv_(locations[CURRENT_WORLD_MATRIX], 1, GL_FALSE, frame.world.a.v);
             if(reuse)

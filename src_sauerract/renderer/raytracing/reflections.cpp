@@ -28,7 +28,13 @@ namespace renderer
                 HALF_WIDTH, FRAME_PARITY, CURRENT_PROJECTION, PREVIOUS_PROJECTION, MATERIAL_RANGE, MATERIAL_TIME, LEGACY_SCALE, UNIFORM_COUNT
             };
             enum TraceProgram { BINDLESS_TRACE, COVERAGE_TRACE, BATCHED_TRACE, BATCH_SHADE, TRACE_PROGRAMS };
-            enum Counter { SOURCE_RAYS, SCREEN_RAYS, SCREEN_HITS, BVH_RAYS, ENVIRONMENT_RAYS, BVH_HITS, SCREEN_TAPS, SCREEN_REJECTED, COUNTER_COUNT };
+            enum Counter
+            {
+                SOURCE_RAYS, SCREEN_RAYS, SCREEN_HITS, BVH_RAYS, ENVIRONMENT_RAYS, BVH_HITS, SCREEN_TAPS, SCREEN_REJECTED,
+                TLAS_NODES, BLAS_NODES, BLAS_ENTRIES, BLAS_TRANSFORMS, BOUNDS_TESTS, TRIANGLE_TESTS, ACCEPTANCE_TESTS, CUTOUT_TESTS, REJECTED_HITS,
+                STACK_OVERFLOWS, COUNTER_COUNT, WORK_COUNTER_COUNT = COUNTER_COUNT - TLAS_NODES, STACK_PEAK = COUNTER_COUNT + WORK_COUNTER_COUNT
+            };
+            constexpr uint stackcapacity[] = { 16, 24, 40, 64 };
             constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1, noiseunit = shadowunit + 1;
             constexpr int noisesize = 1024;
             const char *const noisepath = "candela/Source/Res/bluenoise_hr.png";
@@ -47,18 +53,28 @@ namespace renderer
                 GLint uniforms[UNIFORM_COUNT];
                 bool attempted;
             };
-            Program programs[TRACE_PROGRAMS][2][2][2][2][2], checkerboardprograms[2][2];
+            struct TracePrograms
+            {
+                Program regular[TRACE_PROGRAMS][2][2][2][2][2];
+                Program profile[2][6][2][2][2][2];
+            };
+            TracePrograms traceprograms[sizeof(stackcapacity)/sizeof(stackcapacity[0])];
+            Program checkerboardprograms[2][2];
             GLuint result, presentedtexture, checkerboardraw[2], hitimages[3], statsbuffer, bluenoisetexture;
             int width, height, tracewidth, viewportwidth, viewportheight, frameparity, nextsample, debugmode;
-            uint batches, presentedbatches, pendingkey, sampledkey, presentedkey, historykey, statsmode, statsepoch;
+            uint batches, presentedbatches, pendingkey, sampledkey, presentedkey, historykey, statsepoch;
+            uint64_t statsmode;
+            uint traversalvariant, presentedvariant;
             uint preparedmaterials;
             TraceProgram tracemode, presentedmode;
+            int profilestage, presentedstage;
+            bool presenteddirect;
             bool bindlesssupported, statsavailable, presentedrough, presentedblue;
             bool checked, available, presented, sampled, debugworld;
             bool bluenoisesupported, bluenoiseattempted, usebluenoise, historyvalid, temporal;
             int historysamples, historydepthformat;
             matrix4 previousprojection;
-            uint counts[COUNTER_COUNT];
+            uint counts[STACK_PEAK + 1];
             uint *mappedstats;
             GLsync statsfence;
             typedef void (APIENTRYP BufferStorage)(GLenum target, GLsizeiptr size, const void *data, GLbitfield flags);
@@ -70,6 +86,14 @@ namespace renderer
             bool tracedebug()
             {
                 return debugmode > 0 && debugmode <= 16;
+            }
+
+            uint selecttraversalvariant()
+            {
+                const uint required = traversalstackwords(), largest = sizeof(stackcapacity)/sizeof(stackcapacity[0]) - 1;
+                uint index = 0;
+                while(index < largest && stackcapacity[index] < required) ++index;
+                return index;
             }
 
             bool checkerboarddebug()
@@ -110,14 +134,28 @@ namespace renderer
                 presented = false;
             }
 
-            bool load(TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise, bool stats = false)
+            Program &traceprogram(TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise, bool stats,
+                                  int stage, bool direct)
             {
-                Program &program = programs[kind][multisampled][rectangle][debug][bluenoise][stats];
+                TracePrograms &programs = traceprograms[kind == BATCH_SHADE ? 0 : traversalvariant];
+                if(direct || (stage > 0 && stage < 6)) return programs.profile[direct][stage - 1][multisampled][rectangle][bluenoise][stats];
+                return programs.regular[kind][multisampled][rectangle][debug][bluenoise][stats];
+            }
+
+            bool load(TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise,
+                      bool stats = false, int stage = 0, bool direct = false)
+            {
+                Program &program = traceprogram(kind, multisampled, rectangle, debug, bluenoise, stats, stage, direct);
                 if(program.attempted) return program.name != 0;
                 program.attempted = true;
                 if(!execfile("sauerract/config/glsl/raytracing/reflections.cfg")) return false;
                 const char *source = getalias("rtreflectionsource");
                 if(!source || !*source) return false;
+                string profiledefine = "";
+                if(stage > 0 && stage < 6) formatstring(profiledefine, "#define RT_REFLECTION_PROFILE_STAGE %d\n", stage);
+                string traversaldefine = "";
+                if(kind != BATCH_SHADE)
+                    formatstring(traversaldefine, "#define RT_TRAVERSAL_STACK_WORDS %u\n", stackcapacity[traversalvariant]);
                 const char *sources[] =
                 {
                     "#version 430\n",
@@ -128,7 +166,8 @@ namespace renderer
                     kind == BATCH_SHADE ? "#define RT_REFLECTION_SHADE\n" : "",
                     multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
                     rectangle ? "#define RT_REFLECTION_RECT_SHADOW\n" : "", debug ? "#define RT_REFLECTION_DEBUG\n" : "",
-                    bluenoise ? "#define RT_REFLECTION_BLUE_NOISE\n" : "", stats ? "#define RT_REFLECTION_STATS\n" : "", source
+                    bluenoise ? "#define RT_REFLECTION_BLUE_NOISE\n" : "", stats ? "#define RT_REFLECTION_STATS\n" : "",
+                    direct ? "#define RT_REFLECTION_DIRECT_WORLD\n" : "", profiledefine, traversaldefine, source
                 };
                 const char *const names[] =
                 {
@@ -351,6 +390,9 @@ namespace renderer
         VARP(rtreflectionhybrid, 0, 1, 1);
         VARP(rtreflectionfullrt, 0, 0, 1);
         VARP(rtreflectionrough, 0, 1, 1);
+        VAR(rtreflectionprofilestage, 0, 0, 6);
+        VAR(rtreflectionprofilefixedseed, 0, 0, 1);
+        VAR(rtreflectionprofiledirectworld, 0, 0, 1);
         VARFP(rtreflectionstats, 0, 0, 1,
         {
             if(!rtreflectionstats)
@@ -413,6 +455,7 @@ namespace renderer
                 return false;
             }
             const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
+            traversalvariant = selecttraversalvariant();
             debugmode = rtreflectiondebug;
             const bool debug = tracedebug();
             debugworld = debug && rtreflectiondebugbvh;
@@ -450,6 +493,10 @@ namespace renderer
                 return false;
             }
             if(!checkerboardraw[0] && !debug && !temporaldebug()) debugmode = 0;
+            profilestage = 0;
+            if(!debugmode && !split && rtreflectionprofilestage &&
+               load(tracemode, multisampled, rectangle, false, usebluenoise, false, rtreflectionprofilestage))
+                profilestage = rtreflectionprofilestage;
             temporal = (!debugmode || temporaldebug()) && preparereflectiontemporal(temporaldebug());
             if(!temporal)
             {
@@ -460,8 +507,6 @@ namespace renderer
                     temporal = preparereflectiontemporal(false);
                 }
             }
-            statsavailable = rtreflectionstats && profiling::renderprofiler && bufferstorage && glMapBufferRange_ && fencesync && pollsync &&
-                             deletesync && load(tracemode, multisampled, rectangle, debug, usebluenoise, true);
             batches = count;
             preparedmaterials = materialgeneration();
             return true;
@@ -482,7 +527,8 @@ namespace renderer
         {
             if(!batches) return false;
             // Particle updates can publish a scene between G-buffer preparation and reflection tracing.
-            if((preparedmaterials != materialgeneration() || !ready()) && !preparereflections()) return false;
+            if((preparedmaterials != materialgeneration() || !ready() || traversalvariant != selecttraversalvariant()) &&
+               !preparereflections()) return false;
             const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
             const bool split = tracemode != BINDLESS_TRACE;
             const GLuint inputs[] = { msaasamples ? msdepthtex : gdepthtex, msaasamples ? msnormaltex : gnormaltex,
@@ -496,19 +542,26 @@ namespace renderer
             const bool lit = !rtreflectionunlit || debugmode == 7 || debugmode == 8 || debugmode == 11 || debugmode == 13 || debugmode == 14;
             const bool hybrid = rtreflectionhybrid != 0, fullrt = hybrid && rtreflectionfullrt != 0;
             const bool rough = rtreflectionrough != 0;
+            // Validate against the packet that is bound for this dispatch, after particle updates.
+            const bool direct = profilestage >= 2 && rtreflectionprofiledirectworld && reflectionworldonly() &&
+                                load(tracemode, multisampled, rectangle, false, usebluenoise, false, profilestage, true);
             const uint sampling = uint(tracemode) | (uint(hybrid) << 2) | (uint(fullrt) << 3) | (uint(rough) << 4) |
-                                  (uint(usebluenoise) << 5) | (uint(lit) << 6) | (uint(checkerboard) << 7);
+                                  (uint(usebluenoise) << 5) | (uint(lit) << 6) | (uint(checkerboard) << 7) |
+                                  (uint(direct) << 20) | (uint(profilestage) << 27) | (uint(rtreflectionprofilefixedseed) << 30);
             const uint settings = sampling | (uint(temporal) << 8) | (uint(msaasamples) << 9) | (uint(gdepthformat) << 17);
             using namespace profiling;
-            reflectionsettings(settings, vieww, viewh);
-            const uint countersmode = settings | (uint(debugmode) << 21) | (uint(debugworld) << 26);
+            const uint64_t profilesettings = settings | (uint64_t(reflectionwideblases()) << 31) | (uint64_t(traversalvariant) << 32);
+            reflectionsettings(profilesettings, vieww, viewh);
+            const uint64_t countersmode = profilesettings | (uint(debugmode) << 21) | (uint(debugworld) << 26);
             if(statsmode != countersmode)
             {
                 statsmode = countersmode;
                 ++statsepoch;
             }
+            statsavailable = rtreflectionstats && renderprofiler && bufferstorage && glMapBufferRange_ && fencesync && pollsync &&
+                             deletesync && load(tracemode, multisampled, rectangle, tracedebug(), usebluenoise, true, profilestage, direct);
             const bool collect = samplestats(statsavailable);
-            const Program &program = programs[tracemode][multisampled][rectangle][tracedebug()][usebluenoise][collect];
+            const Program &program = traceprogram(tracemode, multisampled, rectangle, tracedebug(), usebluenoise, collect, profilestage, direct);
             static const Pass totalpasses[2][2] =
             {
                 { RT_REFLECTION_TOTAL, RT_REFLECTION_TOTAL_CHECKERBOARD },
@@ -520,6 +573,8 @@ namespace renderer
                 track(totalpass);
                 track(tracepass);
                 if(split) track(RT_REFLECTION_SHADE);
+                if(checkerboard) track(RT_REFLECTION_RECONSTRUCT);
+                if(temporal) track(RT_REFLECTION_TEMPORAL);
             }
             const bool timed = !debugmode && !collect;
             const int totalscope = timed && recordingframe ? begin(totalpass) : -1;
@@ -556,7 +611,7 @@ namespace renderer
                 glUniformMatrix4fv_(locations[VIEW_PROJECTION], 1, GL_FALSE, camprojmatrix.a.v);
                 glUniform2f_(locations[VIEWPORT], float(vieww), float(viewh));
                 glUniform1f_(locations[NEAR_PLANE], nearplane);
-                glUniform1f_(locations[TRACE_TIME], float(totalmillis)*0.001f);
+                glUniform1f_(locations[TRACE_TIME], rtreflectionprofilefixedseed ? 1.0f : float(totalmillis)*0.001f);
                 if(tracedebug())
                 {
                     glUniform1i_(locations[DEBUG], debugmode);
@@ -623,7 +678,7 @@ namespace renderer
             if(split)
             {
                 profiling::Scope timer(RT_REFLECTION_SHADE, timed);
-                const Program &shade = programs[BATCH_SHADE][multisampled][rectangle][tracedebug()][false][false];
+                const Program &shade = traceprogram(BATCH_SHADE, multisampled, rectangle, tracedebug(), false, false, 0, false);
                 bindprogram(shade);
                 if(tracemode == COVERAGE_TRACE) bindreflectionmaterials();
                 // Each pixel belongs to one shading batch. Scratch is read-only throughout shading.
@@ -651,11 +706,11 @@ namespace renderer
             if(checkerboard || temporal) projection.muld(nojittermatrix, cammatrix);
             if(checkerboard)
             {
-                profiling::Scope timer(RT_REFLECTION_RECONSTRUCT, !debugmode);
+                profiling::Scope timer(RT_REFLECTION_RECONSTRUCT, timed);
                 reconstructcheckerboard(sampling, projection, pixeloffset);
             }
             presentedtexture = temporal ? accumulatereflections(result, projection, pixeloffset, int(sampling), rough,
-                                                                temporaldebug() ? debugmode : 0) : result;
+                                                                temporaldebug() ? debugmode : 0, timed) : result;
             if(totalscope >= 0) end(totalscope);
             glBindImageTexture_(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
             if(split) loopi(3) glBindImageTexture_(1 + i, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32UI);
@@ -666,6 +721,9 @@ namespace renderer
             presentedbatches = batches;
             presentedkey = settings;
             presentedmode = tracemode;
+            presentedstage = profilestage;
+            presentedvariant = traversalvariant;
+            presenteddirect = direct;
             presentedrough = rough;
             presentedblue = usebluenoise;
             presented = true;
@@ -717,10 +775,31 @@ namespace renderer
             else formatstring(detail, "Ray statistics %s", !rtreflectionstats ? "off" :
                               (statsavailable ? "pending" : "unavailable"));
             const char *samplingmode = presentedkey & (1u << 3) ? "Hybrid FullRT" : (presentedkey & (1u << 2) ? "Hybrid" : "RT-only");
-            formatstring(summary, "%s  %s  %s  Blue Noise %s  %d pixels  %u material batches  %.1f KiB  %s",
+            const char *const stages[] = { "", "Ray generation", "Geometry", "Alpha acceptance", "Attributes", "Material", "Complete" };
+            const char *stage = rtreflectionprofilestage && !presentedstage ? "Profile stage unavailable" : stages[presentedstage];
+            const char *path = presenteddirect ? "Direct CWBVH" : (rtreflectionprofiledirectworld ? "TLAS (direct unavailable)" : "TLAS");
+            formatstring(summary, "%s  %s  %s  Blue Noise %s  %d pixels  %u batches  %.1f KiB  %s  %s  %s",
                          modes[presentedmode], samplingmode,
                          presentedrough ? "Rough" : "Mirror", presentedblue ? "on" : "off", pixels,
-                         presentedmode == BINDLESS_TRACE ? 0 : presentedbatches, kib, detail);
+                         presentedmode == BINDLESS_TRACE ? 0 : presentedbatches, kib, stage, path, detail);
+            return summary;
+        }
+
+        const char *reflectionworkprofile()
+        {
+            if(mainmenu || !presented || !rtreflectionstats || !sampled || sampledkey != statsepoch || !counts[BVH_RAYS]) return NULL;
+            static string summary;
+            const auto total = [](Counter counter)
+            {
+                return counts[counter] + (uint64_t(counts[counter + WORK_COUNTER_COUNT]) << 32);
+            };
+            const auto perquery = [&](Counter counter) { return double(total(counter))/counts[BVH_RAYS]; };
+            formatstring(summary,
+                         "Per query: TLAS %.1f  BLAS %.1f  Entries %.1f  Transforms %.1f  Bounds %.1f  Triangles %.1f"
+                         "  Accept %.2f  Cutout %.2f  Reject %.2f  Stack %u/%u words  Overflows %llu",
+                         perquery(TLAS_NODES), perquery(BLAS_NODES), perquery(BLAS_ENTRIES), perquery(BLAS_TRANSFORMS), perquery(BOUNDS_TESTS),
+                         perquery(TRIANGLE_TESTS), perquery(ACCEPTANCE_TESTS), perquery(CUTOUT_TESTS), perquery(REJECTED_HITS),
+                         counts[STACK_PEAK], stackcapacity[presentedvariant], static_cast<unsigned long long>(total(STACK_OVERFLOWS)));
             return summary;
         }
 
@@ -730,13 +809,21 @@ namespace renderer
             cleanupreflectiontemporal();
             releasebluenoise();
             releasereflectionmaterials();
-            for(auto &kind : programs) for(auto &multisampled : kind) for(auto &rectangle : multisampled)
+            for(auto &traversal : traceprograms) for(auto &kind : traversal.regular)
+            for(auto &multisampled : kind) for(auto &rectangle : multisampled)
             for(auto &debug : rectangle) for(auto &noise : debug) for(Program &program : noise)
             {
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};
             }
             for(auto &multisampled : checkerboardprograms) for(Program &program : multisampled)
+            {
+                if(program.name) glDeleteProgram_(program.name);
+                program = {};
+            }
+            for(auto &traversal : traceprograms) for(auto &path : traversal.profile) for(auto &stage : path)
+            for(auto &multisampled : stage) for(auto &rectangle : multisampled)
+            for(auto &noise : rectangle) for(Program &program : noise)
             {
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};

@@ -58,37 +58,48 @@ namespace renderer
             }
         }
 
-        // Header: layout, node count, primitive-order offset, shading offset.
-        // Nodes follow, then one parent link per node, primitive order, and optional hit shading data.
+        static uint children(const uint *node, bool wide, uint &first)
+        {
+            first = node[wide ? 4 : 3];
+            return wide ? node[3] >> 24 : (node[7] ? 0u : 3u);
+        }
+
+        static uint hierarchydepth(const uint *nodes, uint count, bool wide)
+        {
+            std::vector<uint> depths(count);
+            uint depth = 0;
+            for(uint i = 0; i < count; ++i)
+            {
+                if(!wide && i == 1) continue;
+                uint child, mask = children(nodes + i*(wide ? 20 : 8), wide, child);
+                depth = max(depth, depths[i]);
+                loopj(8) if(mask & (1u << j)) depths[child++] = depths[i] + 1;
+            }
+            return depth;
+        }
+
+        // Header: layout and maximum depth, node count, primitive-order offset, attribute offset.
         static uint *pack(LayoutData &data, int layout, const void *nodes, uint count, uint stride, uint primitives,
                           const std::vector<Shading> &shading)
         {
-            uint parents = 4 + count*stride, order = parents + count, attributes = order + primitives;
+            uint order = 4 + count*stride, attributes = order + primitives;
             data.nodes = count;
             data.words.resize(attributes);
             uint *words = data.words.data();
-            words[0] = layout;
             words[1] = count;
             words[2] = order;
             words[3] = attributes;
             memcpy(words + 4, nodes, size_t(count)*stride*sizeof(uint));
-            std::fill(words + parents, words + order, ~0u);
+            words[0] = uint(layout) | (hierarchydepth(words + 4, count, layout == CWBVH) << RT_DEPTH_SHIFT);
             packshading(data, shading);
-            return data.words.data() + parents;
+            return data.words.data() + order;
         }
 
         static void exportbinary(const tinybvh::BVH &tree, LayoutData &data, const std::vector<Shading> &shading)
         {
             static_assert(sizeof(tinybvh::BVH::BVHNode) == 8*sizeof(uint), "Unexpected TinyBVH binary node size");
-            uint *parents = pack(data, BINARY, tree.bvhNode, tree.usedNodes, 8, tree.idxCount, shading);
-            for(uint i = 0; i < tree.usedNodes; ++i)
-            {
-                if(i == 1 || tree.bvhNode[i].isLeaf()) continue;
-                uint child = tree.bvhNode[i].leftFirst;
-                parents[child] = (i << 3);
-                parents[child + 1] = (i << 3) | 1;
-            }
-            memcpy(parents + tree.usedNodes, tree.primIdx, tree.idxCount*sizeof(uint));
+            uint *order = pack(data, BINARY, tree.bvhNode, tree.usedNodes, 8, tree.idxCount, shading);
+            memcpy(order, tree.primIdx, tree.idxCount*sizeof(uint));
             --data.nodes; // The binary layout reserves node 1 as padding.
         }
 
@@ -103,16 +114,9 @@ namespace renderer
             tinybvh::BVH8_CWBVH compressed;
             compressed.ConvertFrom(wide);
             uint count = compressed.usedBlocks/5, primitives = compressed.usedTriBlocks/3;
-            uint *parents = pack(data, CWBVH, compressed.bvh8Data, count, 20, primitives, shading);
-            for(uint i = 0; i < count; ++i)
-            {
-                const uint *node = data.words.data() + 4 + i*20;
-                uint mask = node[3] >> 24, child = node[4];
-                loopj(8) if(mask & (1u << j)) parents[child++] = (i << 3) | j;
-            }
             // TinyBVH stores the original primitive ID in the third float4's w lane.
             // Keep only that permutation and fetch vertices from the shared triangle store.
-            uint *order = parents + count;
+            uint *order = pack(data, CWBVH, compressed.bvh8Data, count, 20, primitives, shading);
             for(uint i = 0; i < primitives; ++i) memcpy(order + i, &compressed.bvh8Tris[i*3 + 2].w, sizeof(uint));
             data.conversionms = milliseconds(start);
         }
