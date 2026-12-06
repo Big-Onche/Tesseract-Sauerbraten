@@ -20,9 +20,19 @@ namespace renderer
                 "Ray tracing upload", "Ray tracing surface queries", "Particles with ray queries",
                 "Reflection trace + shading", "Reflection trace", "Reflection hit shading", "Checkerboard reconstruction",
                 "Reflection total (standard, temporal off)", "Reflection total (checkerboard, temporal off)",
-                "Reflection temporal accumulation", "Reflection total (standard, temporal on)", "Reflection total (checkerboard, temporal on)"
+                "Reflection temporal accumulation", "Reflection total (standard, temporal on)", "Reflection total (checkerboard, temporal on)",
+                "Reflection geometry trace", "Reflection geometry trace (static)", "Reflection geometry trace (dynamic)",
+                "Reflection SSR + classification", "Reflection RT fallback", "Reflection SSR + RT tracing",
+                "Static BVH update (CPU)", "Instanced BLAS update (CPU)", "TLAS update (CPU)",
+                "Static BVH nodes / ray", "TLAS + BLAS nodes / ray", "AABB tests / ray", "Triangle tests / ray", "BLAS entries / ray",
+                "SSR attempted rays", "SSR successful intersections", "SSR success rate", "SSR taps / attempted ray",
+                "RT fallback rays", "Fallback mask VRAM", "Fallback ray storage VRAM"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 64, "Invalid render profiler passes");
+
+            constexpr uint64_t reflectiontotals = (1ull << RT_REFLECTION_TOTAL) | (1ull << RT_REFLECTION_TOTAL_CHECKERBOARD) |
+                                                  (1ull << RT_REFLECTION_TOTAL_TEMPORAL) | (1ull << RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL);
+            const char *const reflectiontotal = "RT reflection total";
 
             struct QueryFrame
             {
@@ -51,10 +61,12 @@ namespace renderer
             Sample history[HISTORY_SLOTS];
             Summary summaries[FRAME];
             QueryFrame *recording;
-            unsigned int serial, latestframe, reflectionstart, lastreflectionsettings;
+            unsigned int serial, latestframe, reflectionstart;
+            unsigned long long lastreflectionsettings;
             bool reflectionsettingsvalid;
             uint64_t activepasses, visiblepasses;
             int head, pending, lastrefresh, displayedwindow, reflectionwidth, reflectionheight;
+            int reflectionviewwidth, reflectionviewheight;
             float framems = -1;
             bool timestampchecked, timestamps, dirty;
 
@@ -258,21 +270,24 @@ namespace renderer
             timestampchecked = timestamps = false;
         }
 
-        void reflectionsettings(unsigned int settings, int width, int height)
+        void reflectionsettings(unsigned long long settings, int viewwidth, int viewheight, int width, int height)
         {
-            if(reflectionsettingsvalid && settings == lastreflectionsettings && width == reflectionwidth && height == reflectionheight) return;
+            if(reflectionsettingsvalid && settings == lastreflectionsettings && viewwidth == reflectionviewwidth &&
+               viewheight == reflectionviewheight && width == reflectionwidth && height == reflectionheight) return;
             reflectionsettingsvalid = true;
             lastreflectionsettings = settings;
             reflectionwidth = width;
             reflectionheight = height;
+            reflectionviewwidth = viewwidth;
+            reflectionviewheight = viewheight;
             reflectionstart = recordingframe ? recordingframe : serial + 1;
-            for(int i = RT_REFLECTION_TRACE_SHADE; i <= RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL; ++i) summaries[i] = {};
+            for(int i = RT_REFLECTION_TRACE_SHADE; i < FRAME; ++i) summaries[i] = {};
             dirty = true;
         }
 
-        static void refresh()
+        static void refresh(bool immediate = false)
         {
-            if(displayedwindow == renderprofilerhistory && (!dirty || totalmillis - lastrefresh < HUD_INTERVAL)) return;
+            if(displayedwindow == renderprofilerhistory && (!dirty || (!immediate && totalmillis - lastrefresh < HUD_INTERVAL))) return;
             displayedwindow = renderprofilerhistory;
             lastrefresh = totalmillis;
             dirty = false;
@@ -284,7 +299,7 @@ namespace renderer
                 loopj(displayedwindow)
                 {
                     const unsigned int number = latestframe - j;
-                    if(i >= RT_REFLECTION_TRACE_SHADE && i <= RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL && number < reflectionstart) continue;
+                    if(i >= RT_REFLECTION_TRACE_SHADE && number < reflectionstart) continue;
                     const Sample &sample = history[number%HISTORY_SLOTS];
                     if(sample.number != number || !(sample.valid & (1ull << i))) continue;
                     values[count++] = sample.ms[i];
@@ -299,26 +314,69 @@ namespace renderer
             }
         }
 
+        ICOMMAND(rtprofiler, "", (),
+        {
+            if(!renderprofiler)
+            {
+                conoutf("Enable renderprofiler to collect RT profiling samples");
+                return;
+            }
+            refresh(true);
+            if(raytracing::ready()) conoutf("%s", raytracing::profilesummary());
+            if(const char *summary = raytracing::reflectionprofile()) conoutf("%s", summary);
+            if(const char *resolution = raytracing::reflectionresolutionprofile()) conoutf("%s", resolution);
+            if(const char *work = raytracing::reflectionworkprofile()) conoutf("%s", work);
+
+            bool reported = false;
+            for(int i = RT_UPLOAD; i < FRAME; ++i)
+            {
+                const Summary &row = summaries[i];
+                if(!row.count || (reflectiontotals & (1ull << i))) continue;
+                const char *format = "%.2f";
+                if(i < RT_STATIC_NODES) format = "%.2f ms";
+                else if(i == RT_SSR_SUCCESS) format = "%.2f%%";
+                else if(i >= RT_FALLBACK_MASK_VRAM) format = "%.1f KiB";
+                else if(i == RT_SSR_RAYS || i == RT_SSR_HITS || i == RT_FALLBACK_RAYS) format = "%.0f";
+                string average;
+                string p95;
+                string p99;
+                formatstring(average, format, row.average);
+                formatstring(p95, format, row.p95);
+                formatstring(p99, format, row.p99);
+                conoutf("%s  AVG %s  P95 %s  P99 %s", labels[i], average, p95, p99);
+                reported = true;
+            }
+            if(!reported) conoutf("No RT profiling samples available");
+        });
+
         void draw(int width, int height, float scale)
         {
             refresh();
             const char *title = "\f2SAUERRACT  |  GLOBAL GPU PROFILER";
-            const uint64_t shown = recordingframe ? activepasses : visiblepasses;
+            const uint64_t passes = recordingframe ? activepasses : visiblepasses;
+            const uint64_t totals = passes & reflectiontotals;
+            int reflectionpass = -1;
+            for(int i = RT_REFLECTION_TOTAL; totals && i <= RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL; ++i)
+                if(totals & (1ull << i))
+                {
+                    reflectionpass = i;
+                    break;
+                }
             int rows = 0;
             float labelwidth = text_widthf("Render pass");
-            loopi(FRAME) if(shown & (1ull << i))
+            loopi(RT_UPLOAD) if(passes & (1ull << i))
             {
                 labelwidth = max(labelwidth, text_widthf(labels[i]));
                 ++rows;
             }
+            if(reflectionpass >= 0)
+            {
+                labelwidth = max(labelwidth, text_widthf(reflectiontotal));
+                ++rows;
+            }
             const float step = FONTH*1.05f, columnwidth = 3.2f*FONTH;
-            const char *rtsummary = raytracing::ready() ? raytracing::profilesummary() : NULL;
-            const char *reflectionsummary = raytracing::reflectionprofile();
-            float panelwidth = max(text_widthf(title), labelwidth + 3*columnwidth + FONTH);
-            if(rtsummary) panelwidth = max(panelwidth, text_widthf(rtsummary));
-            if(reflectionsummary) panelwidth = max(panelwidth, text_widthf(reflectionsummary));
-            const int summaryrows = int(rtsummary != NULL) + int(reflectionsummary != NULL);
-            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + 4 + summaryrows)*step)));
+            const float panelwidth = max(text_widthf(title), labelwidth + 3*columnwidth + FONTH);
+            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + 4)*step)));
             const float x = width/units - panelwidth - FONTH/2.0f;
             float y = FONTH/2.0f;
             pushhudscale(units);
@@ -335,28 +393,30 @@ namespace renderer
                 draw_text("\f2Render pass", x, y);
                 draw_text("\f2AVG", columns[0], y);
                 draw_text("\f2P95", columns[1], y);
-                draw_text("\f2P99 (ms)", columns[2], y);
+                draw_text("\f2P99", columns[2], y);
                 y += step;
-                loopi(FRAME) if(shown & (1ull << i))
+                loopi(RT_UPLOAD) if(passes & (1ull << i))
                 {
                     const Summary &row = summaries[i];
                     draw_text(labels[i], x, y);
                     const float values[] = { row.average, row.p95, row.p99 };
                     loopj(3)
                     {
-                        if(row.count) draw_textf("%.2f", columns[j], y, values[j]);
+                        if(row.count) draw_textf("%.2f ms", columns[j], y, values[j]);
                         else draw_text("-", columns[j], y);
                     }
                     y += step;
                 }
+                if(reflectionpass >= 0)
+                {
+                    const Summary &row = summaries[reflectionpass];
+                    draw_text(reflectiontotal, x, y);
+                    if(row.count) draw_textf("%.2f ms", firstcolumn, y, row.average);
+                    else draw_text("-", firstcolumn, y);
+                    y += step;
+                }
                 draw_textf("\f2TOTAL GPU FRAME  \f7%.2f ms", x, y, framems);
             }
-            if(rtsummary)
-            {
-                y += step;
-                draw_text(rtsummary, x, y);
-            }
-            if(reflectionsummary) draw_text(reflectionsummary, x, y + step);
             pophudmatrix();
         }
     }
