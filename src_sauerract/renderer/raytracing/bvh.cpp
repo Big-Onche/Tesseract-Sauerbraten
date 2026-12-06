@@ -92,8 +92,25 @@ namespace renderer
             words[3] = attributes;
             memcpy(words + 4, nodes, size_t(count)*stride*sizeof(uint));
             words[0] = uint(layout) | (hierarchydepth(words + 4, count, layout == CWBVH) << RT_DEPTH_SHIFT);
+            if(!shading.empty() && shading.size() - 1 <= RT_PRIMITIVE_MASK) words[0] |= RT_LAYOUT_PACKED;
             packshading(data, shading);
             return data.words.data() + order;
+        }
+
+        // Encode into a copy of the leaf stream. CPU refits and comparisons retain TinyBVH's original indices.
+        void packintersectionflags(const LayoutData &data, uint *leaves)
+        {
+            const auto &words = data.words;
+            if(!(words[0] & RT_LAYOUT_PACKED)) return;
+            const auto &flags = materialintersectionflags();
+            const uint stride = (words[0] & CWBVH) ? 12 : 1;
+            const uint *frames = words.data() + words[3] + 2;
+            const size_t count = words[3] - words[2];
+            for(size_t word = stride - 1; word < count; word += stride)
+            {
+                const uint metadata = frames[4*size_t(leaves[word]) + 3], index = metadata >> 3;
+                if(index < flags.size()) leaves[word] |= flags[index][(metadata >> 2) & 1u];
+            }
         }
 
         static void exportbinary(const tinybvh::BVH &tree, LayoutData &data, const std::vector<Shading> &shading)
@@ -227,7 +244,23 @@ namespace renderer
         }
         void buildcomparison(Scene &scene)
         {
-            if(scene.comparematerials) return;
+            Shading probeshading = {};
+            if(scene.comparematerials)
+            {
+                const auto &words = scene.layouts[BINARY].words;
+                const uint *frames = words.data() + words[3] + 2;
+                probeshading.material = frames[3];
+                for(size_t i = 0; i < scene.triangles.size(); ++i)
+                {
+                    if((frames[4*i + 3] & 3u) != 3u) continue;
+                    probeshading.material = frames[4*i + 3];
+                    break;
+                }
+                for(uint &normal : probeshading.normals) normal = 0x00ff8080u;
+                probeshading.uv[0] = vec2(0, 0);
+                probeshading.uv[1] = vec2(1, 0);
+                probeshading.uv[2] = vec2(0, 1);
+            }
             const auto makeprobe = [&](float offset)
             {
                 auto mesh = std::make_shared<MeshData>();
@@ -241,8 +274,10 @@ namespace renderer
                 };
                 tinybvh::BVH tree;
                 tree.Build(vertices, 1);
-                exportbinary(tree, geometry.layouts[BINARY], {});
-                exportwide(tree, geometry.layouts[CWBVH], {});
+                if(scene.comparematerials) geometry.shading.push_back(probeshading);
+                exportbinary(tree, geometry.layouts[BINARY], geometry.shading);
+                exportwide(tree, geometry.layouts[CWBVH], geometry.shading);
+                geometry.shading.clear();
                 scene.benchmarkmeshes.push_back(mesh);
                 return mesh.get();
             };
@@ -280,10 +315,11 @@ namespace renderer
                 const uint index = 2*RT_RAYS_PER_WORKLOAD + i;
                 Ray &ray = scene.rays[index];
                 ray = { vec(spot).add(vec(n).mul(3)), 0.01f, vec(n).neg(), i >= 4 ? 4.0f : 8.0f };
+                ray.faces = 3u;
                 ray.mask = i == 2 ? WORLD : instance.mask;
                 ray.exclude = i == 3 ? instance.id : ~0u;
                 if(i == 5) ray.minimum = 3.5f;
-                if(scene.validate)
+                if(scene.validate && !scene.comparematerials)
                     scene.reference[index] = i < 2 || i == 6 ? Hit{ 3, 0.25f, 0.25f, 0, instance.id } : Hit{ ray.maximum, 0, 0, ~0u, ~0u };
             }
         }

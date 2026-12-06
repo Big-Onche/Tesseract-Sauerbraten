@@ -58,15 +58,21 @@ namespace renderer
 
         bool upload(const Scene &scene, int layout, Storage &target, double *elapsed)
         {
-            std::vector<uint> words = scene.layouts[layout].words;
+            std::vector<uint> words;
+            const auto appendlayout = [&](const LayoutData &data)
+            {
+                const size_t base = words.size();
+                words.insert(words.end(), data.words.begin(), data.words.end());
+                packintersectionflags(data, words.data() + base + data.words[2]);
+            };
+            appendlayout(scene.layouts[layout]);
             std::vector<Triangle> triangles = scene.triangles;
             std::map<const MeshData *, std::array<uint, 2>> addresses;
             for(const auto &model : scene.benchmarkmeshes)
             {
                 const Scene &geometry = model->geometry;
-                const auto &meshwords = geometry.layouts[layout].words;
                 addresses.emplace(model.get(), std::array<uint, 2>{ uint(words.size()), uint(triangles.size()) });
-                words.insert(words.end(), meshwords.begin(), meshwords.end());
+                appendlayout(geometry.layouts[layout]);
                 triangles.insert(triangles.end(), geometry.triangles.begin(), geometry.triangles.end());
             }
             std::vector<uint> records(SCENE_HEADER_WORDS, 0);
@@ -81,7 +87,8 @@ namespace renderer
             {
                 const auto &address = addresses.at(instance.mesh);
                 records[1] |= instance.mask;
-                appendinstance(records, instance, address[0], address[1], 0);
+                const uint shading = scene.comparematerials ? address[0] + instance.mesh->geometry.layouts[layout].words[3] : 0u;
+                appendinstance(records, instance, address[0], address[1], shading);
             }
             const uint scenebase = uint(words.size());
             words.insert(words.end(), records.begin(), records.end());
@@ -256,6 +263,9 @@ namespace renderer
             bool refit = false, newroot = updatetlas(next, scene.instances, refit);
             double tlasms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             start = Clock::now();
+            // Snapshot material acceptance on the render thread before encoding the GPU leaf words.
+            const bool stagematerials = built && (consumers & (SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS));
+            const size_t previousflags = stagematerials ? stageintersectionflags(scene.materials) : 0;
             size_t uploaded = 0;
             bool success;
             {
@@ -264,6 +274,7 @@ namespace renderer
             }
             if(!success)
             {
+                if(stagematerials) discardstagedintersectionflags(previousflags);
                 if(!uploadfailed) conoutf(CON_WARN, "Could not publish ray tracing scene. Retrying GPU allocation.");
                 uploadfailed = true;
                 retrymillis = totalmillis + 250;
@@ -396,6 +407,13 @@ namespace renderer
         bool prepare()
         {
             return consumers && ready();
+        }
+
+        bool refreshintersectionflags()
+        {
+            if(!world.bytes) return true;
+            profiling::Scope uploadprofile(profiling::RT_UPLOAD);
+            return uploadintersectionflags(world);
         }
 
         void cleanup()

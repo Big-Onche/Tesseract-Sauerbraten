@@ -159,7 +159,19 @@ namespace renderer
                     const Scene &old = prior->second->geometry;
                     const auto &before = old.layouts[old.layout].words;
                     if(before[3] == split && std::equal(words.begin(), words.begin() + split, before.begin()))
-                        allocation.nodes = resident->second.nodes;
+                    {
+                        bool sameflags = true;
+                        if(words[0] & RT_LAYOUT_PACKED)
+                        {
+                            sameflags = words[split] == before[split];
+                            for(uint i = 0; sameflags && i < words[split]; ++i)
+                            {
+                                const size_t metadata = split + 5 + 4*size_t(i);
+                                sameflags = (words[metadata] >> 2) == (before[metadata] >> 2);
+                            }
+                        }
+                        if(sameflags) allocation.nodes = resident->second.nodes;
+                    }
                     if(before.size() - before[3] == shading && std::equal(words.begin() + split, words.end(), before.begin() + before[3]))
                         allocation.shading = resident->second.shading;
                     if(old.triangles.size() == geometry.triangles.size() &&
@@ -167,11 +179,44 @@ namespace renderer
                         allocation.triangles = resident->second.triangles;
                 }
             }
-            return (allocation.nodes.bytes || write(storage, 0, allocation.nodes, words.data(), split*sizeof(uint), limit, uploaded)) &&
-                   (allocation.shading.bytes ||
+            if(!allocation.nodes.bytes)
+            {
+                const uint *nodes = words.data();
+                std::vector<uint> encoded;
+                if(words[0] & RT_LAYOUT_PACKED)
+                {
+                    encoded.assign(words.begin(), words.begin() + split);
+                    packintersectionflags(geometry.layouts[geometry.layout], encoded.data() + words[2]);
+                    nodes = encoded.data();
+                }
+                if(!write(storage, 0, allocation.nodes, nodes, split*sizeof(uint), limit, uploaded)) return false;
+            }
+            return (allocation.shading.bytes ||
                     write(storage, 0, allocation.shading, words.data() + split, shading*sizeof(uint), limit, uploaded)) &&
                    (allocation.triangles.bytes ||
                     write(storage, 1, allocation.triangles, geometry.triangles.data(), geometry.triangles.size()*sizeof(Triangle), limit, uploaded));
+        }
+
+        bool uploadintersectionflags(const Storage &storage)
+        {
+            GLint previous = 0;
+            glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING, &previous);
+            for(GLenum error; (error = glGetError()) != GL_NO_ERROR;)
+                if(glerr) glerror(__FILE__, __LINE__, error);
+            glBindBuffer_(GL_COPY_WRITE_BUFFER, storage.buffers[0]);
+            std::vector<uint> leaves;
+            for(const auto &entry : allocations)
+            {
+                const Scene &geometry = entry.first->geometry;
+                const LayoutData &data = geometry.layouts[geometry.layout];
+                if(!(data.words[0] & RT_LAYOUT_PACKED)) continue;
+                leaves.assign(data.words.begin() + data.words[2], data.words.begin() + data.words[3]);
+                packintersectionflags(data, leaves.data());
+                const size_t offset = entry.second.nodes.offset + data.words[2]*sizeof(uint);
+                glBufferSubData_(GL_COPY_WRITE_BUFFER, GLintptr(offset), GLsizeiptr(leaves.size()*sizeof(uint)), leaves.data());
+            }
+            glBindBuffer_(GL_COPY_WRITE_BUFFER, GLuint(previous));
+            return glGetError() == GL_NO_ERROR;
         }
 
         static void ranges(const std::map<MeshData *, Allocation> &meshes, Range root, Range records, std::map<size_t, Range> (&used)[2])

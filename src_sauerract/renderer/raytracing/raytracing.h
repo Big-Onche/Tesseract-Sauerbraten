@@ -95,6 +95,7 @@ namespace renderer
         const char *reflectionprofile();
         const char *reflectionresolutionprofile();
         const char *reflectionworkprofile();
+        const char *reflectionmaterialprofile();
         void cleanupreflections();
         bool preparereflectiontemporal(ReflectionSurface surface, int w, int h, bool debug);
         void resetreflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);

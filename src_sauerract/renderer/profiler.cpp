@@ -32,9 +32,6 @@ namespace renderer
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 64, "Invalid render profiler passes");
 
-            constexpr uint64_t reflectiontotals = (1ull << RT_REFLECTION_TOTAL) | (1ull << RT_REFLECTION_TOTAL_CHECKERBOARD) |
-                                                  (1ull << RT_REFLECTION_TOTAL_TEMPORAL) | (1ull << RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL);
-
             struct QueryFrame
             {
                 GLuint queries[2*MAX_SCOPES];
@@ -327,12 +324,13 @@ namespace renderer
             if(const char *summary = raytracing::reflectionprofile()) conoutf("%s", summary);
             if(const char *resolution = raytracing::reflectionresolutionprofile()) conoutf("%s", resolution);
             if(const char *work = raytracing::reflectionworkprofile()) conoutf("%s", work);
+            if(const char *material = raytracing::reflectionmaterialprofile()) conoutf("%s", material);
 
             bool reported = false;
             for(int i = RT_UPLOAD; i < FRAME; ++i)
             {
                 const Summary &row = summaries[i];
-                if(!row.count || (reflectiontotals & (1ull << i))) continue;
+                if(!row.count) continue;
                 const char *format = "%.2f";
                 if(i < RT_STATIC_NODES || (i >= RT_REFLECTION_ALL && i <= RT_REFLECTION_RECEIVERS)) format = "%.2f ms";
                 else if(i == RT_SSR_SUCCESS || i == RT_WATER_SSR_SUCCESS || i == RT_GLASS_SSR_SUCCESS) format = "%.2f%%";

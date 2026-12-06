@@ -17,7 +17,9 @@ namespace renderer
     namespace raytracing
     {
         enum Layout { BINARY, CWBVH, LAYOUT_COUNT };
-        enum { RT_DEPTH_SHIFT = 1 };
+        enum { RT_LAYOUT_PACKED = 2, RT_DEPTH_SHIFT = 2 };
+        constexpr uint RT_PRIMITIVE_MASK = 0x0fffffffu;
+        constexpr uint RT_CUTOUT = 1u << 28, RT_SKIP_FRONT = 1u << 29, RT_SKIP_BACK = 1u << 30, RT_FLAGS_KNOWN = 1u << 31;
         enum { RT_WORKLOADS = 5, RT_RAYS_PER_WORKLOAD = 8192, RT_VALIDATION_PROBES = 8 };
         enum { SCENE_HEADER_WORDS = 7 };
 
@@ -67,7 +69,7 @@ namespace renderer
             vec direction;
             float maximum;
             uint mask = 63u, exclude = ~0u;
-            uint padding[2] = {};
+            uint faces = 0, padding = 0;
         };
 
         struct Hit
@@ -188,6 +190,8 @@ namespace renderer
         void clearinstances();
         void appendinstance(std::vector<uint> &records, const Instance &instance, uint nodes, uint triangles, uint shading);
         bool publishscene(const Update &update, const TopLevel &tree, Storage &target, size_t limit, size_t &uploaded, bool newroot);
+        bool refreshintersectionflags();
+        bool uploadintersectionflags(const Storage &storage);
         unsigned int traversalstackwords();
         size_t packedgeometrybytes();
         size_t staticgeometrybytes();
@@ -202,18 +206,22 @@ namespace renderer
         void extractmesh(Scene &scene);
         void buildbvh(Scene &scene);
         void packshading(LayoutData &data, const std::vector<Shading> &shading);
+        void packintersectionflags(const LayoutData &data, uint *leaves);
         void buildcomparison(Scene &scene);
         void bind(const Storage &storage, int scenelocation);
         bool upload(const Scene &scene, int layout, Storage &target, double *elapsed = NULL);
         void release(Storage &storage);
         void setsurfacematerials(const std::vector<MaterialSource> &sources);
+        size_t stageintersectionflags(const std::vector<MaterialSource> &sources);
+        void discardstagedintersectionflags(size_t count);
         void releasematerials();
         unsigned int materialgeneration();
+        const std::vector<std::array<uint, 2>> &materialintersectionflags();
         bool preparereflectionmaterials();
         bool preparebindlessmaterials();
         bool preparecoveragematerials();
         unsigned int preparereflectionbatches();
-        void bindmaterialstate(int time, int scale);
+        void bindmaterialstate(int time, int scale, int ignoreflags);
         void bindbindlessmaterials();
         void bindcoveragematerials();
         void bindreflectionmaterials();

@@ -26,7 +26,7 @@ namespace renderer
                 FULL_RT, ROUGH_SPEC, VIEW_PROJECTION, VIEWPORT, NEAR_PLANE, TRACE_TIME, PACKED_NORMAL,
                 DEBUG, MOTION_VALID, PREVIOUS_SCREEN, DEBUG_LIGHT_SCALE, DEBUG_HDR_GAMMA,
                 REFLECTION_SIZE, CHECKERBOARD, FRAME_PARITY, CURRENT_PROJECTION, PREVIOUS_PROJECTION, MATERIAL_RANGE, MATERIAL_TIME, LEGACY_SCALE,
-                UNIFORM_COUNT
+                IGNORE_INTERSECTION_FLAGS, UNIFORM_COUNT
             };
             enum TraceProgram
             {
@@ -38,10 +38,12 @@ namespace renderer
             enum Counter
             {
                 SOURCE_RAYS, SCREEN_RAYS, SCREEN_HITS, BVH_RAYS, ENVIRONMENT_RAYS, BVH_HITS, SCREEN_TAPS, SCREEN_REJECTED,
-                TLAS_NODES, BLAS_NODES, BLAS_ENTRIES, BLAS_TRANSFORMS, BOUNDS_TESTS, TRIANGLE_TESTS, ACCEPTANCE_TESTS, CUTOUT_TESTS, REJECTED_HITS,
-                STACK_OVERFLOWS, STATIC_NODES, COUNTER_COUNT, WORK_COUNTER_COUNT = COUNTER_COUNT - TLAS_NODES,
+                TLAS_NODES, BLAS_NODES, BLAS_ENTRIES, BLAS_TRANSFORMS, BOUNDS_TESTS, TRIANGLE_TESTS, OPAQUE_CANDIDATES, CUTOUT_CANDIDATES,
+                REJECTED_CUTOUTS, STACK_OVERFLOWS, STATIC_NODES, METADATA_ACCESSES, COVERAGE_SAMPLES, MATERIAL_RECONSTRUCTIONS,
+                COUNTER_COUNT, WORK_COUNTER_COUNT = COUNTER_COUNT - TLAS_NODES,
                 STACK_PEAK = COUNTER_COUNT + WORK_COUNTER_COUNT
             };
+            enum StatsMode { TRAVERSAL_STATS = 1, MATERIAL_STATS = 2, STATS_MODES = 4 };
             constexpr uint stackcapacity[] = { 16, 24, 40, 64 };
             constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1, noiseunit = shadowunit + 1;
             constexpr int noisesize = 1024;
@@ -53,7 +55,7 @@ namespace renderer
                 "shadowatlasscale", "rtFullRT", "rtRoughSpec", "rtViewProjection", "rtViewport", "rtNearPlane",
                 "rtTraceTime", "rtPackedNormal", "rtDebug", "rtMotionValid", "rtPreviousScreen", "rtDebugLightScale",
                 "rtDebugHDRGamma", "rtReflectionSize", "rtCheckerboard", "rtFrameParity", "rtCurrentProjection", "rtPreviousProjection",
-                "rtMaterialRange", "rtTime", "rtLegacyScale"
+                "rtMaterialRange", "rtTime", "rtLegacyScale", "rtIgnoreIntersectionFlags"
             };
             struct Program
             {
@@ -63,8 +65,8 @@ namespace renderer
             };
             struct TracePrograms
             {
-                Program regular[2][TRACE_PROGRAMS][2][2][2][2][2];
-                Program profile[2][5][2][2][2][2];
+                Program regular[2][TRACE_PROGRAMS][2][2][2][2][STATS_MODES];
+                Program profile[2][5][2][2][2][STATS_MODES];
             };
             TracePrograms traceprograms[sizeof(stackcapacity)/sizeof(stackcapacity[0])];
             Program checkerboardprograms[2][2][2];
@@ -128,6 +130,16 @@ namespace renderer
                 state.mappedstats = NULL;
             }
 
+            void resetreflectionstats()
+            {
+                for(TraceState &state : states)
+                {
+                    releasestats(state);
+                    state.sampled = false;
+                    state.nextsample = 0;
+                }
+            }
+
             void releasecheckerboard(TraceState &state)
             {
                 if(state.checkerboardraw[0] || state.checkerboardraw[1]) glDeleteTextures(2, state.checkerboardraw);
@@ -161,7 +173,7 @@ namespace renderer
             }
 
             Program &traceprogram(const TraceState &state, TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise,
-                                  bool stats, int stage, bool receiver = false)
+                                  int stats, int stage, bool receiver = false)
             {
                 const bool stackless = kind == SSR_CLASSIFY || kind == BATCH_SHADE || kind == FALLBACK_SHADE;
                 TracePrograms &programs = traceprograms[stackless ? 0 : state.traversalvariant];
@@ -171,7 +183,7 @@ namespace renderer
             }
 
             bool load(const TraceState &state, TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise,
-                      bool stats = false, int stage = 0, bool receiver = false)
+                      int stats = 0, int stage = 0, bool receiver = false)
             {
                 Program &program = traceprogram(state, kind, multisampled, rectangle, debug, bluenoise, stats, stage, receiver);
                 if(program.attempted) return program.name != 0;
@@ -200,6 +212,8 @@ namespace renderer
                     multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
                     rectangle ? "#define RT_REFLECTION_RECT_SHADOW\n" : "", debug ? "#define RT_REFLECTION_DEBUG\n" : "",
                     bluenoise ? "#define RT_REFLECTION_BLUE_NOISE\n" : "", stats ? "#define RT_REFLECTION_STATS\n" : "",
+                    stats & TRAVERSAL_STATS ? "#define RT_REFLECTION_TRAVERSAL_STATS\n" : "",
+                    stats & MATERIAL_STATS ? "#define RT_REFLECTION_MATERIAL_STATS\n" : "",
                     receiver ? "#define RT_REFLECTION_RECEIVER\n" : "", profiledefine, traversaldefine, source
                 };
                 const char *const names[] =
@@ -505,7 +519,7 @@ namespace renderer
         VARP(rtreflectionhybrid, 0, 1, 1);
         VARP(rtreflectionfullrt, 0, 0, 1);
         VARP(rtreflectionrough, 0, 1, 1);
-        FVARFP(rtreflectionresolution, 0.25f, 0.5f, 1.0f,
+        FVARFP(rtreflectionresolution, 0.3f, 0.5f, 1.0f,
         {
             for(TraceState &state : states)
             {
@@ -519,18 +533,8 @@ namespace renderer
         });
         VAR(rtreflectionprofilestage, 0, 0, 6);
         VAR(rtreflectionprofilefixedseed, 0, 0, 1);
-        VARFP(rtreflectionstats, 0, 0, 1,
-        {
-            if(!rtreflectionstats)
-            {
-                for(TraceState &state : states)
-                {
-                    releasestats(state);
-                    state.sampled = false;
-                    state.nextsample = 0;
-                }
-            }
-        });
+        VARFP(rtreflectionstats, 0, 0, 1, resetreflectionstats());
+        VARFP(rtreflectionmaterialstats, 0, 0, 1, resetreflectionstats());
         VARFP(rtreflectioncheckerboard, 0, 1, 1,
         {
             invalidatereflectionhistory();
@@ -725,7 +729,8 @@ namespace renderer
                 const uint64_t toggles = (uint64_t(rtreflectionwater) << 37) | (uint64_t(rtreflectionglass) << 38);
                 reflectionsettings(profilesettings | toggles, state.viewportwidth, state.viewportheight, state.width, state.height);
             }
-            const uint64_t countersmode = profilesettings | (uint(state.debugmode) << 21);
+            const int statsmode = (rtreflectionstats ? TRAVERSAL_STATS : 0) | (rtreflectionmaterialstats ? MATERIAL_STATS : 0);
+            const uint64_t countersmode = profilesettings | (uint(state.debugmode) << 21) | (uint64_t(statsmode) << 39);
             if(state.statsmode != countersmode)
             {
                 state.statsmode = countersmode;
@@ -733,13 +738,14 @@ namespace renderer
             }
             const bool debug = tracedebug(state), worldmsaa = multisampled && (!state.hybrid || debug);
             const bool worldblue = !state.hybrid && state.usebluenoise, worldreceiver = receiver && !state.hybrid;
-            state.statsavailable = rtreflectionstats && bufferstorage && glMapBufferRange_ && fencesync && pollsync && deletesync &&
-                                   load(state, state.worldmode, worldmsaa, rectangle, debug, worldblue, true, state.profilestage, worldreceiver) &&
+            state.statsavailable = statsmode && bufferstorage && glMapBufferRange_ && fencesync && pollsync && deletesync &&
+                                   load(state, state.worldmode, worldmsaa, rectangle, debug, worldblue, statsmode, state.profilestage,
+                                        worldreceiver) &&
                                    (!state.hybrid ||
-                                    load(state, SSR_CLASSIFY, multisampled, rectangle, debug, state.usebluenoise, true, 0, receiver));
+                                    load(state, SSR_CLASSIFY, multisampled, rectangle, debug, state.usebluenoise, TRAVERSAL_STATS, 0, receiver));
             const bool collect = samplestats(state, surface, state.statsavailable);
-            const Program &world = traceprogram(state, state.worldmode, worldmsaa, rectangle, debug, worldblue, collect, state.profilestage,
-                                                worldreceiver);
+            const Program &world = traceprogram(state, state.worldmode, worldmsaa, rectangle, debug, worldblue, collect ? statsmode : 0,
+                                                state.profilestage, worldreceiver);
             static const Pass totalpasses[2][2] =
             {
                 { RT_REFLECTION_TOTAL, RT_REFLECTION_TOTAL_CHECKERBOARD },
@@ -806,8 +812,8 @@ namespace renderer
             {
                 const GLint *locations = active.uniforms;
                 glUseProgram_(active.name);
-                if(locations[MATERIAL_TIME] >= 0 || locations[LEGACY_SCALE] >= 0)
-                    bindmaterialstate(locations[MATERIAL_TIME], locations[LEGACY_SCALE]);
+                if(locations[MATERIAL_TIME] >= 0 || locations[LEGACY_SCALE] >= 0 || locations[IGNORE_INTERSECTION_FLAGS] >= 0)
+                    bindmaterialstate(locations[MATERIAL_TIME], locations[LEGACY_SCALE], locations[IGNORE_INTERSECTION_FLAGS]);
                 glUniform1i_(locations[LIT], lit);
                 glUniform1i_(locations[PACKED_NORMAL], usepacknorm());
                 if(locations[REFLECTION_SIZE] >= 0)
@@ -869,7 +875,8 @@ namespace renderer
                         profiling::Scope ssrtimer(RT_REFLECTION_SSR, timed);
                         loopi(2) glBindImageTexture_(1 + i, hitimages[i], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32UI);
                         glBindImageTexture_(fallbackmaskunit, fallbackmask, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8UI);
-                        bindprogram(traceprogram(state, SSR_CLASSIFY, multisampled, rectangle, debug, state.usebluenoise, collect, 0, receiver));
+                        bindprogram(traceprogram(state, SSR_CLASSIFY, multisampled, rectangle, debug, state.usebluenoise,
+                                                 collect ? TRAVERSAL_STATS : 0, 0, receiver));
                         dispatch();
                     }
                     // Make the mask and saved rays visible to fallback. Sampled counters share an SSBO.
@@ -1006,7 +1013,8 @@ namespace renderer
             static string summary;
             const char *const modes[] = { "Bindless", "Coverage + batched shading", "Batched traversal + shading" };
             string detail;
-            if(rtreflectionstats && state.sampled && state.sampledkey == state.statsepoch)
+            const bool stats = rtreflectionstats || rtreflectionmaterialstats;
+            if(stats && state.sampled && state.sampledkey == state.statsepoch)
             {
                 const double success = state.counts[SCREEN_RAYS] ? 100.0*state.counts[SCREEN_HITS]/state.counts[SCREEN_RAYS] : 0.0;
                 const double meantaps = state.counts[SCREEN_RAYS] ? double(state.counts[SCREEN_TAPS])/state.counts[SCREEN_RAYS] : 0.0;
@@ -1014,7 +1022,7 @@ namespace renderer
                              state.counts[SOURCE_RAYS], state.counts[SCREEN_HITS], state.counts[SCREEN_RAYS], success, meantaps,
                              state.counts[BVH_RAYS], state.counts[BVH_HITS], state.counts[ENVIRONMENT_RAYS], state.counts[SCREEN_REJECTED]);
             }
-            else formatstring(detail, "Ray statistics %s", !rtreflectionstats ? "off" :
+            else formatstring(detail, "Ray statistics %s", !stats ? "off" :
                               (state.statsavailable ? "pending" : "unavailable"));
             const char *samplingmode = state.presentedkey & (1u << 3) ? "Hybrid FullRT" : (state.presentedkey & (1u << 2) ? "Hybrid" : "RT-only");
             const char *const stages[] = { "", "Ray generation", "Geometry", "Alpha acceptance", "Attributes", "Material", "Complete" };
@@ -1040,7 +1048,7 @@ namespace renderer
             const double bytes = 8.0 * pixels + (checkerboard ? 16.0 * tracepixels : 0.0) + scratchbytes * tracepixels +
                                  (state.statsbuffer ? sizeof(state.counts) : 0) + (bluenoisetexture ? noisesize * noisesize : 0) +
                                  reflectiontemporalbytes(REFLECTION_OPAQUE);
-            formatstring(summary, "Reflection trace %d x %d  Reconstruction %d x %d  %llu candidate rays  %.1f KiB VRAM",
+            formatstring(summary, "Reflection trace %d x %d  Reconstruction %d x %d  %llu candidate rays  %.1f KiB VRAM  AS flags +0 B",
                          state.tracewidth, state.height, state.width, state.height, candidates, bytes/1024.0);
             return summary;
         }
@@ -1064,21 +1072,33 @@ namespace renderer
                state.sampledkey != state.statsepoch || !state.counts[BVH_RAYS]) return NULL;
             static string summary;
             const auto perquery = [&](Counter counter) { return double(worktotal(state, counter))/state.counts[BVH_RAYS]; };
-            formatstring(summary,
-                         "Per query: Static %.1f  TLAS %.1f  BLAS %.1f  Entries %.1f  Transforms %.1f  Bounds %.1f  Triangles %.1f"
-                         "  Accept %.2f  Cutout %.2f  Reject %.2f  Stack %u/%u words  Overflows %llu",
-                         perquery(STATIC_NODES), perquery(TLAS_NODES), perquery(BLAS_NODES), perquery(BLAS_ENTRIES),
-                         perquery(BLAS_TRANSFORMS), perquery(BOUNDS_TESTS),
-                         perquery(TRIANGLE_TESTS), perquery(ACCEPTANCE_TESTS), perquery(CUTOUT_TESTS), perquery(REJECTED_HITS),
+            formatstring(summary, "Per query: Static %.1f  TLAS %.1f  BLAS %.1f  Entries %.1f  Transforms %.1f  Bounds %.1f  Triangles %.1f"
+                         "  Stack %u/%u words  Overflows %llu", perquery(STATIC_NODES), perquery(TLAS_NODES), perquery(BLAS_NODES),
+                         perquery(BLAS_ENTRIES), perquery(BLAS_TRANSFORMS), perquery(BOUNDS_TESTS), perquery(TRIANGLE_TESTS),
                          state.counts[STACK_PEAK], stackcapacity[state.presentedvariant],
                          static_cast<unsigned long long>(worktotal(state, STACK_OVERFLOWS)));
+            return summary;
+        }
+
+        const char *reflectionmaterialprofile()
+        {
+            const TraceState &state = states[REFLECTION_OPAQUE];
+            if(mainmenu || !state.presented || !rtreflectionmaterialstats || !state.sampled || state.sampledkey != state.statsepoch) return NULL;
+            static string summary;
+            const auto total = [&](Counter counter) { return static_cast<unsigned long long>(worktotal(state, counter)); };
+            formatstring(summary, "Material per sample: Metadata %llu  Opaque %llu  Cutout %llu  Coverage samples %llu  Rejected %llu"
+                         "  Reconstructions %llu", total(METADATA_ACCESSES), total(OPAQUE_CANDIDATES), total(CUTOUT_CANDIDATES),
+                         total(COVERAGE_SAMPLES), total(REJECTED_CUTOUTS), total(MATERIAL_RECONSTRUCTIONS));
             return summary;
         }
 
         ICOMMAND(rtreflectionwork, "", (),
         {
             const char *work = reflectionworkprofile();
-            conoutf("%s", work ? work : "No reflection traversal statistics sample available");
+            const char *material = reflectionmaterialprofile();
+            if(work) conoutf("%s", work);
+            if(material) conoutf("%s", material);
+            if(!work && !material) conoutf("No reflection traversal statistics sample available");
         });
 
         void cleanupreflections()

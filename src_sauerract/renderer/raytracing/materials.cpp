@@ -47,6 +47,9 @@ namespace renderer
         static std::map<GLuint, uint64_t> residenthandles;
         static GLuint handlebuffer;
         static uint materialrevision;
+        // The second entry applies to authored alpha geometry, where each side can be fully invisible.
+        static std::vector<std::array<uint, 2>> intersectionflags, intersectionstaging;
+        static bool intersectionflagsvalid = true;
         static int retrybindless;
         static bool bindlesstablevalid, coveragetablevalid, coverageoverflow, reflectionbatchesvalid;
         static GetTextureHandle gethandle;
@@ -216,6 +219,58 @@ namespace renderer
             return materialrevision;
         }
 
+        const std::vector<std::array<uint, 2>> &materialintersectionflags()
+        {
+            return intersectionflags;
+        }
+
+        static std::array<uint, 2> classifyintersection(const Material &material)
+        {
+            const uint flags = RT_FLAGS_KNOWN | (material.colorcutoff.w < 0.0f ? 0u : RT_CUTOUT);
+            const uint invisible = (material.legacy.z <= 0.0f ? RT_SKIP_FRONT : 0u) | (material.legacy.w <= 0.0f ? RT_SKIP_BACK : 0u);
+            return { flags, flags | invisible };
+        }
+
+        static void readmaterial(const MaterialSource &source, uint index, Material &material)
+        {
+            material.info[0] = source.mesh < 0 ? source.surface : 0x80000000u | index;
+            if(source.mesh < 0) worldmaterial(source.surface, material);
+            else modelmaterial(source, material);
+        }
+
+        size_t stageintersectionflags(const std::vector<MaterialSource> &sources)
+        {
+            const size_t count = intersectionflags.size();
+            if(sources.size() <= count) return count;
+            intersectionflags.reserve(sources.size());
+            for(uint i = uint(count); i < sources.size(); ++i)
+            {
+                Material material;
+                readmaterial(sources[i], i, material);
+                intersectionflags.push_back(classifyintersection(material));
+            }
+            return count;
+        }
+
+        void discardstagedintersectionflags(size_t count)
+        {
+            intersectionflags.resize(count);
+        }
+
+        static void syncintersectionflags(const std::vector<Material> &records)
+        {
+            intersectionstaging.clear();
+            intersectionstaging.reserve(records.size());
+            for(const Material &material : records) intersectionstaging.push_back(classifyintersection(material));
+            if(intersectionstaging != intersectionflags)
+            {
+                intersectionflags.swap(intersectionstaging);
+                intersectionflagsvalid = false;
+                ++materialrevision;
+            }
+            if(!intersectionflagsvalid) intersectionflagsvalid = refreshintersectionflags();
+        }
+
         static void releasebuffer(MaterialBuffer &storage)
         {
             if(storage.name) glDeleteBuffers_(1, &storage.name);
@@ -272,6 +327,9 @@ namespace renderer
             releasebuffer(materials);
             std::vector<MaterialSource>().swap(surfaces);
             std::vector<MaterialBatch>().swap(batches);
+            std::vector<std::array<uint, 2>>().swap(intersectionflags);
+            std::vector<std::array<uint, 2>>().swap(intersectionstaging);
+            intersectionflagsvalid = true;
             materiallimit = 0;
             checkedlimits = false;
         }
@@ -283,15 +341,8 @@ namespace renderer
             if(!prepare() || surfaces.empty() || !materialsupported() || surfaces.size() > size_t(materiallimit)/sizeof(Material)) return false;
             records.clear();
             records.reserve(surfaces.size());
-            for(uint i = 0; i < surfaces.size(); ++i)
-            {
-                const MaterialSource &source = surfaces[i];
-                records.emplace_back();
-                Material &material = records.back();
-                material.info[0] = source.mesh < 0 ? source.surface : 0x80000000u | i;
-                if(source.mesh < 0) worldmaterial(source.surface, material);
-                else modelmaterial(source, material);
-            }
+            for(uint i = 0; i < surfaces.size(); ++i) readmaterial(surfaces[i], i, records.emplace_back());
+            syncintersectionflags(records);
             return true;
         }
 
@@ -375,6 +426,7 @@ namespace renderer
             if(reflectionstaging.size() == reflectionrecords.size() &&
                !memcmp(reflectionstaging.data(), reflectionrecords.data(), reflectionrecords.size()*sizeof(Material))) return true;
             reflectionrecords.swap(reflectionstaging);
+            ++materialrevision;
             bindlesstablevalid = coveragetablevalid = coverageoverflow = reflectionbatchesvalid = false;
             retrybindless = 0;
             return true;
@@ -495,10 +547,11 @@ namespace renderer
             glActiveTexture_(restoreunit);
         }
 
-        void bindmaterialstate(int time, int scale)
+        void bindmaterialstate(int time, int scale, int ignoreflags)
         {
             glUniform1f_(time, float(lastmillis));
             glUniform2f_(scale, pbrroughnessscale, pbrspecularscale);
+            glUniform1i_(ignoreflags, !intersectionflagsvalid);
         }
 
         void bindmaterialbatch(unsigned int program, unsigned int batch)
@@ -507,7 +560,8 @@ namespace renderer
             const MaterialBatch &entry = batches[batch];
             glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING, materials.name);
             glUniform2ui_(glGetUniformLocation_(program, "rtMaterialRange"), entry.first, entry.end);
-            bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"));
+            bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"),
+                              glGetUniformLocation_(program, "rtIgnoreIntersectionFlags"));
             GLint active = GL_TEXTURE0;
             glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
             bindtextures(entry, GLenum(active));

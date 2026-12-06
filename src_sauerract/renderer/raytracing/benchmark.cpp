@@ -30,7 +30,7 @@ namespace renderer
                 uint materialsrevision = 0;
                 int materialtime = 0;
                 uint layoutmismatches = 0, cpumismatches = 0, tiedprimitives = 0;
-                uint cutoutaccepted = 0, cutoutrejected = 0;
+                uint cutoutaccepted = 0, cutoutrejected = 0, acceptancemismatches = 0;
                 std::vector<Hit> binary[2][RT_WORKLOADS];
                 std::vector<Hit> reference, result;
             };
@@ -95,13 +95,14 @@ namespace renderer
 
             void compareresults()
             {
-                uint layoutmismatches = 0, cpumismatches = 0;
+                uint layoutmismatches = 0, cpumismatches = 0, acceptancemismatches = 0;
                 const bool anyhit = run.mode != 0;
                 std::vector<Hit> &binary = run.binary[run.mode][run.workload];
                 const size_t first = size_t(run.workload)*RT_RAYS_PER_WORKLOAD;
                 loopi(RT_RAYS_PER_WORKLOAD)
                 {
                     const Hit &hit = run.result[i];
+                    if(run.materials && (anyhit ? hit.padding[2] != 0 : (hit.padding[2] & 4u) != 0)) ++acceptancemismatches;
                     const bool probe = !run.materials && run.workload == 2 && i < RT_VALIDATION_PROBES;
                     if(run.layout == CWBVH)
                     {
@@ -118,8 +119,8 @@ namespace renderer
                     }
                     else if(run.materials && !anyhit)
                     {
-                        if(hit.padding[2] == 1) ++run.cutoutaccepted;
-                        if(hit.padding[2] == 2) ++run.cutoutrejected;
+                        if((hit.padding[2] & 3u) == 1) ++run.cutoutaccepted;
+                        if((hit.padding[2] & 3u) == 2) ++run.cutoutrejected;
                     }
                     if(run.validate && !run.materials && !matches(hit, run.reference[first + i], anyhit, probe)) ++cpumismatches;
                 }
@@ -127,11 +128,12 @@ namespace renderer
                 else std::vector<Hit>().swap(binary);
                 run.layoutmismatches += layoutmismatches;
                 run.cpumismatches += cpumismatches;
+                run.acceptancemismatches += acceptancemismatches;
                 if(run.layout == CWBVH || run.validate)
                 {
                     if(run.materials)
-                        conoutf("RT %s %s %s, layout mismatches %u", layouts[run.layout], workloads[run.workload],
-                                anyhit ? "AnyHit" : "ClosestHit", layoutmismatches);
+                        conoutf("RT %s %s %s, layout mismatches %u, legacy acceptance mismatches %u", layouts[run.layout],
+                                workloads[run.workload], anyhit ? "AnyHit" : "ClosestHit", layoutmismatches, acceptancemismatches);
                     else
                         conoutf("RT %s %s %s, layout mismatches %u, CPU mismatches %u", layouts[run.layout], workloads[run.workload],
                                 anyhit ? "AnyHit" : "ClosestHit", layoutmismatches, cpumismatches);
@@ -300,7 +302,7 @@ namespace renderer
             }
             const char *materialdefines = scene.comparematerials ?
                 "#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : require\n"
-                "#define RT_MATERIALS\n#define RT_REFLECTION_BINDLESS\n" : "";
+                "#define RT_MATERIALS\n#define RT_REFLECTION_MATERIAL\n#define RT_REFLECTION_BINDLESS\n#define RT_VALIDATE_ACCEPTANCE\n" : "";
             const char *sources[] = { "#version 430\n", materialdefines, source };
             run.program = compilecomputeprogram("rtbenchmark", sources, 3);
             if(!run.program) return;
@@ -394,8 +396,9 @@ namespace renderer
             run.workload = 0;
             if(++run.layout < LAYOUT_COUNT) return;
             if(run.materials)
-                conoutf("RT material validation complete, %u layout disagreements, %u cutout accepts and %u rejections",
-                        run.layoutmismatches, run.cutoutaccepted, run.cutoutrejected);
+                conoutf("RT material validation complete, %u layout disagreements, %u legacy acceptance disagreements, "
+                        "%u cutout accepts and %u rejections",
+                        run.layoutmismatches, run.acceptancemismatches, run.cutoutaccepted, run.cutoutrejected);
             else if(run.validate)
                 conoutf("RT validation complete, %u binary/CWBVH and %u CPU/GPU disagreements", run.layoutmismatches, run.cpumismatches);
             else conoutf("RT benchmark complete, %u binary/CWBVH disagreements", run.layoutmismatches);
