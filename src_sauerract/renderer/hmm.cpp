@@ -368,12 +368,6 @@ namespace renderer
                 std::vector<instancegroup> groups;
                 std::vector<scaledbounds> boundarygroups;
                 int boundaryindices = 0;
-
-                void updatescale()
-                {
-                    for(instancegroup &group : groups) group.extent.updatescale();
-                    for(scaledbounds &group : boundarygroups) group.updatescale();
-                }
             };
 
             static constexpr int boundarygroupindices = 3*1024;
@@ -464,6 +458,7 @@ namespace renderer
                 uint authoredoffset = 0, authoredmax = 0, hmmmax = 0;
                 size_t instancecount = 0, partialtiles = 0, boundaryindices = 0, gpumemory = 0, uploaded = 0;
                 ivec bbmin, bbmax, authoredmin, authoredmaxbounds;
+                ivec authoredalphamin, authoredalphamax, authoredrefractmin, authoredrefractmax;
                 vec hmmmin, hmmmaxbounds;
                 float margin = 0;
                 uint64_t generationticks = 0, shadowrevision = 0;
@@ -2846,14 +2841,50 @@ namespace renderer
             }
         }
 
-        static void setregionbounds(vtxarray &va, regioncache &cache)
+        static bool setregionbounds(vtxarray &va, regioncache &cache)
         {
+            // Keep the registered envelope while streaming and include the actual draw bounds once uploaded.
             float margin = cache.margin*hmmglobalscale;
             const vec &lo = cache.hmmmin, &hi = cache.hmmmaxbounds;
             cache.bbmin = ivec(int(floorf(lo.x - margin)), int(floorf(lo.y - margin)), int(floorf(lo.z - margin)));
             cache.bbmax = ivec(int(ceilf(hi.x + margin)), int(ceilf(hi.y + margin)), int(ceilf(hi.z + margin)));
+            va.alphamin = cache.authoredalphamin;
+            va.alphamax = cache.authoredalphamax;
+            va.refractmin = cache.authoredrefractmin;
+            va.refractmax = cache.authoredrefractmax;
+
+            const int alphastart = va.texs + va.blends, refractstart = alphastart + va.alphaback + va.alphafront;
+            for(int i = 0; i < int(cache.elements.size()); ++i)
+            {
+                cachedelement &element = cache.elements[i];
+                for(instancegroup &group : element.groups)
+                {
+                    group.extent.updatescale();
+                    cache.bbmin.min(group.extent.bbmin);
+                    cache.bbmax.max(group.extent.bbmax);
+                }
+                for(scaledbounds &group : element.boundarygroups)
+                {
+                    group.updatescale();
+                    cache.bbmin.min(group.bbmin);
+                    cache.bbmax.max(group.bbmax);
+                    if(i >= alphastart)
+                    {
+                        va.alphamin.min(group.bbmin);
+                        va.alphamax.max(group.bbmax);
+                    }
+                    if(i >= refractstart)
+                    {
+                        va.refractmin.min(group.bbmin);
+                        va.refractmax.max(group.bbmax);
+                    }
+                }
+            }
+
+            const ivec oldmin = va.geommin, oldmax = va.geommax;
             va.geommin = ivec(cache.authoredmin).min(cache.bbmin);
             va.geommax = ivec(cache.authoredmaxbounds).max(cache.bbmax);
+            return va.geommin != oldmin || va.geommax != oldmax;
         }
 
         static void registerregion(vtxarray *va)
@@ -2870,6 +2901,10 @@ namespace renderer
             cache.authoredblendtris = va->blendtris;
             cache.authoredmin = cache.bbmin = va->geommin;
             cache.authoredmaxbounds = cache.bbmax = va->geommax;
+            cache.authoredalphamin = va->alphamin;
+            cache.authoredalphamax = va->alphamax;
+            cache.authoredrefractmin = va->refractmin;
+            cache.authoredrefractmax = va->refractmax;
 
             vector<::vertex> vertices;
             copyauthoredvertices(*va, vertices);
@@ -3179,6 +3214,9 @@ namespace renderer
             va->alphatris = va->alphabacktris + va->alphafronttris + va->refracttris;
             wtris += va->tris + va->alphatris - previous;
             cache.active = active;
+            // A depth query from the previous draw view cannot establish visibility for this mesh.
+            va->query = NULL;
+            va->occluded = va->texs ? OCCLUDE_NOTHING : OCCLUDE_GEOM;
             activeregions += active ? 1 : -1;
             cache.shadowrevision = ++shadowrevision;
         }
@@ -3247,6 +3285,7 @@ namespace renderer
             }
             static constexpr size_t memorylimit = size_t(192) << 20, uploadlimit = size_t(2) << 20;
             size_t uploadbudget = uploadlimit;
+            bool boundschanged = false;
             for(size_t i = 0; i < preparing.size();)
             {
                 vtxarray *va = preparing[i];
@@ -3334,7 +3373,7 @@ namespace renderer
                     }
                     cache.hmmmax = mesh.maxvert;
                     cache.elements = std::move(mesh.elements);
-                    for(cachedelement &element : cache.elements) element.updatescale();
+                    boundschanged |= setregionbounds(*va, cache);
                     cache.draws = std::move(mesh.draws);
                     cache.instancecount = mesh.instances.size();
                     cache.partialtiles = mesh.partialtiles;
@@ -3356,6 +3395,7 @@ namespace renderer
                 cache.job.reset();
                 preparing.erase(preparing.begin() + i);
             }
+            if(boundschanged) updatevabbs(true);
 
             struct candidate
             {
@@ -4033,6 +4073,10 @@ namespace renderer
             if(found->second.gpumemory) releasebuffers(va, found->second);
             va->geommin = found->second.authoredmin;
             va->geommax = found->second.authoredmaxbounds;
+            va->alphamin = found->second.authoredalphamin;
+            va->alphamax = found->second.authoredalphamax;
+            va->refractmin = found->second.authoredrefractmin;
+            va->refractmax = found->second.authoredrefractmax;
             candidates.erase(va);
             preparing.erase(std::remove(preparing.begin(), preparing.end(), va), preparing.end());
             resident.erase(std::remove(resident.begin(), resident.end(), va), resident.end());
@@ -4079,7 +4123,11 @@ namespace renderer
                 if(region == regioncaches.end() || region->second.batches.empty()) continue;
                 regioncache &cache = region->second;
                 setregionbounds(*va, cache);
-                for(cachedelement &element : cache.elements) element.updatescale();
+                if(cache.active)
+                {
+                    va->query = NULL;
+                    va->occluded = va->texs ? OCCLUDE_NOTHING : OCCLUDE_GEOM;
+                }
             }
             updatevabbs(true);
             clearshadowcache();

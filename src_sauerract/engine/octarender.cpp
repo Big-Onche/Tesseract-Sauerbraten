@@ -1333,6 +1333,7 @@ void updatevabb(vtxarray *va, bool force)
 {
     if(!force && va->bbmin.x >= 0) return;
 
+    const ivec oldmin = va->bbmin, oldmax = va->bbmax;
     va->bbmin = va->geommin;
     va->bbmax = va->geommax;
     va->bbmin.min(va->lavamin);
@@ -1360,9 +1361,12 @@ void updatevabb(vtxarray *va, bool force)
         va->bbmin.min(oe->bbmin);
         va->bbmax.max(oe->bbmax);
     }
-    int margin = int(ceilf(renderer::hmm::displacementmargin()));
-    va->bbmin.max(ivec(va->o).sub(margin));
-    va->bbmax.min(ivec(va->o).add(va->size + margin));
+    // The subtree box is also the occlusion proxy. Keep the full union even when geometry crosses an octree cell boundary.
+    if(va->bbmin != oldmin || va->bbmax != oldmax)
+    {
+        va->query = NULL;
+        va->occluded = va->texs ? OCCLUDE_NOTHING : OCCLUDE_GEOM;
+    }
     worldmin.min(va->bbmin);
     worldmax.max(va->bbmax);
     nogimin.min(va->nogimin);

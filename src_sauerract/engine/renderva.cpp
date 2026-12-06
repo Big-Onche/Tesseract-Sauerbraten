@@ -1276,15 +1276,14 @@ static inline void disablevquery(renderstate &cur)
     cur.vquery = false;
 }
 
-static void renderquery(renderstate &cur, occludequery *query, vtxarray *va, bool full = true)
+static constexpr int vaquerymargin = 1;
+
+static void renderquery(renderstate &cur, occludequery *query, vtxarray *va)
 {
     if(!cur.vquery) enablevquery(cur);
 
     startquery(query);
-
-    if(full) drawbb(ivec(va->bbmin).sub(1), ivec(va->bbmax).sub(va->bbmin).add(2));
-    else drawbb(va->geommin, ivec(va->geommax).sub(va->geommin));
-
+    drawbb(ivec(va->bbmin).sub(vaquerymargin), ivec(va->bbmax).sub(va->bbmin).add(2*vaquerymargin));
     endquery(query);
 }
 
@@ -1919,9 +1918,12 @@ void rendergeom()
     int blends = 0;
     if(doOQ)
     {
+        const plane &nearclip = vfcP[4];
+        const float nearpadding = vaquerymargin*(fabsf(nearclip.x) + fabsf(nearclip.y) + fabsf(nearclip.z));
         for(vtxarray *va = visibleva; va; va = va->next) if(va->texs)
         {
-            if(!camera1->o.insidebb(va->o, va->size, 2))
+            // Clipping the near faces of the padded proxy can hide geometry that is still in view.
+            if(nearclip.project_bb(va->bbmin, va->bbmax) + nearclip.offset > nearpadding)
             {
                 if(va->parent && va->parent->occluded >= OCCLUDE_BB)
                 {
@@ -1978,16 +1980,19 @@ void rendergeom()
         if(geombatches.length()) { renderbatches(cur, RENDERPASS_GBUFFER); glFlush(); }
         for(vtxarray *va = visibleva; va; va = va->next) if(va->texs && va->occluded >= OCCLUDE_GEOM)
         {
-            if((va->parent && va->parent->occluded >= OCCLUDE_BB) || (va->query && checkquery(va->query)))
+            if(va->parent && va->parent->occluded >= OCCLUDE_BB)
+            {
+                va->query = NULL;
+                va->occluded = OCCLUDE_PARENT;
+                continue;
+            }
+            if(va->query && va->query->owner == va && checkquery(va->query))
             {
                 va->occluded = OCCLUDE_BB;
                 continue;
             }
-            else
-            {
-                va->occluded = pvsoccluded(va->geommin, va->geommax) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
-                if(va->occluded >= OCCLUDE_GEOM) continue;
-            }
+            va->occluded = pvsoccluded(va->geommin, va->geommax) ? OCCLUDE_GEOM : OCCLUDE_NOTHING;
+            if(va->occluded >= OCCLUDE_GEOM) continue;
 
             blends += va->blends;
             renderva(cur, va, RENDERPASS_GBUFFER);
