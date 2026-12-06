@@ -230,6 +230,7 @@
 		<Unit filename="../renderer/raytracing/blas.cpp" />
 		<Unit filename="../renderer/raytracing/debug.cpp" />
 		<Unit filename="../renderer/raytracing/reflections.cpp" />
+		<Unit filename="../renderer/raytracing/temporal.cpp" />
 		<Unit filename="../renderer/raytracing/dispatch.cpp" />
 		<Unit filename="../renderer/raytracing/internal.h" />
 		<Unit filename="../renderer/raytracing/materials.cpp" />

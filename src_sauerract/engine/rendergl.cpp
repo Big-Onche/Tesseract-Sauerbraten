@@ -1630,6 +1630,8 @@ void checkresidualmovement()
 
 void recomputecamera()
 {
+    const physent *previouscamera = camera1;
+    const bool previouslydetached = detachedcamera;
     game::setupcamera();
     computezoom();
 
@@ -1691,6 +1693,7 @@ void recomputecamera()
         }
     }
 
+    if(camera1 != previouscamera || detachedcamera != previouslydetached) renderer::raytracing::invalidatereflectionhistory();
     setviewcell(camera1->o);
 }
 

@@ -1,4 +1,7 @@
 #include "game.h"
+#ifndef STANDALONE
+#include "../renderer/raytracing/raytracing.h"
+#endif
 
 namespace entities
 {
@@ -216,6 +219,8 @@ namespace entities
 
     void teleporteffects(fpsent *d, int tp, int td, bool local)
     {
+        fpsent *h = followingplayer(player1);
+        if(d == h) renderer::raytracing::invalidatereflectionhistory();
         if(ents.inrange(tp) && ents[tp]->type == TELEPORT)
         {
             extentity &e = *ents[tp];
@@ -223,7 +228,6 @@ namespace entities
             {
                 int snd = S_TELEPORT, flags = 0;
                 if(e.attr4 > 0) { snd = e.attr4; flags = SND_MAP; }
-                fpsent *h = followingplayer(player1);
                 playsound(snd, d==h ? NULL : &e.o, NULL, flags | (d==h ? SND_HUD : 0));
                 if(d!=h && ents.inrange(td) && ents[td]->type == TELEDEST) playsound(snd, &ents[td]->o, NULL, flags);
             }

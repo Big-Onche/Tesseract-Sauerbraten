@@ -205,6 +205,9 @@
     <ClCompile Include="..\renderer\raytracing\reflections.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\raytracing\temporal.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\raytracing\materials.cpp">
       <Filter>renderer</Filter>
     </ClCompile>

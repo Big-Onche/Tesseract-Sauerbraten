@@ -27,7 +27,9 @@ namespace renderer
                 "Hybrid reflections (rough, hash, FullRT)", "Hybrid reflections (rough, hash, FullRT, unlit)",
                 "Hybrid reflections (rough, Blue Noise)", "Hybrid reflections (rough, Blue Noise, unlit)",
                 "Hybrid reflections (rough, Blue Noise, FullRT)", "Hybrid reflections (rough, Blue Noise, FullRT, unlit)",
-                "Reflection trace (checkerboard)", "Checkerboard reconstruction", "Reflection total (standard)", "Reflection total (checkerboard)"
+                "Reflection trace (checkerboard)", "Checkerboard reconstruction",
+                "Reflection total (standard, temporal off)", "Reflection total (checkerboard, temporal off)",
+                "Reflection temporal accumulation", "Reflection total (standard, temporal on)", "Reflection total (checkerboard, temporal on)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 64, "Invalid render profiler passes");
 

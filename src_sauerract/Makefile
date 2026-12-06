@@ -133,6 +133,7 @@ CLIENT_OBJS= \
 	renderer/raytracing/materials.o \
 	renderer/raytracing/debug.o \
 	renderer/raytracing/reflections.o \
+	renderer/raytracing/temporal.o \
 	renderer/raytracing/dispatch.o \
 	renderer/raytracing/benchmark.o \
 	renderer/particles/collisionmaterials.o \

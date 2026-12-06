@@ -3,6 +3,7 @@
 
 struct vec;
 struct vec2;
+struct matrix4;
 struct model;
 
 namespace renderer
@@ -85,6 +86,12 @@ namespace renderer
         bool reflectiondebugview();
         const char *reflectionprofile();
         void cleanupreflections();
+        bool preparereflectiontemporal(bool debug);
+        void invalidatereflectiontemporal();
+        unsigned int accumulatereflections(unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
+                                           int sampling, bool rough, int debug);
+        unsigned long long reflectiontemporalbytes();
+        void cleanupreflectiontemporal();
     }
 }
 

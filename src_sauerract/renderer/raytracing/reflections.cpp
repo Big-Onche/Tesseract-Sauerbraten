@@ -46,11 +46,11 @@ namespace renderer
                 bool attempted;
             };
             Program programs[2][2][2][2], checkerboardprograms[2][2];
-            GLuint result, checkerboardraw[2], bestdistance, statsbuffer, bluenoisetexture;
+            GLuint result, presentedtexture, checkerboardraw[2], bestdistance, statsbuffer, bluenoisetexture;
             int width, height, tracewidth, viewportwidth, viewportheight, frameparity, nextsample, debugmode, pendingdebug, sampleddebug;
             uint batches, presentedbatches;
             bool checked, available, presented, sampled, debugworld, pendingdebugworld, sampleddebugworld;
-            bool bluenoisesupported, bluenoiseattempted, usebluenoise, historyvalid;
+            bool bluenoisesupported, bluenoiseattempted, usebluenoise, historyvalid, temporal;
             int historysamples, historydepthformat;
             matrix4 previousprojection;
             profiling::Pass pendingpass, sampledpass, presentedpass, historypass;
@@ -71,6 +71,11 @@ namespace renderer
             bool checkerboarddebug()
             {
                 return debugmode == 17 || debugmode == 18 || debugmode == 20 || debugmode == 21;
+            }
+
+            bool temporaldebug()
+            {
+                return debugmode >= 23;
             }
 
             void releasestats()
@@ -238,13 +243,11 @@ namespace renderer
                 return true;
             }
 
-            void reconstructcheckerboard(profiling::Pass pass, const vec2 &pixeloffset)
+            void reconstructcheckerboard(profiling::Pass pass, const matrix4 &projection, const vec2 &pixeloffset)
             {
                 const Program &program = checkerboardprograms[msaasamples != 0][checkerboarddebug()];
                 const GLint *locations = program.uniforms;
                 const bool reuse = historyvalid && historypass == pass && historysamples == msaasamples && historydepthformat == gdepthformat;
-                matrix4 projection;
-                projection.muld(nojittermatrix, cammatrix);
                 glUseProgram_(program.name);
                 glUniformMatrix4fv_(locations[MATRIX], 1, GL_FALSE, worldmatrix.a.v);
                 glUniformMatrix4fv_(locations[CURRENT_PROJECTION], 1, GL_FALSE, projection.a.v);
@@ -336,19 +339,19 @@ namespace renderer
         VARP(rtreflectionrough, 0, 1, 1);
         VARFP(rtreflectioncheckerboard, 0, 1, 1,
         {
+            invalidatereflectionhistory();
             if(!rtreflectioncheckerboard)
             {
                 releasecheckerboard();
                 presented = sampled = false;
                 if(statsfence) releasestats();
             }
-            else invalidatereflectionhistory();
         });
         VARFP(rtreflectionbluenoise, 0, 0, 1,
         {
             if(!rtreflectionbluenoise) releasebluenoise();
         });
-        VAR(rtreflectiondebug, 0, 0, 22);
+        VAR(rtreflectiondebug, 0, 0, 30);
         VAR(rtreflectiondebugbvh, 0, 0, 1);
 
         bool reflectionsupported()
@@ -408,8 +411,22 @@ namespace renderer
                 return false;
             }
             const bool checkerboard = rtreflectioncheckerboard && !debug && loadcheckerboard(multisampled, checkerboarddebug());
-            if(!preparetextures(count > 1, checkerboard) && (!checkerboard || !preparetextures(count > 1, false))) return false;
-            if(!checkerboardraw[0] && !debug) debugmode = 0;
+            if(!preparetextures(count > 1, checkerboard) && (!checkerboard || !preparetextures(count > 1, false)))
+            {
+                invalidatereflectionhistory();
+                return false;
+            }
+            if(!checkerboardraw[0] && !debug && !temporaldebug()) debugmode = 0;
+            temporal = (!debugmode || temporaldebug()) && preparereflectiontemporal(temporaldebug());
+            if(!temporal)
+            {
+                invalidatereflectiontemporal();
+                if(temporaldebug())
+                {
+                    debugmode = 0;
+                    temporal = preparereflectiontemporal(false);
+                }
+            }
             batches = count;
             return true;
         }
@@ -422,6 +439,7 @@ namespace renderer
         void invalidatereflectionhistory()
         {
             historyvalid = false;
+            invalidatereflectiontemporal();
         }
 
         bool tracereflections()
@@ -457,7 +475,12 @@ namespace renderer
             };
             const Pass pass = hybrid ? hybridpasses[rough][usebluenoise][fullrt][!lit] : (lit ? RT_REFLECTIONS : RT_REFLECTIONS_UNLIT);
             const bool collect = samplestats(pass);
-            const int totalscope = !debugmode && recordingframe ? begin(checkerboard ? RT_REFLECTION_TOTAL_CHECKERBOARD : RT_REFLECTION_TOTAL) : -1;
+            static const Pass totalpasses[2][2] =
+            {
+                { RT_REFLECTION_TOTAL, RT_REFLECTION_TOTAL_CHECKERBOARD },
+                { RT_REFLECTION_TOTAL_TEMPORAL, RT_REFLECTION_TOTAL_CHECKERBOARD_TEMPORAL }
+            };
+            const int totalscope = !debugmode && recordingframe ? begin(totalpasses[temporal][checkerboard]) : -1;
             {
                 profiling::Scope timer(checkerboard ? RT_REFLECTION_TRACE_CHECKERBOARD : pass, !debugmode);
                 loopi(3)
@@ -556,11 +579,15 @@ namespace renderer
                 if(!statsfence) releasestats();
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING_COUNT, 0);
             }
+            matrix4 projection;
+            if(checkerboard || temporal) projection.muld(nojittermatrix, cammatrix);
             if(checkerboard)
             {
                 profiling::Scope timer(RT_REFLECTION_RECONSTRUCT, !debugmode);
-                reconstructcheckerboard(pass, pixeloffset);
+                reconstructcheckerboard(pass, projection, pixeloffset);
             }
+            presentedtexture = temporal ? accumulatereflections(result, projection, pixeloffset, 2 * pass + checkerboard, rough,
+                                                                temporaldebug() ? debugmode : 0) : result;
             if(totalscope >= 0) end(totalscope);
             glBindImageTexture_(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
             if(bestdistance) glBindImageTexture_(1, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
@@ -577,7 +604,7 @@ namespace renderer
 
         unsigned int reflectiontexture()
         {
-            return presented && !debugmode ? result : 0;
+            return presented && !debugmode ? presentedtexture : 0;
         }
 
         bool reflectiondebugview()
@@ -587,7 +614,7 @@ namespace renderer
             glActiveTexture_(GL_TEXTURE0);
             GLint previous = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
-            glBindTexture(GL_TEXTURE_2D, debugmode == 19 ? checkerboardraw[frameparity ^ 1] : result);
+            glBindTexture(GL_TEXTURE_2D, debugmode == 19 ? checkerboardraw[frameparity ^ 1] : presentedtexture);
             gle::colorf(1, 1, 1);
             debugquad(0, 0, hudw, hudh);
             glBindTexture(GL_TEXTURE_2D, GLuint(previous));
@@ -604,19 +631,21 @@ namespace renderer
             const int pixels = checkerboard ? (width*height + (frameparity == 1 ? 1 : 0))/2 : width*height;
             const double rawbytes = checkerboard ? 16.0*tracewidth*height : 0.0;
             const double extra = (rawbytes - (bestdistance ? 4.0*(width - tracewidth)*height : 0.0))/1024;
+            const double temporalkib = reflectiontemporalbytes()/1024.0;
             const double kib = (8.0*width*height + rawbytes + (bestdistance ? 4.0*tracewidth*height : 0.0) +
-                                (statsbuffer ? sizeof(counts) : 0))/1024 + noisekib;
+                                (statsbuffer ? sizeof(counts) : 0))/1024 + noisekib + temporalkib;
             if(sampled && sampledpass == presentedpass && sampleddebug == debugmode && sampleddebugworld == debugworld)
             {
                 const double success = counts[SCREEN_RAYS] ? 100.0*counts[SCREEN_HITS]/counts[SCREEN_RAYS] : 0.0;
                 const double meantaps = counts[SCREEN_RAYS] ? double(counts[SCREEN_TAPS])/counts[SCREEN_RAYS] : 0.0;
                 formatstring(summary, "Reflections %dx%d  %d pixels  %u batches  Primary %u  SSR %u/%u (%.1f%%)  BVH %u queries / %u hits"
-                                      "  Env %u  %.1f taps/ray  %u rejected  %.1f KiB (+%.1f checkerboard, %d noise)",
+                                      "  Env %u  %.1f taps/ray  %u rejected  %.1f KiB (+%.1f checkerboard, %d noise, %.1f temporal)",
                              tracewidth, height, pixels, presentedbatches, counts[SOURCE_RAYS], counts[SCREEN_HITS], counts[SCREEN_RAYS], success,
-                             counts[BVH_RAYS], counts[BVH_HITS], counts[ENVIRONMENT_RAYS], meantaps, counts[SCREEN_REJECTED], kib, extra, noisekib);
+                             counts[BVH_RAYS], counts[BVH_HITS], counts[ENVIRONMENT_RAYS], meantaps, counts[SCREEN_REJECTED],
+                             kib, extra, noisekib, temporalkib);
             }
-            else formatstring(summary, "Reflections %dx%d  %d pixels  %u batches  %.1f KiB (+%.1f checkerboard, %d noise)  ray statistics %s",
-                              tracewidth, height, pixels, presentedbatches, kib, extra, noisekib,
+            else formatstring(summary, "Reflections %dx%d  %d pixels  %u batches  %.1f KiB (+%.1f checkerboard, %d noise, %.1f temporal)  ray statistics %s",
+                              tracewidth, height, pixels, presentedbatches, kib, extra, noisekib, temporalkib,
                               bufferstorage && glMapBufferRange_ && fencesync && pollsync && deletesync ? "pending" : "unavailable");
             return summary;
         }
@@ -624,6 +653,7 @@ namespace renderer
         void cleanupreflections()
         {
             releasetextures();
+            cleanupreflectiontemporal();
             releasebluenoise();
             for(auto &multisampled : programs) for(auto &rectangle : multisampled) for(auto &debug : rectangle) for(Program &program : debug)
             {

@@ -1,4 +1,5 @@
 #include "game.h"
+#include "../renderer/raytracing/raytracing.h"
 
 namespace sound { extern int soundairattenuation; }
 
@@ -138,6 +139,10 @@ namespace game
     void setupcamera()
     {
         fpsent *target = followingplayer();
+        static int previousfollow = -1;
+        const int currentfollow = target ? target->clientnum : -1;
+        if(currentfollow != previousfollow) renderer::raytracing::invalidatereflectionhistory();
+        previousfollow = currentfollow;
         if(target)
         {
             player1->yaw = target->yaw;
@@ -332,6 +337,7 @@ namespace game
 
     void spawnplayer(fpsent *d)   // place at random spawn
     {
+        if(d == followingplayer(player1)) renderer::raytracing::invalidatereflectionhistory();
         pickgamespawn(d);
         spawnstate(d);
         if(d==player1)
