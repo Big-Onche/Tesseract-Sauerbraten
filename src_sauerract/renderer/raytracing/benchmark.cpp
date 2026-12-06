@@ -16,27 +16,19 @@ namespace renderer
             constexpr int GROUP_SIZE = 64, WARMUP = 4, SAMPLES = 100, SAMPLES_PER_FRAME = 10;
             constexpr uint NO_HIT = ~0u;
             static_assert(RT_RAYS_PER_WORKLOAD % GROUP_SIZE == 0, "Benchmark workloads must contain whole GPU workgroups");
-            const char *const layouts[] = { "binary", "CWBVH" };
-            enum Kernel { BINARY_KERNEL, REFERENCE_KERNEL, LEGACY_KERNEL, KERNEL_COUNT };
-            const char *const kernels[] = { "binary", "TinyBVH CWBVH", "legacy CWBVH" };
+            const char *const layouts[] = { "binary", "TinyBVH CWBVH" };
             const char *const workloads[] = { "camera", "reflection", "incoherent", "collision", "visibility" };
-
-            struct BenchmarkProgram
-            {
-                GLuint name = 0;
-                GLint rayoffset = -1, anyhit = -1, scenebase = -1;
-            };
 
             struct Benchmark
             {
                 Storage scenes[LAYOUT_COUNT];
-                BenchmarkProgram programs[2];
-                GLuint buffers[2] = {}, queries[2*SAMPLES + 1] = {};
+                GLuint program = 0, buffers[2] = {}, queries[2*SAMPLES + 1] = {};
                 GLuint uploadqueries[2*LAYOUT_COUNT] = {};
-                int kernel = BINARY_KERNEL, workload = 0, mode = 0, submitted = 0;
+                GLint rayoffset = -1, anyhit = -1, scenebase = -1;
+                int layout = BINARY, workload = 0, mode = 0, submitted = 0;
                 bool pending = false, validate = false, uploadpending = false;
-                uint layoutmismatches = 0, kernelmismatches = 0, cpumismatches = 0, tiedprimitives = 0;
-                std::vector<Hit> binary[2][RT_WORKLOADS], referencekernel[2][RT_WORKLOADS];
+                uint layoutmismatches = 0, cpumismatches = 0, tiedprimitives = 0;
+                std::vector<Hit> binary[2][RT_WORKLOADS];
                 std::vector<Hit> reference, result;
             };
 
@@ -100,37 +92,28 @@ namespace renderer
 
             void compareresults()
             {
-                uint layoutmismatches = 0, kernelmismatches = 0, cpumismatches = 0;
+                uint layoutmismatches = 0, cpumismatches = 0;
                 const bool anyhit = run.mode != 0;
                 std::vector<Hit> &binary = run.binary[run.mode][run.workload];
-                std::vector<Hit> &referencekernel = run.referencekernel[run.mode][run.workload];
                 const size_t first = size_t(run.workload)*RT_RAYS_PER_WORKLOAD;
                 loopi(RT_RAYS_PER_WORKLOAD)
                 {
                     const Hit &hit = run.result[i];
                     const bool probe = run.workload == 2 && i < RT_VALIDATION_PROBES;
-                    if(run.kernel != BINARY_KERNEL)
+                    if(run.layout == CWBVH)
                     {
                         if(!matches(hit, binary[i], anyhit, probe)) ++layoutmismatches;
                         else if(!anyhit && hit.primitive != binary[i].primitive) ++run.tiedprimitives;
                     }
-                    if(run.kernel == LEGACY_KERNEL && !matches(hit, referencekernel[i], anyhit, probe)) ++kernelmismatches;
                     if(run.validate && !matches(hit, run.reference[first + i], anyhit, probe)) ++cpumismatches;
                 }
-                if(run.kernel == BINARY_KERNEL) binary = run.result;
-                else if(run.kernel == REFERENCE_KERNEL) referencekernel = run.result;
-                else
-                {
-                    std::vector<Hit>().swap(binary);
-                    std::vector<Hit>().swap(referencekernel);
-                }
+                if(run.layout == BINARY) binary = run.result;
+                else std::vector<Hit>().swap(binary);
                 run.layoutmismatches += layoutmismatches;
-                run.kernelmismatches += kernelmismatches;
                 run.cpumismatches += cpumismatches;
-                if(run.kernel != BINARY_KERNEL || run.validate)
-                    conoutf("RT %s %s %s, binary mismatches %u, TinyBVH CWBVH mismatches %u, CPU mismatches %u",
-                            kernels[run.kernel], workloads[run.workload], anyhit ? "AnyHit" : "ClosestHit",
-                            layoutmismatches, kernelmismatches, cpumismatches);
+                if(run.layout == CWBVH || run.validate)
+                    conoutf("RT %s %s %s, layout mismatches %u, CPU mismatches %u", layouts[run.layout], workloads[run.workload],
+                            anyhit ? "AnyHit" : "ClosestHit", layoutmismatches, cpumismatches);
             }
 
             void submit()
@@ -148,13 +131,12 @@ namespace renderer
                     glGetInteger64i_v_(GL_SHADER_STORAGE_BUFFER_SIZE, 6 + i, &binding.size);
                 }
 
-                const BenchmarkProgram &program = run.programs[run.kernel == LEGACY_KERNEL];
-                glUseProgram_(program.name);
-                glUniform1ui_(program.rayoffset, uint(run.workload)*RT_RAYS_PER_WORKLOAD);
-                glUniform1i_(program.anyhit, run.mode);
+                glUseProgram_(run.program);
+                glUniform1ui_(run.rayoffset, uint(run.workload)*RT_RAYS_PER_WORKLOAD);
+                glUniform1i_(run.anyhit, run.mode);
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 6, run.buffers[0]);
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 7, run.buffers[1]);
-                bind(run.scenes[run.kernel == BINARY_KERNEL ? BINARY : CWBVH], program.scenebase);
+                bind(run.scenes[run.layout], run.scenebase);
 
                 if(!run.validate)
                 {
@@ -210,7 +192,7 @@ namespace renderer
                 }
                 std::sort(times, times + count);
                 double average = sum/count;
-                conoutf("RT %s %s %s, AVG %.3f ms, P95 %.3f ms, P99 %.3f ms, %.2f MRays/s (%d samples)", kernels[run.kernel],
+                conoutf("RT %s %s %s, AVG %.3f ms, P95 %.3f ms, P99 %.3f ms, %.2f MRays/s (%d samples)", layouts[run.layout],
                         workloads[run.workload], run.mode ? "AnyHit" : "ClosestHit", average, times[(95*count + 99)/100 - 1],
                         times[(99*count + 99)/100 - 1], RT_RAYS_PER_WORKLOAD/(1000.0*average), count);
             }
@@ -239,7 +221,7 @@ namespace renderer
 
         void startbenchmark(bool validate)
         {
-            if(run.programs[0].name || benchmarkbusy() || mainmenu || !camera1 || !supported() || !profiling::timestampsupported() ||
+            if(run.program || benchmarkbusy() || mainmenu || !camera1 || !supported() || !profiling::timestampsupported() ||
                !glGetIntegeri_v_ || !glGetInteger64i_v_ || !glBindBufferRange_ || !glGetBufferSubData_ || !glDispatchCompute_ ||
                !glMemoryBarrier_ || !glUniform1ui_)
             {
@@ -271,26 +253,15 @@ namespace renderer
                 conoutf(CON_WARN, "Ray tracing benchmark shader source is missing");
                 return;
             }
-            loopi(2)
-            {
-                const char *sources[] = { "#version 430\n", i ? "#define RT_CWBVH_LEGACY\n" : "", source };
-                BenchmarkProgram &program = run.programs[i];
-                program.name = compilecomputeprogram(i ? "rtbenchmark legacy" : "rtbenchmark", sources, 3);
-                if(program.name)
-                {
-                    program.rayoffset = glGetUniformLocation_(program.name, "rayOffset");
-                    program.anyhit = glGetUniformLocation_(program.name, "anyHit");
-                    program.scenebase = glGetUniformLocation_(program.name, "rtSceneBase");
-                }
-                if(program.rayoffset < 0 || program.anyhit < 0 || program.scenebase < 0)
-                {
-                    cancelbenchmark();
-                    return;
-                }
-            }
+            const char *sources[] = { "#version 430\n", source };
+            run.program = compilecomputeprogram("rtbenchmark", sources, 2);
+            if(!run.program) return;
             run.validate = scene.validate;
+            run.rayoffset = glGetUniformLocation_(run.program, "rayOffset");
+            run.anyhit = glGetUniformLocation_(run.program, "anyHit");
             double times[LAYOUT_COUNT] = {};
-            if(!allocatequeries() || !uploadscenes(scene, times))
+            run.scenebase = glGetUniformLocation_(run.program, "rtSceneBase");
+            if(run.rayoffset < 0 || run.anyhit < 0 || run.scenebase < 0 || !allocatequeries() || !uploadscenes(scene, times))
             {
                 cancelbenchmark();
                 conoutf(CON_WARN, "Could not allocate ray tracing comparison resources");
@@ -332,7 +303,7 @@ namespace renderer
 
         void pollbenchmark()
         {
-            if(!run.programs[0].name) return;
+            if(!run.program) return;
             if(run.uploadpending)
             {
                 if(!profiling::queryready(run.uploadqueries[2*LAYOUT_COUNT - 1])) return;
@@ -364,20 +335,19 @@ namespace renderer
             run.mode = 0;
             if(++run.workload < RT_WORKLOADS) return;
             run.workload = 0;
-            if(++run.kernel < KERNEL_COUNT) return;
+            if(++run.layout < LAYOUT_COUNT) return;
             if(run.validate)
-                conoutf("RT validation complete, %u binary/CWBVH, %u TinyBVH/legacy and %u CPU/GPU disagreements",
-                        run.layoutmismatches, run.kernelmismatches, run.cpumismatches);
-            else conoutf("RT benchmark complete, %u binary/CWBVH and %u TinyBVH/legacy disagreements",
-                         run.layoutmismatches, run.kernelmismatches);
+                conoutf("RT validation complete, %u binary/CWBVH disagreements and %u CPU/GPU disagreements",
+                        run.layoutmismatches, run.cpumismatches);
+            else conoutf("RT benchmark complete, %u binary/CWBVH disagreements", run.layoutmismatches);
             if(run.tiedprimitives) conoutf("RT layouts selected different primitives at %u equal-distance hits", run.tiedprimitives);
             cancelbenchmark();
         }
 
         void cancelbenchmark()
         {
-            if(!run.programs[0].name) return;
-            for(const BenchmarkProgram &program : run.programs) if(program.name) glDeleteProgram_(program.name);
+            if(!run.program) return;
+            glDeleteProgram_(run.program);
             glDeleteBuffers_(2, run.buffers);
             glDeleteQueries_(2*SAMPLES + 1, run.queries);
             glDeleteQueries_(2*LAYOUT_COUNT, run.uploadqueries);
