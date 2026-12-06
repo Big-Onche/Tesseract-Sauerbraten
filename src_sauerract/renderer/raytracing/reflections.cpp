@@ -6,6 +6,7 @@
 extern GlobalShaderParamState *getglobalparam(const char *name);
 extern int tqaa, tqaaframe;
 extern matrix4 tqaaprevscreenmatrix;
+extern float hdrgamma;
 
 #ifndef GL_MAP_PERSISTENT_BIT
 #define GL_MAP_PERSISTENT_BIT 0x0040
@@ -23,7 +24,7 @@ namespace renderer
                 SCENE, MATRIX, CAMERA, FAR_PLANE, PIXEL_OFFSET, DEPTH_FORMAT, FIRST, LAST, COLLECT,
                 LIT, SUN_COLOR, AMBIENT, CASCADE_MASK, CSM_MATRIX, CSM_TC, CSM_OFFSET, CSM_Z, ATLAS_SCALE,
                 HYBRID, FULL_RT, VIEW_PROJECTION, VIEWPORT, NEAR_PLANE, TRACE_TIME, PACKED_NORMAL, DEBUG, MOTION_VALID, PREVIOUS_SCREEN,
-                UNIFORM_COUNT
+                DEBUG_WORLD, DEBUG_LIGHT_SCALE, DEBUG_HDR_GAMMA, UNIFORM_COUNT
             };
             enum Counter { SOURCE_RAYS, SCREEN_RAYS, SCREEN_HITS, BVH_RAYS, ENVIRONMENT_RAYS, BVH_HITS, SCREEN_TAPS, SCREEN_REJECTED, COUNTER_COUNT };
             constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1;
@@ -32,7 +33,8 @@ namespace renderer
                 "rtSceneBase", "rtWorldMatrix", "rtCamera", "rtFarPlane", "rtPixelOffset", "rtDepthFormat", "rtFirstBatch", "rtLastBatch",
                 "rtCollectStats", "rtLit", "rtSunColor", "rtAmbient", "rtCascadeMask", "csmmatrix", "csmtc", "csmoffset", "csmz",
                 "shadowatlasscale", "rtHybrid", "rtFullRT", "rtViewProjection", "rtViewport", "rtNearPlane",
-                "rtTraceTime", "rtPackedNormal", "rtDebug", "rtMotionValid", "rtPreviousScreen"
+                "rtTraceTime", "rtPackedNormal", "rtDebug", "rtMotionValid", "rtPreviousScreen", "rtDebugWorld", "rtDebugLightScale",
+                "rtDebugHDRGamma"
             };
             struct Program
             {
@@ -44,7 +46,7 @@ namespace renderer
             GLuint result, bestdistance, statsbuffer;
             int width, height, nextsample, debugmode, pendingdebug, sampleddebug;
             uint batches, presentedbatches;
-            bool checked, available, presented, sampled;
+            bool checked, available, presented, sampled, debugworld, pendingdebugworld, sampleddebugworld;
             profiling::Pass pendingpass, sampledpass, presentedpass;
             uint counts[COUNTER_COUNT];
             uint *mappedstats;
@@ -144,10 +146,12 @@ namespace renderer
                         sampled = true;
                         sampledpass = pendingpass;
                         sampleddebug = pendingdebug;
+                        sampleddebugworld = pendingdebugworld;
                     }
                     else releasestats();
                 }
-                if(!profiling::recordingframe || (pass == pendingpass && debugmode == pendingdebug && totalmillis < nextsample) ||
+                if(!profiling::recordingframe ||
+                   (pass == pendingpass && debugmode == pendingdebug && debugworld == pendingdebugworld && totalmillis < nextsample) ||
                    !bufferstorage || !glMapBufferRange_ ||
                    !fencesync || !pollsync || !deletesync) return false;
                 nextsample = totalmillis + 200;
@@ -169,6 +173,7 @@ namespace renderer
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING_COUNT, statsbuffer);
                 pendingpass = pass;
                 pendingdebug = debugmode;
+                pendingdebugworld = debugworld;
                 return true;
             }
         }
@@ -185,7 +190,8 @@ namespace renderer
         VARP(rtreflectionunlit, 0, 0, 1);
         VARP(rtreflectionhybrid, 0, 1, 1);
         VARP(rtreflectionfullrt, 0, 0, 1);
-        VAR(rtreflectiondebug, 0, 0, 10);
+        VAR(rtreflectiondebug, 0, 0, 16);
+        VAR(rtreflectiondebugbvh, 0, 0, 1);
 
         bool reflectionsupported()
         {
@@ -217,6 +223,7 @@ namespace renderer
             const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
             debugmode = rtreflectiondebug;
             const bool debug = debugmode != 0;
+            debugworld = debug && rtreflectiondebugbvh;
             // Use the same material batches in both profiler modes.
             const uint count = preparematerials(REFLECTION_MATERIAL_TEXTURES);
             if(!count || !load(programs[multisampled][rectangle][debug], multisampled, rectangle, debug) ||
@@ -241,7 +248,7 @@ namespace renderer
             GLint previousprogram = 0;
             glGetIntegerv(GL_CURRENT_PROGRAM, &previousprogram);
 
-            const bool lit = !rtreflectionunlit || debugmode == 7 || debugmode == 8;
+            const bool lit = !rtreflectionunlit || debugmode == 7 || debugmode == 8 || debugmode == 11 || debugmode == 13 || debugmode == 14;
             const bool hybrid = rtreflectionhybrid != 0, fullrt = hybrid && rtreflectionfullrt != 0;
             const profiling::Pass pass = fullrt ? (lit ? profiling::RT_REFLECTIONS_FULL_RT : profiling::RT_REFLECTIONS_FULL_RT_UNLIT) :
                                          hybrid ? (lit ? profiling::RT_REFLECTIONS_HYBRID : profiling::RT_REFLECTIONS_HYBRID_UNLIT) :
@@ -259,6 +266,7 @@ namespace renderer
                 glUseProgram_(program.name);
                 glUniform1i_(locations[LIT], lit);
                 glUniform1i_(locations[HYBRID], hybrid);
+                glUniform1i_(locations[PACKED_NORMAL], usepacknorm());
                 if(hybrid)
                 {
                     glUniform1i_(locations[FULL_RT], fullrt);
@@ -266,11 +274,12 @@ namespace renderer
                     glUniform2f_(locations[VIEWPORT], float(vieww), float(viewh));
                     glUniform1f_(locations[NEAR_PLANE], nearplane);
                     glUniform1f_(locations[TRACE_TIME], float(totalmillis)*0.001f);
-                    glUniform1i_(locations[PACKED_NORMAL], usepacknorm());
                 }
                 if(debugmode)
                 {
                     glUniform1i_(locations[DEBUG], debugmode);
+                    glUniform1i_(locations[DEBUG_WORLD], debugworld);
+                    if(debugmode == 16) glUniform1f_(locations[DEBUG_HDR_GAMMA], hdrgamma);
                     const bool motionvalid = debugmode == 5 && tqaa && tqaaframe > 0;
                     glUniform1i_(locations[MOTION_VALID], motionvalid);
                     if(motionvalid) glUniformMatrix4fv_(locations[PREVIOUS_SCREEN], 1, GL_FALSE, tqaaprevscreenmatrix.a.v);
@@ -286,6 +295,7 @@ namespace renderer
                     const float scale = 1.0f/ambient[3];
                     glUniform3f_(locations[AMBIENT], ambient[0]*scale, ambient[1]*scale, ambient[2]*scale);
                     glUniform3f_(locations[SUN_COLOR], sun[0]*scale, sun[1]*scale, sun[2]*scale);
+                    if(debugmode == 14) glUniform1f_(locations[DEBUG_LIGHT_SCALE], ambient[3]);
                     if(cascademask)
                     {
                         glUniformMatrix3fv_(locations[CSM_MATRIX], 1, GL_FALSE, getglobalparam("csmmatrix")->fval);
@@ -364,7 +374,7 @@ namespace renderer
             if(mainmenu || !presented) return NULL;
             static string summary;
             const double kib = (double(width)*height*(bestdistance ? 12 : 8) + (statsbuffer ? sizeof(counts) : 0))/1024;
-            if(sampled && sampledpass == presentedpass && sampleddebug == debugmode)
+            if(sampled && sampledpass == presentedpass && sampleddebug == debugmode && sampleddebugworld == debugworld)
             {
                 const double avoided = counts[SOURCE_RAYS] ? 100.0*(counts[SOURCE_RAYS] - counts[BVH_RAYS])/counts[SOURCE_RAYS] : 0.0;
                 const double meantaps = counts[SCREEN_RAYS] ? double(counts[SCREEN_TAPS])/counts[SCREEN_RAYS] : 0.0;
