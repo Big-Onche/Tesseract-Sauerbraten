@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/raytracing/raytracing.h"
 
 struct QuadNode
 {
@@ -665,6 +666,7 @@ VARFP(glassenv, 0, 1, 1, preloadglassshaders());
 
 void renderglass(bool capture, bool hybrid)
 {
+    const bool upscale = hybrid && renderer::raytracing::reflectionreceiverupscaled(renderer::raytracing::REFLECTION_GLASS);
     loopk(4)
     {
         vector<materialsurface> &surfs = glasssurfs[k];
@@ -691,6 +693,7 @@ void renderglass(bool capture, bool hybrid)
         short envmap = EMID_NONE;
         if(capture || hybrid) GLOBALPARAMF(rtReceiverTag, float(k + 9));
         if(capture) SETSHADER(glassrtcapture);
+        else if(upscale) SETSHADER(glassrtupscale);
         else if(hybrid) SETSHADER(glassrt);
         else SETSHADER(glass);
         loopv(surfs)

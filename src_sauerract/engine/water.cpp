@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "../renderer/profiler.h"
+#include "../renderer/raytracing/raytracing.h"
 
 #define NUMCAUSTICS 32
 
@@ -548,6 +549,7 @@ void renderlava()
 
 void renderwaterfalls(bool capture, bool hybrid)
 {
+    const bool upscale = hybrid && renderer::raytracing::reflectionreceiverupscaled(renderer::raytracing::REFLECTION_WATER);
     loopk(4)
     {
         vector<materialsurface> &surfs = waterfallsurfs[k];
@@ -578,6 +580,7 @@ void renderwaterfalls(bool capture, bool hybrid)
 
         if(capture || hybrid) GLOBALPARAMF(rtReceiverTag, float(k + 5));
         if(capture) SETSHADER(waterfallrtcapture);
+        else if(upscale) SETSHADER(waterfallrtupscale);
         else if(hybrid) SETSHADER(waterfallrt);
         else if(waterfallenv) SETSHADER(waterfallenv);
         else SETSHADER(waterfall);
@@ -603,6 +606,7 @@ void renderwaterfalls(bool capture, bool hybrid)
 
 void renderwater(bool capture, bool hybrid)
 {
+    const bool upscale = hybrid && renderer::raytracing::reflectionreceiverupscaled(renderer::raytracing::REFLECTION_WATER);
     loopk(4)
     {
         vector<materialsurface> &surfs = watersurfs[k];
@@ -663,14 +667,16 @@ void renderwater(bool capture, bool hybrid)
         else if(drawtex == DRAWTEX_MINIMAP) SETWATERSHADER(above, waterminimap);
         else if(caustics && causticscale && causticmillis)
         {
-            if(hybrid) SETWATERSHADER(above, waterrtcaustics);
+            if(upscale) SETWATERSHADER(above, waterrtupscalecaustics);
+            else if(hybrid) SETWATERSHADER(above, waterrtcaustics);
             else if(waterreflect) SETWATERSHADER(above, waterreflectcaustics);
             else if(waterenvmap) SETWATERSHADER(above, waterenvcaustics);
             else SETWATERSHADER(above, watercaustics);
         }
         else
         {
-            if(hybrid) SETWATERSHADER(above, waterrt);
+            if(upscale) SETWATERSHADER(above, waterrtupscale);
+            else if(hybrid) SETWATERSHADER(above, waterrt);
             else if(waterreflect) SETWATERSHADER(above, waterreflect);
             else if(waterenvmap) SETWATERSHADER(above, waterenv);
             else SETWATERSHADER(above, water);

@@ -88,12 +88,14 @@ namespace renderer
         bool tracereflections(ReflectionSurface surface = REFLECTION_OPAQUE, unsigned int receiver = 0);
         unsigned int reflectiontexture(ReflectionSurface surface = REFLECTION_OPAQUE);
         unsigned int reflectionmetadata(ReflectionSurface surface);
+        bool reflectionreceiverupscaled(ReflectionSurface surface);
+        void bindreflectionreceiverparams();
         unsigned long long transparentreflectionbytes();
         bool reflectionspending();
         void invalidatereflectionhistory();
         bool reflectiondebugview();
         const char *reflectionprofile();
-        const char *reflectionresolutionprofile();
+        const char *reflectionresolutionprofile(ReflectionSurface surface = REFLECTION_OPAQUE, bool details = false);
         const char *reflectionworkprofile();
         const char *reflectionmaterialprofile();
         void cleanupreflections();

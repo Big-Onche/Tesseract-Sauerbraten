@@ -47,6 +47,7 @@ namespace renderer
             constexpr uint stackcapacity[] = { 16, 24, 40, 64 };
             constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1, noiseunit = shadowunit + 1;
             constexpr int noisesize = 1024;
+            enum SpatialDebug { SPATIAL_INPUT = 31, SPATIAL_OUTPUT, SPATIAL_DEPTH, SPATIAL_NORMAL, SPATIAL_ROUGHNESS, SPATIAL_COMPOSITION };
             const char *const noisepath = "candela/Source/Res/bluenoise_hr.png";
             const char *const uniformnames[UNIFORM_COUNT] =
             {
@@ -76,7 +77,7 @@ namespace renderer
 
             struct TraceState
             {
-                GLuint result, presentedtexture, metadata, checkerboardraw[2], statsbuffer;
+                GLuint result, reconstructedtexture, presentedtexture, compositiondebug, metadata, checkerboardraw[2], statsbuffer;
                 int width, height, tracewidth, viewportwidth, viewportheight, frameparity, nextsample, debugmode;
                 uint batches, presentedbatches, pendingkey, sampledkey, presentedkey, historykey, statsepoch, statsframe;
                 uint64_t statsmode;
@@ -84,7 +85,7 @@ namespace renderer
                 TraceProgram tracemode, worldmode, presentedmode;
                 int profilestage, presentedstage;
                 bool hybrid, presentedwide, statsavailable, presentedrough, presentedblue;
-                bool presented, sampled, usebluenoise, historyvalid, temporal;
+                bool presented, sampled, usebluenoise, historyvalid, temporal, upscaled;
                 int historysamples, historydepthformat;
                 matrix4 previousprojection;
                 uint counts[STACK_PEAK + 1];
@@ -118,7 +119,7 @@ namespace renderer
 
             bool temporaldebug(const TraceState &state)
             {
-                return state.debugmode >= 23;
+                return state.debugmode >= 23 && state.debugmode < SPATIAL_INPUT;
             }
 
             void releasestats(TraceState &state)
@@ -519,7 +520,7 @@ namespace renderer
         VARP(rtreflectionhybrid, 0, 1, 1);
         VARP(rtreflectionfullrt, 0, 0, 1);
         VARP(rtreflectionrough, 0, 1, 1);
-        FVARFP(rtreflectionresolution, 0.3f, 0.5f, 1.0f,
+        FVARFP(rtreflectionresolution, 0.25f, 0.5f, 1.0f,
         {
             for(TraceState &state : states)
             {
@@ -530,7 +531,10 @@ namespace renderer
             }
             releasescratch();
             resetreflectiontemporal();
+            resetreflectionupscale();
+            resetreflectioncompositiondebug();
         });
+        VARP(rtreflectionupscale, 0, 0, 1);
         VAR(rtreflectionprofilestage, 0, 0, 6);
         VAR(rtreflectionprofilefixedseed, 0, 0, 1);
         VARFP(rtreflectionstats, 0, 0, 1, resetreflectionstats());
@@ -552,8 +556,28 @@ namespace renderer
         {
             if(!rtreflectionbluenoise) releasebluenoise();
         });
-        VAR(rtreflectiondebug, 0, 0, 30);
+        VAR(rtreflectiondebug, 0, 0, SPATIAL_COMPOSITION);
         VAR(rtreflectiondebugbvh, 0, 0, 1);
+
+        static bool shouldupscale(const TraceState &state)
+        {
+            return rtreflectionupscale && rtreflectionresolution < 1.0f && state.width <= vieww && state.height <= viewh &&
+                   (state.width < vieww || state.height < viewh);
+        }
+
+        static bool preparetransparentupscale(ReflectionSurface surface)
+        {
+            const char *const watershaders[] = { "waterrtupscale", "waterrtupscalecaustics", "waterfallrtupscale" };
+            const char *const glassshaders[] = { "glassrtupscale" };
+            const char *const *names = surface == REFLECTION_WATER ? watershaders : glassshaders;
+            const int count = surface == REFLECTION_WATER ? sizeof(watershaders)/sizeof(watershaders[0]) : 1;
+            loopi(count)
+            {
+                Shader *shader = useshaderbyname(names[i]);
+                if(!shader || !shader->loaded()) return false;
+            }
+            return true;
+        }
 
         bool reflectionsupported()
         {
@@ -605,6 +629,11 @@ namespace renderer
             {
                 state.historyvalid = false;
                 invalidatereflectiontemporal(surface);
+                if(!receiver)
+                {
+                    resetreflectionupscale();
+                    resetreflectioncompositiondebug();
+                }
                 return false;
             };
             state.presented = false;
@@ -614,6 +643,7 @@ namespace renderer
             const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
             state.traversalvariant = selecttraversalvariant();
             state.debugmode = receiver ? 0 : rtreflectiondebug;
+            if(!receiver && state.debugmode != SPATIAL_COMPOSITION) resetreflectioncompositiondebug();
             const bool debug = tracedebug(state);
             state.hybrid = rtreflectionhybrid && !(debug && rtreflectiondebugbvh);
             const TraceState &opaque = states[REFLECTION_OPAQUE];
@@ -659,14 +689,16 @@ namespace renderer
             const bool split = state.tracemode != BINDLESS_TRACE;
             if(!preparetextures(state, surface, w, h, split, checkerboard) &&
                (!checkerboard || !preparetextures(state, surface, w, h, split, false))) return fail();
-            if(!state.checkerboardraw[0] && !debug && !temporaldebug(state)) state.debugmode = 0;
+            if(!state.checkerboardraw[0] && state.debugmode >= 17 && state.debugmode <= 22) state.debugmode = 0;
+            state.upscaled = receiver && shouldupscale(state) && preparetransparentupscale(surface);
+            if(!receiver && !shouldupscale(state)) resetreflectionupscale();
             state.profilestage = 0;
             if(!receiver && !state.debugmode && rtreflectionprofilestage &&
                ((state.hybrid && rtreflectionprofilestage == 6) ||
                 (!split && load(state, state.worldmode, worldmsaa, rectangle, false, !state.hybrid && state.usebluenoise, false,
                                 rtreflectionprofilestage))))
                 state.profilestage = rtreflectionprofilestage;
-            state.temporal = (!state.debugmode || temporaldebug(state)) &&
+            state.temporal = (!state.debugmode || temporaldebug(state) || state.debugmode >= SPATIAL_INPUT) &&
                              preparereflectiontemporal(surface, state.width, state.height, temporaldebug(state));
             if(!state.temporal)
             {
@@ -707,6 +739,7 @@ namespace renderer
                                        msaasamples ? mscolortex : gcolortex };
             const GLenum target = msaasamples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
             const bool checkerboard = state.checkerboardraw[0] != 0;
+            const bool upscale = !receiver && shouldupscale(state);
             const vec2 pixeloffset = msaasamples && !msaapositions.empty() ? msaapositions[0] : vec2(0.5f, 0.5f);
             GLint previousprogram = 0;
             glGetIntegerv(GL_CURRENT_PROGRAM, &previousprogram);
@@ -726,7 +759,8 @@ namespace renderer
                                               (uint64_t(hasinstances) << 36);
             if(!receiver)
             {
-                const uint64_t toggles = (uint64_t(rtreflectionwater) << 37) | (uint64_t(rtreflectionglass) << 38);
+                const uint64_t toggles = (uint64_t(rtreflectionwater) << 37) | (uint64_t(rtreflectionglass) << 38) |
+                                         (uint64_t(upscale) << 41);
                 reflectionsettings(profilesettings | toggles, state.viewportwidth, state.viewportheight, state.width, state.height);
             }
             const int statsmode = (rtreflectionstats ? TRAVERSAL_STATS : 0) | (rtreflectionmaterialstats ? MATERIAL_STATS : 0);
@@ -772,6 +806,7 @@ namespace renderer
                 if(split) track(RT_REFLECTION_SHADE);
                 if(checkerboard) track(RT_REFLECTION_RECONSTRUCT);
                 if(state.temporal) track(RT_REFLECTION_TEMPORAL);
+                if(upscale) track(RT_REFLECTION_UPSCALE);
             }
             if(state.hybrid && !receiver)
             {
@@ -947,8 +982,24 @@ namespace renderer
                 profiling::Scope timer(RT_REFLECTION_RECONSTRUCT, timed);
                 reconstructcheckerboard(state, receiver, sampling, projection, pixeloffset);
             }
-            state.presentedtexture = state.temporal ? accumulatereflections(surface, state.result, projection, pixeloffset, int(sampling), rough,
-                                                                temporaldebug(state) ? state.debugmode : 0, timed) : state.result;
+            state.reconstructedtexture = state.result;
+            if(state.temporal)
+                state.reconstructedtexture = accumulatereflections(surface, state.result, projection, pixeloffset, int(sampling), rough,
+                                                                   temporaldebug(state) ? state.debugmode : 0, timed);
+            state.presentedtexture = state.reconstructedtexture;
+            state.compositiondebug = 0;
+            if(upscale && (!state.debugmode || state.debugmode >= SPATIAL_OUTPUT))
+            {
+                const int weight = state.debugmode >= SPATIAL_DEPTH && state.debugmode <= SPATIAL_ROUGHNESS ?
+                                   state.debugmode - SPATIAL_DEPTH : -1;
+                if(GLuint upscaled = upscalereflections(state.reconstructedtexture, rough, weight, timed))
+                {
+                    state.presentedtexture = upscaled;
+                    state.upscaled = true;
+                }
+            }
+            if(state.debugmode == SPATIAL_COMPOSITION)
+                state.compositiondebug = debugreflectioncomposition(state.presentedtexture, pixeloffset);
             if(receiverscope >= 0) end(receiverscope);
             if(allscope >= 0) end(allscope);
             if(totalscope >= 0) end(totalscope);
@@ -990,15 +1041,43 @@ namespace renderer
             return state.presented ? state.metadata : 0;
         }
 
+        bool reflectionreceiverupscaled(ReflectionSurface surface)
+        {
+            const TraceState &state = states[surface];
+            return state.presented && state.upscaled;
+        }
+
+        void bindreflectionreceiverparams()
+        {
+            GLOBALPARAMF(rtReceiverClipPlanes, nearplane, float(farplane));
+            GLOBALPARAMF(rtReceiverUpscale, pbrroughnessscale, float(rtreflectionrough));
+        }
+
         bool reflectiondebugview()
         {
             const TraceState &state = states[REFLECTION_OPAQUE];
             if(mainmenu || !state.presented || !state.debugmode) return false;
-            SETSHADER(hudrgb);
+            if(state.debugmode >= SPATIAL_DEPTH && state.debugmode <= SPATIAL_ROUGHNESS && !state.upscaled)
+            {
+                draw_text("Reflection weights unavailable. Enable reduced-resolution spatial upscaling.", 0, 0);
+                return true;
+            }
+            GLuint texture = state.presentedtexture;
+            if(state.debugmode == 19) texture = state.checkerboardraw[state.frameparity ^ 1];
+            else if(state.debugmode == SPATIAL_INPUT) texture = state.reconstructedtexture;
+            else if(state.debugmode == SPATIAL_COMPOSITION) texture = state.compositiondebug;
+            if(!texture) return false;
+            if(state.debugmode >= SPATIAL_INPUT)
+            {
+                Shader *shader = useshaderbyname("rtreflectionradiancehud");
+                if(!shader || !shader->loaded()) return false;
+                shader->set();
+            }
+            else SETSHADER(hudrgb);
             glActiveTexture_(GL_TEXTURE0);
             GLint previous = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
-            glBindTexture(GL_TEXTURE_2D, state.debugmode == 19 ? state.checkerboardraw[state.frameparity ^ 1] : state.presentedtexture);
+            glBindTexture(GL_TEXTURE_2D, texture);
             gle::colorf(1, 1, 1);
             debugquad(0, 0, hudw, hudh);
             glBindTexture(GL_TEXTURE_2D, GLuint(previous));
@@ -1034,22 +1113,36 @@ namespace renderer
             return summary;
         }
 
-        const char *reflectionresolutionprofile()
+        const char *reflectionresolutionprofile(ReflectionSurface surface, bool details)
         {
-            const TraceState &state = states[REFLECTION_OPAQUE];
+            const TraceState &state = states[surface];
             if(mainmenu || !state.presented) return NULL;
             static string summary;
-            const bool checkerboard = state.checkerboardraw[0] != 0;
-            const unsigned long long pixels = static_cast<unsigned long long>(state.width) * state.height;
-            // After reconstruction, frameparity is the parity for the next frame.
-            const unsigned long long candidates = checkerboard ? (pixels + state.frameparity)/2 : pixels;
-            const double tracepixels = double(state.tracewidth) * state.height;
-            const int scratchbytes = (hitimages[0] ? rayimagebytes : 0) + (hitimages[2] ? 16 : 0) + (fallbackmask ? maskbytes : 0);
-            const double bytes = 8.0 * pixels + (checkerboard ? 16.0 * tracepixels : 0.0) + scratchbytes * tracepixels +
-                                 (state.statsbuffer ? sizeof(state.counts) : 0) + (bluenoisetexture ? noisesize * noisesize : 0) +
-                                 reflectiontemporalbytes(REFLECTION_OPAQUE);
-            formatstring(summary, "Reflection trace %d x %d  Reconstruction %d x %d  %llu candidate rays  %.1f KiB VRAM  AS flags +0 B",
-                         state.tracewidth, state.height, state.width, state.height, candidates, bytes/1024.0);
+            const bool receiver = surface != REFLECTION_OPAQUE;
+            const bool native = state.width == state.viewportwidth && state.height == state.viewportheight;
+            const bool fulloutput = state.upscaled && !receiver;
+            const double upscalebytes = receiver ? 0.0 : double(reflectionupscalebytes());
+            const char *const surfaces[] = { "Opaque", "Water", "Glass" };
+            const char *upscale = state.upscaled ? (receiver ? "in material" : "active") :
+                                  native ? "bypassed (native)" : "bypassed (nearest)";
+            formatstring(summary, "%s  trace %dx%d  reconstructed %dx%d  output %dx%d  upscale %s  %.1f KiB upscale VRAM",
+                         surfaces[surface], state.tracewidth, state.height, state.width, state.height,
+                         fulloutput ? state.viewportwidth : state.width, fulloutput ? state.viewportheight : state.height, upscale,
+                         upscalebytes/1024.0);
+            if(details && !receiver)
+            {
+                const bool checkerboard = state.checkerboardraw[0] != 0;
+                const unsigned long long pixels = static_cast<unsigned long long>(state.width) * state.height;
+                // After reconstruction, frameparity is the parity for the next frame.
+                const unsigned long long candidates = checkerboard ? (pixels + state.frameparity)/2 : pixels;
+                const double tracepixels = double(state.tracewidth) * state.height;
+                const int scratchbytes = (hitimages[0] ? rayimagebytes : 0) + (hitimages[2] ? 16 : 0) + (fallbackmask ? maskbytes : 0);
+                const double bytes = 8.0 * pixels + (checkerboard ? 16.0 * tracepixels : 0.0) + scratchbytes * tracepixels +
+                                     (state.statsbuffer ? sizeof(state.counts) : 0) + (bluenoisetexture ? noisesize * noisesize : 0) +
+                                     reflectiontemporalbytes(REFLECTION_OPAQUE) + upscalebytes;
+                defformatstring(total, "  %llu candidate rays  %.1f KiB total VRAM  AS flags +0 B", candidates, bytes/1024.0);
+                concatstring(summary, total);
+            }
             return summary;
         }
 
@@ -1112,6 +1205,7 @@ namespace renderer
             }
             releasescratch();
             cleanupreflectiontemporal();
+            cleanupreflectionspatial();
             releasebluenoise();
             releasereflectionmaterials();
             for(auto &traversal : traceprograms) for(auto &receiver : traversal.regular) for(auto &kind : receiver)

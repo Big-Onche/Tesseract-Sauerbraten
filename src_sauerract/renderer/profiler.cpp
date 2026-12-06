@@ -27,7 +27,8 @@ namespace renderer
                 "Static BVH nodes / ray", "TLAS + BLAS nodes / ray", "AABB tests / ray", "Triangle tests / ray", "BLAS entries / ray",
                 "SSR attempted rays", "SSR successful intersections", "SSR success rate", "SSR taps / attempted ray",
                 "RT fallback rays", "Fallback mask VRAM", "Fallback ray storage VRAM",
-                "RT reflection total", "Water reflections", "Glass reflections", "Transparent reflection preparation", "Transparent reflection VRAM",
+                "RT reflection total", "Water reflections", "Glass reflections", "Transparent reflection preparation",
+                "Reflection spatial upscaling", "Transparent reflection VRAM",
                 "Water SSR success rate", "Glass SSR success rate", "Water RT fallback rays", "Glass RT fallback rays"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 64, "Invalid render profiler passes");
@@ -322,7 +323,9 @@ namespace renderer
             refresh(true);
             if(raytracing::ready()) conoutf("%s", raytracing::profilesummary());
             if(const char *summary = raytracing::reflectionprofile()) conoutf("%s", summary);
-            if(const char *resolution = raytracing::reflectionresolutionprofile()) conoutf("%s", resolution);
+            loopi(raytracing::REFLECTION_SURFACES)
+                if(const char *resolution = raytracing::reflectionresolutionprofile(raytracing::ReflectionSurface(i), true))
+                    conoutf("%s", resolution);
             if(const char *work = raytracing::reflectionworkprofile()) conoutf("%s", work);
             if(const char *material = raytracing::reflectionmaterialprofile()) conoutf("%s", material);
 
@@ -332,7 +335,7 @@ namespace renderer
                 const Summary &row = summaries[i];
                 if(!row.count) continue;
                 const char *format = "%.2f";
-                if(i < RT_STATIC_NODES || (i >= RT_REFLECTION_ALL && i <= RT_REFLECTION_RECEIVERS)) format = "%.2f ms";
+                if(i < RT_STATIC_NODES || (i >= RT_REFLECTION_ALL && i <= RT_REFLECTION_UPSCALE)) format = "%.2f ms";
                 else if(i == RT_SSR_SUCCESS || i == RT_WATER_SSR_SUCCESS || i == RT_GLASS_SSR_SUCCESS) format = "%.2f%%";
                 else if(i == RT_FALLBACK_MASK_VRAM || i == RT_FALLBACK_RAY_VRAM || i == RT_REFLECTION_RECEIVER_VRAM) format = "%.1f KiB";
                 else if(i == RT_SSR_RAYS || i == RT_SSR_HITS || i == RT_FALLBACK_RAYS ||
@@ -356,7 +359,7 @@ namespace renderer
             const uint64_t passes = recordingframe ? activepasses : visiblepasses;
             const auto onscreen = [&](int pass)
             {
-                return (passes & (1ull << pass)) && (pass < RT_UPLOAD || (pass >= RT_REFLECTION_ALL && pass <= RT_REFLECTION_RECEIVERS));
+                return (passes & (1ull << pass)) && (pass < RT_UPLOAD || (pass >= RT_REFLECTION_ALL && pass <= RT_REFLECTION_UPSCALE));
             };
             int rows = 0;
             float labelwidth = text_widthf("Render pass");
@@ -366,8 +369,10 @@ namespace renderer
                 ++rows;
             }
             const float step = FONTH*1.05f, columnwidth = 3.2f*FONTH;
-            const float panelwidth = max(text_widthf(title), labelwidth + 3*columnwidth + FONTH);
-            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + 4)*step)));
+            const char *resolution = raytracing::reflectionresolutionprofile();
+            const float panelwidth = max(max(text_widthf(title), labelwidth + 3*columnwidth + FONTH),
+                                         resolution ? text_widthf(resolution) : 0.0f);
+            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + (resolution ? 5 : 4))*step)));
             const float x = width/units - panelwidth - FONTH/2.0f;
             float y = FONTH/2.0f;
             pushhudscale(units);
@@ -375,6 +380,11 @@ namespace renderer
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             draw_text(title, x, y);
             y += step;
+            if(resolution)
+            {
+                draw_text(resolution, x, y);
+                y += step;
+            }
             if(!timestamps) draw_text("GPU timestamps unavailable", x, y);
             else if(framems < 0) draw_text("GPU timings pending", x, y);
             else

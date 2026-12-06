@@ -5135,6 +5135,7 @@ namespace
 
         const vec2 sample = msaasamples && !msaapositions.empty() ? msaapositions[0] : vec2(0.5f, 0.5f);
         GLOBALPARAM(rtReceiverSample, sample);
+        if(reflectionreceiverupscaled(surface)) bindreflectionreceiverparams();
         return true;
     }
 }

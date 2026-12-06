@@ -240,6 +240,12 @@ namespace renderer
         void bindreflectionmaterials();
         void bindreflectionbatch(int range, unsigned int batch);
         void releasereflectionmaterials();
+        unsigned int upscalereflections(unsigned int input, bool rough, int weight, bool timed);
+        unsigned int debugreflectioncomposition(unsigned int input, const vec2 &pixeloffset);
+        unsigned long long reflectionupscalebytes();
+        void resetreflectionupscale();
+        void resetreflectioncompositiondebug();
+        void cleanupreflectionspatial();
         void releasedebug();
 
         void startbenchmark(bool validate, bool materials = false, int edgecomparisonlayout = -1);
