@@ -79,6 +79,7 @@ namespace renderer
         bool reflectionsupported();
         bool preparereflections();
         bool reflectionspending();
+        void invalidatereflectionhistory();
         bool tracereflections();
         unsigned int reflectiontexture();
         bool reflectiondebugview();
