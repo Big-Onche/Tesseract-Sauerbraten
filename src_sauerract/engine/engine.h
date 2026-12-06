@@ -298,7 +298,7 @@ extern void cleardeferredlightshaders();
 extern void clearshadowcache();
 extern GLuint shadowatlastex;
 extern GLenum shadowatlastarget;
-extern uint bindreflectionlighting(int shadowunit, int &cascades);
+extern uint bindreflectionlighting(int shadowunit, int &cascades, bool direct);
 extern int csmshadowmap, csmsplits;
 extern void bindvolumetriclighting(int shadowunit, int rhunit, int skyunit, int &csmcount, int &rhcount);
 

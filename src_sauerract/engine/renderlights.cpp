@@ -2891,9 +2891,14 @@ static void setdirectionallightglobals()
     }
 }
 
-uint bindreflectionlighting(int shadowunit, int &cascades)
+uint bindreflectionlighting(int shadowunit, int &cascades, bool direct)
 {
     setambientlightglobals();
+    if(!direct)
+    {
+        cascades = 0;
+        return 0;
+    }
     setdirectionallightglobals();
     cascades = csm.rendered && shadowatlastex ? csmsplits : 0;
     uint mask = 0;

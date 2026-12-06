@@ -19,22 +19,31 @@ namespace renderer
                 "Transparency", "Grass", "Lens flares", "Post-processing",
                 "Ray tracing upload", "Ray tracing surface queries", "Particles with ray queries",
                 "World-space reflections (M10)", "World-space reflections (M10, unlit)",
-                "Hybrid reflections", "Hybrid reflections (unlit)", "Hybrid reflections (FullRT)", "Hybrid reflections (FullRT, unlit)"
+                "Hybrid reflections (mirror)", "Hybrid reflections (mirror, unlit)",
+                "Hybrid reflections (mirror, FullRT)", "Hybrid reflections (mirror, FullRT, unlit)",
+                "Hybrid reflections (mirror, Blue Noise)", "Hybrid reflections (mirror, Blue Noise, unlit)",
+                "Hybrid reflections (mirror, Blue Noise, FullRT)", "Hybrid reflections (mirror, Blue Noise, FullRT, unlit)",
+                "Hybrid reflections (rough, hash)", "Hybrid reflections (rough, hash, unlit)",
+                "Hybrid reflections (rough, hash, FullRT)", "Hybrid reflections (rough, hash, FullRT, unlit)",
+                "Hybrid reflections (rough, Blue Noise)", "Hybrid reflections (rough, Blue Noise, unlit)",
+                "Hybrid reflections (rough, Blue Noise, FullRT)", "Hybrid reflections (rough, Blue Noise, FullRT, unlit)"
             };
-            static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 32, "Invalid render profiler passes");
+            static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 64, "Invalid render profiler passes");
 
             struct QueryFrame
             {
                 GLuint queries[2*MAX_SCOPES];
                 Pass passes[MAX_SCOPES];
                 LegacyResult legacyresults[MAX_SCOPES];
-                unsigned int number, incomplete;
+                unsigned int number;
+                uint64_t incomplete;
                 int used, allocated;
             };
 
             struct Sample
             {
-                unsigned int number, valid;
+                unsigned int number;
+                uint64_t valid;
                 float ms[PASS_COUNT];
             };
 
@@ -48,7 +57,8 @@ namespace renderer
             Sample history[HISTORY_SLOTS];
             Summary summaries[FRAME];
             QueryFrame *recording;
-            unsigned int serial, latestframe, activepasses, visiblepasses;
+            unsigned int serial, latestframe;
+            uint64_t activepasses, visiblepasses;
             int head, pending, lastrefresh, displayedwindow;
             float framems = -1;
             bool timestampchecked, timestamps, dirty;
@@ -61,22 +71,22 @@ namespace renderer
                     // The final frame timestamp also gates every preceding scope in this batch.
                     if(!queryready(frame.queries[1])) break;
                     double elapsed[PASS_COUNT] = {};
-                    unsigned int valid = 0;
+                    uint64_t valid = 0;
                     loopi(frame.used)
                     {
                         const uint64_t start = queryresult(frame.queries[2*i]), finish = queryresult(frame.queries[2*i + 1]);
                         const Pass pass = frame.passes[i];
-                        if(finish < start) frame.incomplete |= 1u << pass;
+                        if(finish < start) frame.incomplete |= 1ull << pass;
                         else
                         {
                             const double ms = double(finish - start)*1e-6;
                             elapsed[pass] += ms;
-                            valid |= 1u << pass;
+                            valid |= 1ull << pass;
                             frame.legacyresults[i].publish(float(ms));
                         }
                     }
                     valid &= ~frame.incomplete;
-                    loopi(PASS_COUNT) if(valid & (1u << i)) record(frame.number, Pass(i), elapsed[i]);
+                    loopi(PASS_COUNT) if(valid & (1ull << i)) record(frame.number, Pass(i), elapsed[i]);
                     head = (head + 1)%QUERY_FRAMES;
                     --pending;
                 }
@@ -151,7 +161,7 @@ namespace renderer
         unsigned int track(Pass pass)
         {
             if(!recordingframe || drawtex) return 0;
-            activepasses |= 1u << pass;
+            activepasses |= 1ull << pass;
             return recordingframe;
         }
 
@@ -160,7 +170,7 @@ namespace renderer
             if(!frame || !renderprofiler) return;
             Sample &sample = history[frame%HISTORY_SLOTS];
             if(sample.number != frame) return;
-            const unsigned int bit = 1u << pass;
+            const uint64_t bit = 1ull << pass;
             if(sample.valid & bit) sample.ms[pass] += float(ms);
             else
             {
@@ -180,7 +190,7 @@ namespace renderer
             if(!recording || (pass != FRAME && !track(pass))) return -1;
             if(recording->used >= MAX_SCOPES)
             {
-                recording->incomplete |= 1u << pass;
+                recording->incomplete |= 1ull << pass;
                 return -1;
             }
             if(recording->used == recording->allocated)
@@ -243,7 +253,8 @@ namespace renderer
             memset(history, 0, sizeof(history));
             memset(summaries, 0, sizeof(summaries));
             recording = NULL;
-            recordingframe = latestframe = activepasses = visiblepasses = 0;
+            recordingframe = latestframe = 0;
+            activepasses = visiblepasses = 0;
             head = pending = displayedwindow = 0;
             framems = -1;
             sessionactive = dirty = false;
@@ -265,7 +276,7 @@ namespace renderer
                 {
                     const unsigned int number = latestframe - j;
                     const Sample &sample = history[number%HISTORY_SLOTS];
-                    if(sample.number != number || !(sample.valid & (1u << i))) continue;
+                    if(sample.number != number || !(sample.valid & (1ull << i))) continue;
                     values[count++] = sample.ms[i];
                     sum += sample.ms[i];
                 }
@@ -282,10 +293,10 @@ namespace renderer
         {
             refresh();
             const char *title = "\f2SAUERRACT  |  GLOBAL GPU PROFILER";
-            const unsigned int shown = recordingframe ? activepasses : visiblepasses;
+            const uint64_t shown = recordingframe ? activepasses : visiblepasses;
             int rows = 0;
             float labelwidth = text_widthf("Render pass");
-            loopi(FRAME) if(shown & (1u << i))
+            loopi(FRAME) if(shown & (1ull << i))
             {
                 labelwidth = max(labelwidth, text_widthf(labels[i]));
                 ++rows;
@@ -316,7 +327,7 @@ namespace renderer
                 draw_text("\f2P95", columns[1], y);
                 draw_text("\f2P99 (ms)", columns[2], y);
                 y += step;
-                loopi(FRAME) if(shown & (1u << i))
+                loopi(FRAME) if(shown & (1ull << i))
                 {
                     const Summary &row = summaries[i];
                     draw_text(labels[i], x, y);

@@ -23,16 +23,18 @@ namespace renderer
             {
                 SCENE, MATRIX, CAMERA, FAR_PLANE, PIXEL_OFFSET, DEPTH_FORMAT, FIRST, LAST, COLLECT,
                 LIT, SUN_COLOR, AMBIENT, CASCADE_MASK, CSM_MATRIX, CSM_TC, CSM_OFFSET, CSM_Z, ATLAS_SCALE,
-                HYBRID, FULL_RT, VIEW_PROJECTION, VIEWPORT, NEAR_PLANE, TRACE_TIME, PACKED_NORMAL, DEBUG, MOTION_VALID, PREVIOUS_SCREEN,
-                DEBUG_WORLD, DEBUG_LIGHT_SCALE, DEBUG_HDR_GAMMA, UNIFORM_COUNT
+                HYBRID, FULL_RT, ROUGH_SPEC, VIEW_PROJECTION, VIEWPORT, NEAR_PLANE, TRACE_TIME, PACKED_NORMAL,
+                DEBUG, MOTION_VALID, PREVIOUS_SCREEN, DEBUG_WORLD, DEBUG_LIGHT_SCALE, DEBUG_HDR_GAMMA, UNIFORM_COUNT
             };
             enum Counter { SOURCE_RAYS, SCREEN_RAYS, SCREEN_HITS, BVH_RAYS, ENVIRONMENT_RAYS, BVH_HITS, SCREEN_TAPS, SCREEN_REJECTED, COUNTER_COUNT };
-            constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1;
+            constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1, noiseunit = shadowunit + 1;
+            constexpr int noisesize = 1024;
+            const char *const noisepath = "candela/Source/Res/bluenoise_hr.png";
             const char *const uniformnames[UNIFORM_COUNT] =
             {
                 "rtSceneBase", "rtWorldMatrix", "rtCamera", "rtFarPlane", "rtPixelOffset", "rtDepthFormat", "rtFirstBatch", "rtLastBatch",
                 "rtCollectStats", "rtLit", "rtSunColor", "rtAmbient", "rtCascadeMask", "csmmatrix", "csmtc", "csmoffset", "csmz",
-                "shadowatlasscale", "rtHybrid", "rtFullRT", "rtViewProjection", "rtViewport", "rtNearPlane",
+                "shadowatlasscale", "rtHybrid", "rtFullRT", "rtRoughSpec", "rtViewProjection", "rtViewport", "rtNearPlane",
                 "rtTraceTime", "rtPackedNormal", "rtDebug", "rtMotionValid", "rtPreviousScreen", "rtDebugWorld", "rtDebugLightScale",
                 "rtDebugHDRGamma"
             };
@@ -42,11 +44,12 @@ namespace renderer
                 GLint uniforms[UNIFORM_COUNT];
                 bool attempted;
             };
-            Program programs[2][2][2];
-            GLuint result, bestdistance, statsbuffer;
+            Program programs[2][2][2][2];
+            GLuint result, bestdistance, statsbuffer, bluenoisetexture;
             int width, height, nextsample, debugmode, pendingdebug, sampleddebug;
             uint batches, presentedbatches;
             bool checked, available, presented, sampled, debugworld, pendingdebugworld, sampleddebugworld;
+            bool bluenoisesupported, bluenoiseattempted, usebluenoise;
             profiling::Pass pendingpass, sampledpass, presentedpass;
             uint counts[COUNTER_COUNT];
             uint *mappedstats;
@@ -74,7 +77,7 @@ namespace renderer
                 width = height = 0;
             }
 
-            bool load(Program &program, bool multisampled, bool rectangle, bool debug)
+            bool load(Program &program, bool multisampled, bool rectangle, bool debug, bool bluenoise)
             {
                 if(program.attempted) return program.name != 0;
                 program.attempted = true;
@@ -84,13 +87,61 @@ namespace renderer
                 const char *sources[] =
                 {
                     "#version 430\n", multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
-                    rectangle ? "#define RT_REFLECTION_RECT_SHADOW\n" : "", debug ? "#define RT_REFLECTION_DEBUG\n" : "", source
+                    rectangle ? "#define RT_REFLECTION_RECT_SHADOW\n" : "", debug ? "#define RT_REFLECTION_DEBUG\n" : "",
+                    bluenoise ? "#define RT_REFLECTION_BLUE_NOISE\n" : "", source
                 };
                 program.name = compilecomputeprogram(debug ? "Reflection diagnostics" : "TinyBVH reflections",
                                                      sources, sizeof(sources)/sizeof(sources[0]));
                 if(!program.name) return false;
                 loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
                 return true;
+            }
+
+            void releasebluenoise()
+            {
+                if(bluenoisetexture) glDeleteTextures(1, &bluenoisetexture);
+                bluenoisetexture = 0;
+                bluenoiseattempted = usebluenoise = false;
+            }
+
+            bool preparebluenoise()
+            {
+                if(bluenoiseattempted) return bluenoisetexture != 0;
+                bluenoiseattempted = true;
+                if(!bluenoisesupported)
+                {
+                    conoutf(CON_WARN, "Reflection Blue Noise needs one more compute texture unit. Using hash sampling.");
+                    return false;
+                }
+                ImageData image;
+                if(!loadimage(noisepath, image) || image.w != noisesize || image.h != noisesize || image.bpp != 4 ||
+                   image.pitch != noisesize*4)
+                {
+                    conoutf(CON_WARN, "Could not load Candela's reflection Blue Noise (%s). Using hash sampling.", noisepath);
+                    return false;
+                }
+
+                glGenTextures(1, &bluenoisetexture);
+                if(!bluenoisetexture)
+                {
+                    conoutf(CON_WARN, "Could not allocate Candela's reflection Blue Noise. Using hash sampling.");
+                    return false;
+                }
+                glActiveTexture_(GL_TEXTURE0 + noiseunit);
+                glBindTexture(GL_TEXTURE_2D, bluenoisetexture);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                // Candela reads only the red channel, with no row flip, mipmaps, or sRGB conversion.
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, noisesize, noisesize, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.data);
+                GLint uploadedwidth = 0;
+                glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &uploadedwidth);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glActiveTexture_(GL_TEXTURE0);
+                if(uploadedwidth == noisesize) return true;
+                releasebluenoise();
+                bluenoiseattempted = true;
+                conoutf(CON_WARN, "Could not upload Candela's reflection Blue Noise. Using hash sampling.");
+                return false;
             }
 
             void allocatetexture(GLuint &texture, GLenum format, int w, int h)
@@ -190,6 +241,11 @@ namespace renderer
         VARP(rtreflectionunlit, 0, 0, 1);
         VARP(rtreflectionhybrid, 0, 1, 1);
         VARP(rtreflectionfullrt, 0, 0, 1);
+        VARP(rtreflectionrough, 0, 1, 1);
+        VARFP(rtreflectionbluenoise, 0, 0, 1,
+        {
+            if(!rtreflectionbluenoise) releasebluenoise();
+        });
         VAR(rtreflectiondebug, 0, 0, 16);
         VAR(rtreflectiondebugbvh, 0, 0, 1);
 
@@ -205,6 +261,7 @@ namespace renderer
                 glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &blocks);
                 available = units > shadowunit && hwtexunits >= 18 &&
                             bindings > MATERIAL_BINDING_COUNT && blocks >= BUFFER_COUNT + 2;
+                bluenoisesupported = units > noiseunit;
                 checked = true;
                 bufferstorage = glversion >= 440 || SDL_GL_ExtensionSupported("GL_ARB_buffer_storage")
                     ? reinterpret_cast<BufferStorage>(SDL_GL_GetProcAddress("glBufferStorage")) : NULL;
@@ -224,9 +281,18 @@ namespace renderer
             debugmode = rtreflectiondebug;
             const bool debug = debugmode != 0;
             debugworld = debug && rtreflectiondebugbvh;
-            // Use the same material batches in both profiler modes.
+            // Use the same material batches in every sampling mode.
             const uint count = preparematerials(REFLECTION_MATERIAL_TEXTURES);
-            if(!count || !load(programs[multisampled][rectangle][debug], multisampled, rectangle, debug) ||
+            if(!count) return false;
+            if(!rtreflectionhybrid) releasebluenoise();
+            usebluenoise = rtreflectionhybrid && rtreflectionbluenoise && preparebluenoise();
+            if(usebluenoise && !load(programs[multisampled][rectangle][debug][true], multisampled, rectangle, debug, true))
+            {
+                releasebluenoise();
+                bluenoiseattempted = true;
+                conoutf(CON_WARN, "Could not load the reflection Blue Noise shader. Using hash sampling.");
+            }
+            if((!usebluenoise && !load(programs[multisampled][rectangle][debug][false], multisampled, rectangle, debug, false)) ||
                !preparetextures((vieww + 1)/2, (viewh + 1)/2, count > 1)) return false;
             batches = count;
             return true;
@@ -240,7 +306,7 @@ namespace renderer
         bool tracereflections()
         {
             if(!batches) return false;
-            const Program &program = programs[msaasamples != 0][shadowatlastarget == GL_TEXTURE_RECTANGLE][debugmode != 0];
+            const Program &program = programs[msaasamples != 0][shadowatlastarget == GL_TEXTURE_RECTANGLE][debugmode != 0][usebluenoise];
             const GLint *locations = program.uniforms;
             const GLuint inputs[] = { msaasamples ? msdepthtex : gdepthtex, msaasamples ? msnormaltex : gnormaltex,
                                        msaasamples ? mscolortex : gcolortex };
@@ -250,9 +316,23 @@ namespace renderer
 
             const bool lit = !rtreflectionunlit || debugmode == 7 || debugmode == 8 || debugmode == 11 || debugmode == 13 || debugmode == 14;
             const bool hybrid = rtreflectionhybrid != 0, fullrt = hybrid && rtreflectionfullrt != 0;
-            const profiling::Pass pass = fullrt ? (lit ? profiling::RT_REFLECTIONS_FULL_RT : profiling::RT_REFLECTIONS_FULL_RT_UNLIT) :
-                                         hybrid ? (lit ? profiling::RT_REFLECTIONS_HYBRID : profiling::RT_REFLECTIONS_HYBRID_UNLIT) :
-                                                  (lit ? profiling::RT_REFLECTIONS : profiling::RT_REFLECTIONS_UNLIT);
+            const bool rough = hybrid && rtreflectionrough != 0;
+            using namespace profiling;
+            static const Pass hybridpasses[2][2][2][2] =
+            {
+                {
+                    { { RT_REFLECTIONS_HYBRID, RT_REFLECTIONS_HYBRID_UNLIT }, { RT_REFLECTIONS_FULL_RT, RT_REFLECTIONS_FULL_RT_UNLIT } },
+                    { { RT_REFLECTIONS_HYBRID_BLUE, RT_REFLECTIONS_HYBRID_BLUE_UNLIT },
+                      { RT_REFLECTIONS_FULL_RT_BLUE, RT_REFLECTIONS_FULL_RT_BLUE_UNLIT } }
+                },
+                {
+                    { { RT_REFLECTIONS_HYBRID_ROUGH, RT_REFLECTIONS_HYBRID_ROUGH_UNLIT },
+                      { RT_REFLECTIONS_FULL_RT_ROUGH, RT_REFLECTIONS_FULL_RT_ROUGH_UNLIT } },
+                    { { RT_REFLECTIONS_HYBRID_ROUGH_BLUE, RT_REFLECTIONS_HYBRID_ROUGH_BLUE_UNLIT },
+                      { RT_REFLECTIONS_FULL_RT_ROUGH_BLUE, RT_REFLECTIONS_FULL_RT_ROUGH_BLUE_UNLIT } }
+                }
+            };
+            const Pass pass = hybrid ? hybridpasses[rough][usebluenoise][fullrt][!lit] : (lit ? RT_REFLECTIONS : RT_REFLECTIONS_UNLIT);
             const bool collect = samplestats(pass);
             {
                 profiling::Scope timer(pass, !debugmode);
@@ -266,7 +346,14 @@ namespace renderer
                 glUseProgram_(program.name);
                 glUniform1i_(locations[LIT], lit);
                 glUniform1i_(locations[HYBRID], hybrid);
+                glUniform1i_(locations[ROUGH_SPEC], rough);
                 glUniform1i_(locations[PACKED_NORMAL], usepacknorm());
+                if(usebluenoise)
+                {
+                    glActiveTexture_(GL_TEXTURE0 + noiseunit);
+                    glBindSampler_(noiseunit, 0);
+                    glBindTexture(GL_TEXTURE_2D, bluenoisetexture);
+                }
                 if(hybrid)
                 {
                     glUniform1i_(locations[FULL_RT], fullrt);
@@ -285,25 +372,29 @@ namespace renderer
                     if(motionvalid) glUniformMatrix4fv_(locations[PREVIOUS_SCREEN], 1, GL_FALSE, tqaaprevscreenmatrix.a.v);
                 }
                 uint cascademask = 0;
-                if(lit)
+                int cascades = 0;
+                if(lit || rough)
                 {
-                    int cascades = 0;
-                    cascademask = bindreflectionlighting(shadowunit, cascades);
-                    glUniform1i_(locations[CASCADE_MASK], cascademask);
-                    const float *ambient = getglobalparam("lightscale")->fval, *sun = getglobalparam("sunlightcolor")->fval;
+                    cascademask = bindreflectionlighting(shadowunit, cascades, lit);
+                    const float *ambient = getglobalparam("lightscale")->fval;
                     // The deferred reflection composite applies lightscale.a to radiance.
                     const float scale = 1.0f/ambient[3];
                     glUniform3f_(locations[AMBIENT], ambient[0]*scale, ambient[1]*scale, ambient[2]*scale);
-                    glUniform3f_(locations[SUN_COLOR], sun[0]*scale, sun[1]*scale, sun[2]*scale);
-                    if(debugmode == 14) glUniform1f_(locations[DEBUG_LIGHT_SCALE], ambient[3]);
-                    if(cascademask)
+                    if(lit)
                     {
-                        glUniformMatrix3fv_(locations[CSM_MATRIX], 1, GL_FALSE, getglobalparam("csmmatrix")->fval);
-                        glUniform4fv_(locations[CSM_TC], cascades, getglobalparam("csmtc")->fval);
-                        glUniform3fv_(locations[CSM_OFFSET], cascades, getglobalparam("csmoffset")->fval);
-                        glUniform2fv_(locations[CSM_Z], 1, getglobalparam("csmz")->fval);
-                        glUniform2fv_(locations[ATLAS_SCALE], 1, getglobalparam("shadowatlasscale")->fval);
+                        glUniform1i_(locations[CASCADE_MASK], cascademask);
+                        const float *sun = getglobalparam("sunlightcolor")->fval;
+                        glUniform3f_(locations[SUN_COLOR], sun[0]*scale, sun[1]*scale, sun[2]*scale);
+                        if(debugmode == 14) glUniform1f_(locations[DEBUG_LIGHT_SCALE], ambient[3]);
                     }
+                }
+                if(cascademask)
+                {
+                    glUniformMatrix3fv_(locations[CSM_MATRIX], 1, GL_FALSE, getglobalparam("csmmatrix")->fval);
+                    glUniform4fv_(locations[CSM_TC], cascades, getglobalparam("csmtc")->fval);
+                    glUniform3fv_(locations[CSM_OFFSET], cascades, getglobalparam("csmoffset")->fval);
+                    glUniform2fv_(locations[CSM_Z], 1, getglobalparam("csmz")->fval);
+                    glUniform2fv_(locations[ATLAS_SCALE], 1, getglobalparam("shadowatlasscale")->fval);
                 }
                 glUniformMatrix4fv_(locations[MATRIX], 1, GL_FALSE, worldmatrix.a.v);
                 glUniform3fv_(locations[CAMERA], 1, camera1->o.v);
@@ -329,6 +420,11 @@ namespace renderer
                     glMemoryBarrier_(barriers);
                 }
                 if(cascademask) glBindSampler_(shadowunit, 0);
+                if(usebluenoise)
+                {
+                    glActiveTexture_(GL_TEXTURE0 + noiseunit);
+                    glBindTexture(GL_TEXTURE_2D, 0);
+                }
             }
             if(collect)
             {
@@ -373,17 +469,19 @@ namespace renderer
         {
             if(mainmenu || !presented) return NULL;
             static string summary;
-            const double kib = (double(width)*height*(bestdistance ? 12 : 8) + (statsbuffer ? sizeof(counts) : 0))/1024;
+            const int noisekib = bluenoisetexture ? noisesize*noisesize/1024 : 0;
+            const double kib = (double(width)*height*(bestdistance ? 12 : 8) + (statsbuffer ? sizeof(counts) : 0))/1024 + noisekib;
             if(sampled && sampledpass == presentedpass && sampleddebug == debugmode && sampleddebugworld == debugworld)
             {
-                const double avoided = counts[SOURCE_RAYS] ? 100.0*(counts[SOURCE_RAYS] - counts[BVH_RAYS])/counts[SOURCE_RAYS] : 0.0;
+                const double success = counts[SCREEN_RAYS] ? 100.0*counts[SCREEN_HITS]/counts[SCREEN_RAYS] : 0.0;
                 const double meantaps = counts[SCREEN_RAYS] ? double(counts[SCREEN_TAPS])/counts[SCREEN_RAYS] : 0.0;
-                formatstring(summary, "Reflections  %dx%d  %u batches  SSR %u rays / %u hits  BVH %u rays / %u hits"
-                                      "  Env %u  Avoided %.1f%%  %.1f taps/ray  %u rejected  %.1f KiB",
-                             width, height, presentedbatches, counts[SCREEN_RAYS], counts[SCREEN_HITS], counts[BVH_RAYS], counts[BVH_HITS],
-                             counts[ENVIRONMENT_RAYS], avoided, meantaps, counts[SCREEN_REJECTED], kib);
+                formatstring(summary, "Reflections  %dx%d  %u batches  Primary %u  SSR %u/%u (%.1f%%)  BVH %u/%u (rays/hits)"
+                                      "  Env %u  %.1f taps/ray  %u rejected  %.1f KiB (+%d noise)",
+                             width, height, presentedbatches, counts[SOURCE_RAYS], counts[SCREEN_HITS], counts[SCREEN_RAYS], success,
+                             counts[BVH_RAYS], counts[BVH_HITS], counts[ENVIRONMENT_RAYS], meantaps, counts[SCREEN_REJECTED], kib, noisekib);
             }
-            else formatstring(summary, "Reflections  %dx%d  %u batches  %.1f KiB  ray statistics %s", width, height, presentedbatches, kib,
+            else formatstring(summary, "Reflections  %dx%d  %u batches  %.1f KiB (+%d noise)  ray statistics %s",
+                              width, height, presentedbatches, kib, noisekib,
                               bufferstorage && glMapBufferRange_ && fencesync && pollsync && deletesync ? "pending" : "unavailable");
             return summary;
         }
@@ -391,7 +489,8 @@ namespace renderer
         void cleanupreflections()
         {
             releasetextures();
-            for(auto &multisampled : programs) for(auto &rectangle : multisampled) for(Program &program : rectangle)
+            releasebluenoise();
+            for(auto &multisampled : programs) for(auto &rectangle : multisampled) for(auto &debug : rectangle) for(Program &program : debug)
             {
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};
