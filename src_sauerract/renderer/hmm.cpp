@@ -994,15 +994,6 @@ namespace renderer
                 layer = !other ? NULL : (layermask&LAYER_TOP ? other : &vslot);
             }
 
-            static bool supportedmaterial(const VSlot &vslot)
-            {
-                if(!::hmm || !vslot.slot || !vslot.slot->shader || !vslot.scroll.iszero()) return false;
-                const Slot &slot = *vslot.slot;
-                Texture *diffuse = diffusetexture(slot);
-                return slot.hmmscale > 0 && depthtexture(slot) >= 0 && diffuse && diffuse != notexture &&
-                       findmaterialparam(slot, vslot, "parallaxscale");
-            }
-
             static constexpr uint hmmcacheversion = 3, samplingversion = 3;
             static constexpr size_t hmmcacheheaderwords = 13;
             static constexpr size_t sourcecachelimit = 64 << 20, inputqueuelimit = 64 << 20;
@@ -1091,6 +1082,31 @@ namespace renderer
             {
                 // Finite-math optimizations can remove std::isfinite.
                 return (floatbits(value)&0x7F800000U) != 0x7F800000U;
+            }
+
+            static bool shaderonlyparallax(const float *parallax)
+            {
+                if(!parallax) return false;
+                // Legacy world shaders can use offsets spanning many texture repeats for optical effects.
+                // Keep those effects in the shader. HMM interprets the same offset as a physical height.
+                return !finitefloat(parallax[0]) || !finitefloat(parallax[1]) ||
+                       fabsf(parallax[1]) > 1.0f || fabsf(parallax[0] + parallax[1]) > 1.0f;
+            }
+
+            static bool displacementparams(const VSlot &vslot, float &scale, float &bias)
+            {
+                if(!::hmm || !vslot.slot || !vslot.slot->shader || !vslot.scroll.iszero()) return false;
+                const Slot &slot = *vslot.slot;
+                Texture *diffuse = diffusetexture(slot);
+                if(slot.hmmscale <= 0 || depthtexture(slot) < 0 || !diffuse || diffuse == notexture) return false;
+                const float *parallax = findmaterialparam(slot, vslot, "parallaxscale");
+                if(!parallax || shaderonlyparallax(parallax)) return false;
+                const float *tessscale = findmaterialparam(slot, vslot, "tessscale");
+                float worldperuv = slot.hmmscale*vslot.scale*(diffuse->xs + diffuse->ys)/(2.0f*TEX_SCALE);
+                if(tessscale) worldperuv *= max(tessscale[0], 0.0f);
+                scale = parallax[0]*worldperuv;
+                bias = parallax[1]*worldperuv;
+                return finitefloat(scale) && finitefloat(bias);
             }
 
             static bool validheightmap(int width, int height)
@@ -1643,7 +1659,8 @@ namespace renderer
             {
                 if(bakecanceled || regionsources.count(&vslot)) return;
                 std::shared_ptr<sourceentry> entry;
-                if(supportedmaterial(vslot))
+                float scale, bias;
+                if(displacementparams(vslot, scale, bias))
                 {
                     const Slot &slot = *vslot.slot;
                     const Slot::Tex &tex = slot.sts[depthtexture(slot)];
@@ -1654,6 +1671,9 @@ namespace renderer
 
             static const VSlot *projectionvslot(const VSlot &vslot, const VSlot *other, int layermask)
             {
+                // Both draws of a blended surface must share the same geometry.
+                if(other && (shaderonlyparallax(findmaterialparam(*vslot.slot, vslot, "parallaxscale")) ||
+                             shaderonlyparallax(findmaterialparam(*other->slot, *other, "parallaxscale")))) return NULL;
                 const VSlot *base, *layer;
                 materiallayers(vslot, other, layermask, base, layer);
                 const VSlot *candidates[] = { base, layer };
@@ -1895,20 +1915,6 @@ namespace renderer
                     vertices[i].norm = bvec(normal);
                     vertices[i].tangent = bvec4(bvec(tangent), bitangent.dot(bitangents[i]) < 0.0f ? 0 : 255);
                 }
-            }
-
-            static bool displacementparams(const VSlot &vslot, float &scale, float &bias)
-            {
-                if(!supportedmaterial(vslot)) return false;
-                const Slot &slot = *vslot.slot;
-                Texture *diffuse = diffusetexture(slot);
-                const float *parallax = findmaterialparam(slot, vslot, "parallaxscale"), *tessscale = findmaterialparam(slot, vslot, "tessscale");
-                if(!diffuse || !parallax) return false;
-                float worldperuv = slot.hmmscale*vslot.scale*(diffuse->xs + diffuse->ys)/(2.0f*TEX_SCALE);
-                if(tessscale) worldperuv *= max(tessscale[0], 0.0f);
-                scale = parallax[0]*worldperuv;
-                bias = parallax[1]*worldperuv;
-                return finitefloat(scale) && finitefloat(bias);
             }
 
             static constexpr ushort seamedges = 7, invalidprojection = 1 << 6;
