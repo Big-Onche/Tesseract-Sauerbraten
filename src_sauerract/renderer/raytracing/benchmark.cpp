@@ -19,23 +19,50 @@ namespace renderer
             const char *const layouts[] = { "binary", "TinyBVH CWBVH" };
             const char *const workloads[] = { "camera", "reflection", "incoherent", "collision", "visibility" };
 
+            struct Program
+            {
+                GLuint name = 0;
+                GLint rayoffset = -1, anyhit = -1, scenebase = -1;
+            };
+
             struct Benchmark
             {
                 Storage scenes[LAYOUT_COUNT];
-                GLuint program = 0, buffers[2] = {}, queries[2*SAMPLES + 1] = {};
+                Program program, legacy;
+                GLuint buffers[2] = {}, queries[2*SAMPLES + 1] = {};
                 GLuint uploadqueries[2*LAYOUT_COUNT] = {};
-                GLint rayoffset = -1, anyhit = -1, scenebase = -1;
-                int layout = BINARY, workload = 0, mode = 0, submitted = 0;
+                int slot = 0, edgecomparisonlayout = -1, workload = 0, mode = 0, submitted = 0;
                 bool pending = false, validate = false, materials = false, uploadpending = false;
                 uint materialsrevision = 0;
                 int materialtime = 0;
                 uint layoutmismatches = 0, cpumismatches = 0, tiedprimitives = 0;
                 uint cutoutaccepted = 0, cutoutrejected = 0, acceptancemismatches = 0;
-                std::vector<Hit> binary[2][RT_WORKLOADS];
+                std::vector<Hit> baseline[2][RT_WORKLOADS];
                 std::vector<Hit> reference, result;
             };
 
             Benchmark run;
+
+            int sceneformat(int slot)
+            {
+                return run.edgecomparisonlayout < 0 ? slot : run.edgecomparisonlayout;
+            }
+
+            const char *variant(int slot)
+            {
+                return run.edgecomparisonlayout < 0 ? layouts[slot] : slot == 0 ? "precomputed edges" : "legacy vertices";
+            }
+
+            bool compile(Program &program, const char *source, const char *defines, bool legacy)
+            {
+                const char *sources[] = { "#version 430\n", defines, legacy ? "#define RT_LEGACY_TRIANGLE_VERTICES\n" : "", source };
+                program.name = compilecomputeprogram(legacy ? "rtbenchmarklegacyvertices" : "rtbenchmark", sources, 4);
+                if(!program.name) return false;
+                program.rayoffset = glGetUniformLocation_(program.name, "rayOffset");
+                program.anyhit = glGetUniformLocation_(program.name, "anyHit");
+                program.scenebase = glGetUniformLocation_(program.name, "rtSceneBase");
+                return program.rayoffset >= 0 && program.anyhit >= 0 && program.scenebase >= 0;
+            }
 
             static_assert(sizeof(Ray) == 48 && offsetof(Ray, direction) == 16 && offsetof(Ray, mask) == 32 && sizeof(Hit) == 32 &&
                           offsetof(Hit, primitive) == 12 && offsetof(Hit, instance) == 16, "Invalid benchmark buffer layout");
@@ -97,22 +124,23 @@ namespace renderer
             {
                 uint layoutmismatches = 0, cpumismatches = 0, acceptancemismatches = 0;
                 const bool anyhit = run.mode != 0;
-                std::vector<Hit> &binary = run.binary[run.mode][run.workload];
+                std::vector<Hit> &baseline = run.baseline[run.mode][run.workload];
                 const size_t first = size_t(run.workload)*RT_RAYS_PER_WORKLOAD;
                 loopi(RT_RAYS_PER_WORKLOAD)
                 {
                     const Hit &hit = run.result[i];
                     if(run.materials && (anyhit ? hit.padding[2] != 0 : (hit.padding[2] & 4u) != 0)) ++acceptancemismatches;
                     const bool probe = !run.materials && run.workload == 2 && i < RT_VALIDATION_PROBES;
-                    if(run.layout == CWBVH)
+                    if(run.slot == 1)
                     {
-                        const Hit &reference = binary[i];
-                        if(!matches(hit, reference, anyhit, probe)) ++layoutmismatches;
+                        const Hit &reference = baseline[i];
+                        if(!matches(hit, reference, anyhit, probe || run.edgecomparisonlayout >= 0)) ++layoutmismatches;
                         else if(!anyhit && hit.primitive != NO_HIT)
                         {
                             if(hit.primitive == reference.primitive && hit.instance == reference.instance)
                             {
-                                if(hit.padding[0] != reference.padding[0] || hit.padding[1] != reference.padding[1]) ++layoutmismatches;
+                                if(hit.padding[0] != reference.padding[0] || hit.padding[1] != reference.padding[1] ||
+                                   (run.edgecomparisonlayout >= 0 && ((hit.padding[2] ^ reference.padding[2]) & 8u))) ++layoutmismatches;
                             }
                             else ++run.tiedprimitives;
                         }
@@ -124,18 +152,18 @@ namespace renderer
                     }
                     if(run.validate && !run.materials && !matches(hit, run.reference[first + i], anyhit, probe)) ++cpumismatches;
                 }
-                if(run.layout == BINARY) binary = run.result;
-                else std::vector<Hit>().swap(binary);
+                if(run.slot == 0) baseline = run.result;
+                else std::vector<Hit>().swap(baseline);
                 run.layoutmismatches += layoutmismatches;
                 run.cpumismatches += cpumismatches;
                 run.acceptancemismatches += acceptancemismatches;
-                if(run.layout == CWBVH || run.validate)
+                if(run.slot == 1 || run.validate)
                 {
                     if(run.materials)
-                        conoutf("RT %s %s %s, layout mismatches %u, legacy acceptance mismatches %u", layouts[run.layout],
+                        conoutf("RT %s %s %s, comparison mismatches %u, legacy acceptance mismatches %u", variant(run.slot),
                                 workloads[run.workload], anyhit ? "AnyHit" : "ClosestHit", layoutmismatches, acceptancemismatches);
                     else
-                        conoutf("RT %s %s %s, layout mismatches %u, CPU mismatches %u", layouts[run.layout], workloads[run.workload],
+                        conoutf("RT %s %s %s, comparison mismatches %u, CPU mismatches %u", variant(run.slot), workloads[run.workload],
                                 anyhit ? "AnyHit" : "ClosestHit", layoutmismatches, cpumismatches);
                 }
             }
@@ -156,16 +184,17 @@ namespace renderer
                     glGetInteger64i_v_(GL_SHADER_STORAGE_BUFFER_SIZE, 6 + i, &binding.size);
                 }
 
-                glUseProgram_(run.program);
-                glUniform1ui_(run.rayoffset, uint(run.workload)*RT_RAYS_PER_WORKLOAD);
-                glUniform1i_(run.anyhit, run.mode);
+                const Program &program = run.legacy.name && run.slot == 1 ? run.legacy : run.program;
+                glUseProgram_(program.name);
+                glUniform1ui_(program.rayoffset, uint(run.workload)*RT_RAYS_PER_WORKLOAD);
+                glUniform1i_(program.anyhit, run.mode);
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 6, run.buffers[0]);
                 glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 7, run.buffers[1]);
-                bind(run.scenes[run.layout], run.scenebase);
+                bind(run.scenes[run.slot], program.scenebase);
                 if(run.materials)
                 {
                     bindbindlessmaterials();
-                    glUniform1f_(glGetUniformLocation_(run.program, "rtTime"), float(run.materialtime));
+                    glUniform1f_(glGetUniformLocation_(program.name, "rtTime"), float(run.materialtime));
                 }
 
                 if(!run.validate)
@@ -222,7 +251,7 @@ namespace renderer
                 }
                 std::sort(times, times + count);
                 double average = sum/count;
-                conoutf("RT %s %s %s, AVG %.3f ms, P95 %.3f ms, P99 %.3f ms, %.2f MRays/s (%d samples)", layouts[run.layout],
+                conoutf("RT %s %s %s, AVG %.3f ms, P95 %.3f ms, P99 %.3f ms, %.2f MRays/s (%d samples)", variant(run.slot),
                         workloads[run.workload], run.mode ? "AnyHit" : "ClosestHit", average, times[(95*count + 99)/100 - 1],
                         times[(99*count + 99)/100 - 1], RT_RAYS_PER_WORKLOAD/(1000.0*average), count);
             }
@@ -240,18 +269,16 @@ namespace renderer
                 if(!run.uploadqueries[2*LAYOUT_COUNT - 1]) return false;
                 loopi(LAYOUT_COUNT)
                 {
-                    glQueryCounter_(run.uploadqueries[2*i], GL_TIMESTAMP);
-                    if(!upload(scene, i, run.scenes[i], &times[i])) return false;
-                    glQueryCounter_(run.uploadqueries[2*i + 1], GL_TIMESTAMP);
+                    if(!upload(scene, sceneformat(i), run.scenes[i], times[i], run.uploadqueries + 2*i, run.legacy.name && i == 1)) return false;
                 }
                 run.uploadpending = true;
                 return true;
             }
         }
 
-        void startbenchmark(bool validate, bool materials)
+        void startbenchmark(bool validate, bool materials, int edgecomparisonlayout)
         {
-            if(run.program || benchmarkbusy() || mainmenu || !camera1 || !supported() || !profiling::timestampsupported() ||
+            if(run.program.name || benchmarkbusy() || mainmenu || !camera1 || !supported() || !profiling::timestampsupported() ||
                !glGetIntegeri_v_ || !glGetInteger64i_v_ || !glBindBufferRange_ || !glGetBufferSubData_ || !glDispatchCompute_ ||
                !glMemoryBarrier_ || !glUniform1ui_)
             {
@@ -277,7 +304,7 @@ namespace renderer
                 }
             }
             std::vector<Ray> rays = makerays();
-            if(requestbenchmark(rays, validate, materials))
+            if(requestbenchmark(rays, validate, materials, edgecomparisonlayout))
                 conoutf("Queued ray tracing %s", materials ? "material validation" : (validate ? "CPU/GPU validation" : "GPU benchmark"));
             else conoutf(CON_WARN, "Could not queue ray tracing comparison");
         }
@@ -303,18 +330,19 @@ namespace renderer
             const char *materialdefines = scene.comparematerials ?
                 "#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : require\n"
                 "#define RT_MATERIALS\n#define RT_REFLECTION_MATERIAL\n#define RT_REFLECTION_BINDLESS\n#define RT_VALIDATE_ACCEPTANCE\n" : "";
-            const char *sources[] = { "#version 430\n", materialdefines, source };
-            run.program = compilecomputeprogram("rtbenchmark", sources, 3);
-            if(!run.program) return;
+            run.edgecomparisonlayout = scene.edgecomparisonlayout;
+            if(!compile(run.program, source, materialdefines, false) ||
+               (run.edgecomparisonlayout >= 0 && !compile(run.legacy, source, materialdefines, true)))
+            {
+                cancelbenchmark();
+                return;
+            }
             run.validate = scene.validate;
             run.materials = scene.comparematerials;
             run.materialsrevision = materialgeneration();
             run.materialtime = lastmillis;
-            run.rayoffset = glGetUniformLocation_(run.program, "rayOffset");
-            run.anyhit = glGetUniformLocation_(run.program, "anyHit");
             double times[LAYOUT_COUNT] = {};
-            run.scenebase = glGetUniformLocation_(run.program, "rtSceneBase");
-            if(run.rayoffset < 0 || run.anyhit < 0 || run.scenebase < 0 || !allocatequeries() || !uploadscenes(scene, times))
+            if(!allocatequeries() || !uploadscenes(scene, times))
             {
                 cancelbenchmark();
                 conoutf(CON_WARN, "Could not allocate ray tracing comparison resources");
@@ -339,9 +367,25 @@ namespace renderer
             }
 
             conoutf("RT shared CPU build %.2f ms, %u triangles", scene.buildms, uint(scene.triangles.size()));
+            if(run.edgecomparisonlayout >= 0) conoutf("RT triangle representation comparison using %s", layouts[run.edgecomparisonlayout]);
+            size_t referencebytes = 0;
             loopi(LAYOUT_COUNT)
-                conoutf("RT %s, %u nodes, conversion %.2f ms, upload submission %.2f ms, scene %.2f MiB", layouts[i], scene.layouts[i].nodes,
-                        scene.layouts[i].conversionms, times[i], run.scenes[i].bytes/(1024.0*1024.0));
+            {
+                const LayoutData &data = scene.layouts[sceneformat(i)];
+                conoutf("RT %s, %u nodes, conversion %.2f ms, pack and upload submission %.2f ms, scene %.2f MiB, triangle SSBO %.2f MiB",
+                        variant(i), data.nodes, data.conversionms, times[i], run.scenes[i].bytes/(1024.0*1024.0),
+                        run.scenes[i].trianglebytes/(1024.0*1024.0));
+                if(sceneformat(i) == CWBVH)
+                {
+                    referencebytes = (data.words[3] - data.words[2])*sizeof(uint);
+                    for(const auto &model : scene.benchmarkmeshes)
+                    {
+                        const auto &words = model->geometry.layouts[CWBVH].words;
+                        referencebytes += (words[3] - words[2])*sizeof(uint);
+                    }
+                }
+            }
+            if(referencebytes) conoutf("RT TinyBVH triangle stream %.2f MiB per CWBVH scene", referencebytes/(1024.0*1024.0));
             const auto total = bytes() + run.scenes[BINARY].bytes + run.scenes[CWBVH].bytes +
                                scene.rays.size()*sizeof(Ray) + run.result.size()*sizeof(Hit);
             conoutf("RT total GPU buffer allocation %.2f MiB (resident scene, comparison layouts, rays and results)", total/(1024.0*1024.0));
@@ -356,7 +400,7 @@ namespace renderer
 
         void pollbenchmark()
         {
-            if(!run.program) return;
+            if(!run.program.name) return;
             if(run.materials && (run.materialsrevision != materialgeneration() || !preparebindlessmaterials()))
             {
                 conoutf(CON_WARN, "Ray tracing material validation stopped because its material table changed");
@@ -370,7 +414,7 @@ namespace renderer
                 {
                     uint64_t start = profiling::queryresult(run.uploadqueries[2*i]);
                     uint64_t finish = profiling::queryresult(run.uploadqueries[2*i + 1]);
-                    if(finish >= start) conoutf("RT %s GPU upload interval %.3f ms", layouts[i], double(finish - start)*1e-6);
+                    if(finish >= start) conoutf("RT %s GPU upload interval %.3f ms", variant(i), double(finish - start)*1e-6);
                 }
                 run.uploadpending = false;
             }
@@ -394,8 +438,10 @@ namespace renderer
             run.mode = 0;
             if(++run.workload < RT_WORKLOADS) return;
             run.workload = 0;
-            if(++run.layout < LAYOUT_COUNT) return;
-            if(run.materials)
+            if(++run.slot < LAYOUT_COUNT) return;
+            if(run.edgecomparisonlayout >= 0)
+                conoutf("RT triangle representation comparison complete, %u vertex/edge disagreements", run.layoutmismatches);
+            else if(run.materials)
                 conoutf("RT material validation complete, %u layout disagreements, %u legacy acceptance disagreements, "
                         "%u cutout accepts and %u rejections",
                         run.layoutmismatches, run.acceptancemismatches, run.cutoutaccepted, run.cutoutrejected);
@@ -408,8 +454,9 @@ namespace renderer
 
         void cancelbenchmark()
         {
-            if(!run.program) return;
-            glDeleteProgram_(run.program);
+            if(!run.program.name) return;
+            if(run.program.name) glDeleteProgram_(run.program.name);
+            if(run.legacy.name) glDeleteProgram_(run.legacy.name);
             glDeleteBuffers_(2, run.buffers);
             glDeleteQueries_(2*SAMPLES + 1, run.queries);
             glDeleteQueries_(2*LAYOUT_COUNT, run.uploadqueries);
@@ -421,5 +468,8 @@ namespace renderer
         ICOMMAND(rtbenchmark, "", (), startbenchmark(false));
         ICOMMAND(rtvalidate, "", (), startbenchmark(true));
         ICOMMAND(rtvalidatematerials, "", (), startbenchmark(true, true));
+        ICOMMAND(rtbenchmarkedges, "i", (int *layout), startbenchmark(false, false, clamp(*layout, int(BINARY), int(CWBVH))));
+        ICOMMAND(rtvalidateedges, "ii", (int *layout, int *materials),
+                 startbenchmark(true, *materials != 0, clamp(*layout, int(BINARY), int(CWBVH))));
     }
 }

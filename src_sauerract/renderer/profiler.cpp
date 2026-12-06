@@ -17,7 +17,7 @@ namespace renderer
                 "World geometry / G-buffer", "Shadow maps", "Direct / deferred lighting", "Sky / atmosphere", "Radiance hints",
                 "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Water", "GPU particles", "Decals",
                 "Transparency", "Grass", "Lens flares", "Post-processing",
-                "Ray tracing upload", "Ray tracing surface queries", "Particles with ray queries",
+                "Ray tracing upload", "Ray tracing pack and upload submission (CPU)", "Ray tracing surface queries", "Particles with ray queries",
                 "Reflection trace + shading", "Reflection trace", "Reflection hit shading", "Checkerboard reconstruction",
                 "Reflection total (standard, temporal off)", "Reflection total (checkerboard, temporal off)",
                 "Reflection temporal accumulation", "Reflection total (standard, temporal on)", "Reflection total (checkerboard, temporal on)",

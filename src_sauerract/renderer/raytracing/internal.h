@@ -33,6 +33,18 @@ namespace renderer
             uint owner;
         };
 
+        struct GPUTriangle
+        {
+            vec a;
+            uint surface;
+            vec ab;
+            uint surfacedata;
+            vec ac;
+            uint owner;
+        };
+
+        void appendgputriangles(std::vector<GPUTriangle> &target, const std::vector<Triangle> &source, bool legacy = false);
+
         struct Shading
         {
             uint normals[3];
@@ -109,7 +121,7 @@ namespace renderer
             std::vector<std::shared_ptr<MeshData>> benchmarkmeshes;
             std::vector<Instance> benchmarkinstances;
             uint generation = 0;
-            int layout = BINARY;
+            int layout = BINARY, edgecomparisonlayout = -1;
             bool comparison = false, validate = false, comparematerials = false, canonical = false, deformable = false;
             double buildms = 0;
         };
@@ -167,7 +179,7 @@ namespace renderer
         {
             GLuint buffers[BUFFER_COUNT] = {};
             uint scenebase = 0;
-            size_t bytes = 0, packedbytes = 0, staticbytes = 0;
+            size_t bytes = 0, packedbytes = 0, staticbytes = 0, trianglebytes = 0;
             uint stackwords = 0;
         };
 
@@ -195,6 +207,7 @@ namespace renderer
         unsigned int traversalstackwords();
         size_t packedgeometrybytes();
         size_t staticgeometrybytes();
+        size_t trianglebufferbytes();
         bool arenasupported();
         void releasearena();
         void profilepending(uint dirty);
@@ -209,7 +222,7 @@ namespace renderer
         void packintersectionflags(const LayoutData &data, uint *leaves);
         void buildcomparison(Scene &scene);
         void bind(const Storage &storage, int scenelocation);
-        bool upload(const Scene &scene, int layout, Storage &target, double *elapsed = NULL);
+        bool upload(const Scene &scene, int layout, Storage &target, double &elapsed, const GLuint *timestamps, bool legacy);
         void release(Storage &storage);
         void setsurfacematerials(const std::vector<MaterialSource> &sources);
         size_t stageintersectionflags(const std::vector<MaterialSource> &sources);
@@ -229,11 +242,11 @@ namespace renderer
         void releasereflectionmaterials();
         void releasedebug();
 
-        void startbenchmark(bool validate, bool materials = false);
+        void startbenchmark(bool validate, bool materials = false, int edgecomparisonlayout = -1);
         void benchmarkready(Scene &scene);
         void pollbenchmark();
         void cancelbenchmark();
-        bool requestbenchmark(std::vector<Ray> &rays, bool validate, bool materials);
+        bool requestbenchmark(std::vector<Ray> &rays, bool validate, bool materials, int edgecomparisonlayout);
         bool benchmarkbusy();
     }
 }

@@ -10,8 +10,8 @@ namespace renderer
 {
     namespace raytracing
     {
-        static_assert(sizeof(Triangle) == 48 && offsetof(Triangle, surface) == 12 && offsetof(Triangle, surfacedata) == 28 &&
-                          offsetof(Triangle, owner) == 44, "Ray tracing triangle layout must match std430");
+        static_assert(sizeof(GPUTriangle) == 48 && offsetof(GPUTriangle, surface) == 12 && offsetof(GPUTriangle, surfacedata) == 28 &&
+                          offsetof(GPUTriangle, owner) == 44, "Ray tracing triangle layout must match std430");
 
         static Storage world;
         static int consumers;
@@ -30,6 +30,7 @@ namespace renderer
         static SDL_Thread *worker;
         static std::vector<Ray> comparisonrays;
         static bool comparisonvalidate, comparisonmaterials;
+        static int comparisonedgelayout = -1;
 
         static void invalidate();
         VARFP(rtbvhlayout, BINARY, CWBVH, CWBVH, invalidate());
@@ -56,8 +57,19 @@ namespace renderer
             storage = {};
         }
 
-        bool upload(const Scene &scene, int layout, Storage &target, double *elapsed)
+        void appendgputriangles(std::vector<GPUTriangle> &target, const std::vector<Triangle> &source, bool legacy)
         {
+            // The diagnostic upload places the original vertices in the same std430 lanes as the edges.
+            for(const Triangle &t : source)
+            {
+                const vec ab = legacy ? t.b : vec(t.b).sub(t.a), ac = legacy ? t.c : vec(t.c).sub(t.a);
+                target.push_back({ t.a, t.surface, ab, t.surfacedata, ac, t.owner });
+            }
+        }
+
+        bool upload(const Scene &scene, int layout, Storage &target, double &elapsed, const GLuint *timestamps, bool legacy)
+        {
+            const auto start = std::chrono::steady_clock::now();
             std::vector<uint> words;
             const auto appendlayout = [&](const LayoutData &data)
             {
@@ -66,14 +78,18 @@ namespace renderer
                 packintersectionflags(data, words.data() + base + data.words[2]);
             };
             appendlayout(scene.layouts[layout]);
-            std::vector<Triangle> triangles = scene.triangles;
+            size_t trianglecount = scene.triangles.size();
+            for(const auto &model : scene.benchmarkmeshes) trianglecount += model->geometry.triangles.size();
+            std::vector<GPUTriangle> triangles;
+            triangles.reserve(trianglecount);
+            appendgputriangles(triangles, scene.triangles, legacy);
             std::map<const MeshData *, std::array<uint, 2>> addresses;
             for(const auto &model : scene.benchmarkmeshes)
             {
                 const Scene &geometry = model->geometry;
                 addresses.emplace(model.get(), std::array<uint, 2>{ uint(words.size()), uint(triangles.size()) });
                 appendlayout(geometry.layouts[layout]);
-                triangles.insert(triangles.end(), geometry.triangles.begin(), geometry.triangles.end());
+                appendgputriangles(triangles, geometry.triangles, legacy);
             }
             std::vector<uint> records(SCENE_HEADER_WORDS, 0);
             const auto &root = scene.benchmarkroot.words;
@@ -92,14 +108,13 @@ namespace renderer
             }
             const uint scenebase = uint(words.size());
             words.insert(words.end(), records.begin(), records.end());
-            const size_t nodebytes = words.size()*sizeof(uint), trianglebytes = triangles.size()*sizeof(Triangle);
+            const size_t nodebytes = words.size()*sizeof(uint), trianglebytes = triangles.size()*sizeof(GPUTriangle);
             if(!nodebytes || !trianglebytes || nodebytes > size_t(blocklimit) || trianglebytes > size_t(blocklimit))
             {
                 conoutf(CON_WARN, "Ray tracing scene exceeds the shader storage block limit or is empty");
                 return false;
             }
 
-            const auto start = elapsed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
             GLint previous = 0;
             for(GLenum error; (error = glGetError()) != GL_NO_ERROR;)
             {
@@ -108,10 +123,12 @@ namespace renderer
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previous);
             Storage replacement;
             glGenBuffers_(BUFFER_COUNT, replacement.buffers);
+            glQueryCounter_(timestamps[0], GL_TIMESTAMP);
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, replacement.buffers[0]);
             glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(nodebytes), words.data(), GL_STATIC_DRAW);
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, replacement.buffers[1]);
             glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(trianglebytes), triangles.data(), GL_STATIC_DRAW);
+            glQueryCounter_(timestamps[1], GL_TIMESTAMP);
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(previous));
             if(glGetError() != GL_NO_ERROR)
             {
@@ -122,9 +139,10 @@ namespace renderer
             replacement.scenebase = scenebase;
             replacement.bytes = nodebytes + trianglebytes;
             replacement.packedbytes = replacement.bytes;
+            replacement.trianglebytes = trianglebytes;
             release(target);
             target = replacement;
-            if(elapsed) *elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             return true;
         }
 
@@ -202,12 +220,13 @@ namespace renderer
             return !comparisonrays.empty() || (job && job->comparison && !job->cancelled.load(std::memory_order_relaxed));
         }
 
-        bool requestbenchmark(std::vector<Ray> &rays, bool validate, bool materials)
+        bool requestbenchmark(std::vector<Ray> &rays, bool validate, bool materials, int edgecomparisonlayout)
         {
             if(!worldvalid || benchmarkbusy() || !supported()) return false;
             comparisonrays.swap(rays);
             comparisonvalidate = validate;
             comparisonmaterials = materials;
+            comparisonedgelayout = edgecomparisonlayout;
             return true;
         }
 
@@ -334,6 +353,7 @@ namespace renderer
                 job->comparison = true;
                 job->validate = comparisonvalidate;
                 job->comparematerials = comparisonmaterials;
+                job->edgecomparisonlayout = comparisonedgelayout;
                 job->rays.swap(comparisonrays);
                 if(comparisonmaterials)
                 {
@@ -473,6 +493,11 @@ namespace renderer
         size_t staticgeometrybytes()
         {
             return world.staticbytes;
+        }
+
+        size_t trianglebufferbytes()
+        {
+            return world.trianglebytes;
         }
 
         void bindscene(int scenelocation)

@@ -191,10 +191,13 @@ namespace renderer
                 }
                 if(!write(storage, 0, allocation.nodes, nodes, split*sizeof(uint), limit, uploaded)) return false;
             }
-            return (allocation.shading.bytes ||
-                    write(storage, 0, allocation.shading, words.data() + split, shading*sizeof(uint), limit, uploaded)) &&
-                   (allocation.triangles.bytes ||
-                    write(storage, 1, allocation.triangles, geometry.triangles.data(), geometry.triangles.size()*sizeof(Triangle), limit, uploaded));
+            if(!allocation.shading.bytes &&
+               !write(storage, 0, allocation.shading, words.data() + split, shading*sizeof(uint), limit, uploaded)) return false;
+            if(allocation.triangles.bytes) return true;
+            std::vector<GPUTriangle> triangles;
+            triangles.reserve(geometry.triangles.size());
+            appendgputriangles(triangles, geometry.triangles);
+            return write(storage, 1, allocation.triangles, triangles.data(), triangles.size()*sizeof(GPUTriangle), limit, uploaded);
         }
 
         bool uploadintersectionflags(const Storage &storage)
@@ -298,7 +301,7 @@ namespace renderer
                 if(old != allocations.end()) allocation = old->second;
                 else success = uploadmesh(update, target, mesh, allocation, limit, uploaded);
                 records[2] = uint(allocation.nodes.offset/sizeof(uint));
-                records[3] = uint(allocation.triangles.offset/sizeof(Triangle));
+                records[3] = uint(allocation.triangles.offset/sizeof(GPUTriangle));
                 records[4] = uint(allocation.shading.offset/sizeof(uint));
                 records[5] = records[4] + mesh.owneroffset - words[3];
                 records[6] = mesh.mask;
@@ -325,7 +328,7 @@ namespace renderer
                 const Allocation &allocation = found.first->second;
                 records[1] |= instance.mask;
                 appendinstance(records, instance, uint(allocation.nodes.offset/sizeof(uint)),
-                               uint(allocation.triangles.offset/sizeof(Triangle)), uint(allocation.shading.offset/sizeof(uint)));
+                               uint(allocation.triangles.offset/sizeof(GPUTriangle)), uint(allocation.shading.offset/sizeof(uint)));
             }
             if(success && newroot && !tree.data.words.empty())
             {
@@ -353,6 +356,7 @@ namespace renderer
                 target.bytes = descriptor.bytes ? arenas[0].capacity + arenas[1].capacity : 0;
                 target.packedbytes = 0;
                 target.staticbytes = staticbytes;
+                target.trianglebytes = arenas[1].capacity;
                 for(const auto &buffer : after) for(const auto &entry : buffer) target.packedbytes += entry.second.bytes;
                 const uint dynamicwords = records[1] ? 2*(tree.data.words[0] >> RT_DEPTH_SHIFT) + blaswords : 0;
                 target.stackwords = max(staticwords, dynamicwords);

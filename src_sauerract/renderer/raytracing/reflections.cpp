@@ -1073,8 +1073,9 @@ namespace renderer
             static string summary;
             const auto perquery = [&](Counter counter) { return double(worktotal(state, counter))/state.counts[BVH_RAYS]; };
             formatstring(summary, "Per query: Static %.1f  TLAS %.1f  BLAS %.1f  Entries %.1f  Transforms %.1f  Bounds %.1f  Triangles %.1f"
-                         "  Stack %u/%u words  Overflows %llu", perquery(STATIC_NODES), perquery(TLAS_NODES), perquery(BLAS_NODES),
-                         perquery(BLAS_ENTRIES), perquery(BLAS_TRANSFORMS), perquery(BOUNDS_TESTS), perquery(TRIANGLE_TESTS),
+                         "  Triangle tests in sample %llu  Stack %u/%u words  Overflows %llu", perquery(STATIC_NODES), perquery(TLAS_NODES),
+                         perquery(BLAS_NODES), perquery(BLAS_ENTRIES), perquery(BLAS_TRANSFORMS), perquery(BOUNDS_TESTS), perquery(TRIANGLE_TESTS),
+                         static_cast<unsigned long long>(worktotal(state, TRIANGLE_TESTS)),
                          state.counts[STACK_PEAK], stackcapacity[state.presentedvariant],
                          static_cast<unsigned long long>(worktotal(state, STACK_OVERFLOWS)));
             return summary;

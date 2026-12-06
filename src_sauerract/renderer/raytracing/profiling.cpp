@@ -79,18 +79,22 @@ namespace renderer
             }
             if(uploaded)
             {
+                using namespace profiling;
                 stats.uploaded = uploaded;
                 stats.uploadms = uploadms;
+                record(track(RT_UPLOAD_CPU), RT_UPLOAD_CPU, uploadms);
             }
         }
 
         const char *profilesummary()
         {
             static string summary;
-            formatstring(summary, "RT  %u dynamic BLAS  %u instances  %u dirty  static %llu tris / %.2f MiB  dynamic %llu tris / %.2f MiB",
+            formatstring(summary, "RT  %u dynamic BLAS  %u instances  %u dirty  static %llu tris / %.2f MiB  dynamic %llu tris / %.2f MiB"
+                         "  triangle SSBO %.2f MiB",
                          stats.meshes, stats.instances, stats.dirty,
                          static_cast<unsigned long long>(stats.statictriangles), double(stats.staticbytes)/(1024*1024),
-                         static_cast<unsigned long long>(stats.dynamictriangles), double(stats.dynamicbytes)/(1024*1024));
+                         static_cast<unsigned long long>(stats.dynamictriangles), double(stats.dynamicbytes)/(1024*1024),
+                         double(trianglebufferbytes())/(1024*1024));
             return summary;
         }
 
