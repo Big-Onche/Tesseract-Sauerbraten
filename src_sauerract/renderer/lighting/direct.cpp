@@ -111,6 +111,7 @@ namespace renderer
             LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
             LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
             LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
+            bindsamplingparams();
             if(layout.mode == RESOLVE) LOCALPARAMI(physicalSamples, samplecount);
             if(layout.mode == MASKED_SAMPLES)
             {

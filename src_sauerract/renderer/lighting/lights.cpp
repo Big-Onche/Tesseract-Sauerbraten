@@ -130,7 +130,7 @@ namespace renderer
             void setlocalrange(GPULight &light, const vec &position, float range)
             {
                 setvalues(light.positionRange, position, range);
-                if(light.metadata[1] == POINT || light.metadata[1] == SPOT) light.shapeInner[2] = range > 0 ? 1.0f/max(range*range, 1e-8f) : 0.0f;
+                light.shapeInner[2] = range > 0 ? 1.0f/max(range*range, 1e-8f) : 0.0f;
             }
 
             GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity)
@@ -139,7 +139,8 @@ namespace renderer
                 light.metadata[0] = id;
                 light.metadata[1] = type;
                 light.metadata[2] = flags;
-                setvalues(light.colorIntensity, color, legacyintensity(type, intensity));
+                const LightType intensitytype = (flags & DELTA) && type != SUN ? POINT : type;
+                setvalues(light.colorIntensity, color, legacyintensity(intensitytype, intensity));
                 light.orientation[3] = 1;
                 return light;
             }
@@ -187,7 +188,9 @@ namespace renderer
                 if(!(e.flags & EF_NOVIS)) properties |= VISIBLE;
                 const float range = max(float(e.attr1), 0.0f);
                 const vec color = vec(e.attr2, e.attr3, e.attr4).max(0).div(255);
-                GPULight primary = makelight(id, type, properties, color, state.intensity);
+                const bool sized = type == RECTANGLE ? e.emitter.width > 0 && e.emitter.height > 0 :
+                                   (type == SPHERE || type == DISK || type == CAPSULE) && e.emitter.radius > 0;
+                GPULight primary = makelight(id, type, properties | (sized ? 0u : uint32_t(DELTA)), color, state.intensity);
                 setlocalrange(primary, state.o, range);
                 const bool hassecondary = e.secondary.radius > 0;
                 if(hassecondary) primary.metadata[2] |= HAS_SECONDARY;
@@ -276,6 +279,9 @@ namespace renderer
                     GPULight sun = makelight(SUN_ID, SUN, flags, getdirectionallightcolor().tocolor(), intensity);
                     setvalues(sun.directionOuter, getdirectionallightdir());
                     sun.shapeInner[2] = 0.5f*(moonlight.iszero() ? atmosundisksize : atmomoonsize)*RAD;
+                    const float halfsine = sinf(0.5f*sun.shapeInner[2]);
+                    sun.shapeInner[0] = 2.0f*halfsine*halfsine; // 1 - cos(radius), without cancellation for small disks.
+                    if(sun.shapeInner[0] <= 0.0f) sun.metadata[2] |= DELTA;
                     staticlights.write(slot++, sun);
                 }
 
@@ -297,7 +303,8 @@ namespace renderer
                 const vec ambient = skylight::ambientcolor();
                 if(hasskybox() || !ambient.iszero())
                 {
-                    GPULight sky = makelight(SKY_ID, SKY, VISIBLE | (cube ? uint32_t(ENABLED) : 0u), skyboxcolour.tocolor(), skyboxoverbright);
+                    const uint32_t flags = VISIBLE | SHADOW | DYNAMIC_SHADOW | (cube ? uint32_t(ENABLED) : 0u);
+                    GPULight sky = makelight(SKY_ID, SKY, flags, skyboxcolour.tocolor(), skyboxoverbright);
                     setvalues(sky.directionOuter, ambient);
                     sky.shapeInner[0] = skyboxoverbrightmin;
                     sky.shapeInner[1] = skyboxoverbrightthreshold;
@@ -374,7 +381,7 @@ namespace renderer
         void adddynamiclight(uint32_t id, const vec &position, float range, const vec &color, const vec &direction, int spot, int flags)
         {
             const vec tint = vec(color).max(0);
-            GPULight light = makelight(id, spot > 0 ? SPOT : POINT, legacyflags(flags) | DYNAMIC | VISIBLE, tint, 1);
+            GPULight light = makelight(id, spot > 0 ? SPOT : POINT, legacyflags(flags) | DYNAMIC | VISIBLE | DELTA, tint, 1);
             setlocalrange(light, position, max(range, 0.0f));
             if(range > 0 && !tint.iszero()) light.metadata[2] |= ENABLED;
             if(spot > 0) setcone(light, direction, spot);
