@@ -123,6 +123,7 @@ CLIENT_OBJS= \
 	renderer/bloom.o \
 	renderer/hmm.o \
 	renderer/impactfx.o \
+	renderer/lighting/lighting.o \
 	renderer/raytracing/raytracing.o \
 	renderer/raytracing/bvh.o \
 	renderer/raytracing/blas.o \
@@ -552,12 +553,14 @@ renderer/impactfx.o: engine/world.h engine/octa.h engine/light.h engine/texture.
 engine/main.o engine/rendergl.o engine/renderlights.o engine/renderparticles.o engine/shader.o engine/world.o engine/worldio.o \
 engine/aa.o engine/clouds.o engine/grass.o engine/lensflare.o engine/rendergl.o engine/renderlights.o engine/renderva.o \
 engine/shader.o engine/stain.o engine/water.o renderer/bloom.o renderer/cortao.o renderer/hmm.o renderer/profiler.o \
-renderer/tonemap.o renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): \
+renderer/tonemap.o renderer/volumetrics.o $(filter renderer/particles/% renderer/raytracing/%,$(CLIENT_OBJS)): \
     renderer/profiler.h
 
 renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): renderer/particles/particles.h
 engine/main.o engine/octarender.o engine/world.o engine/rendergl.o engine/rendermodel.o \
 $(filter renderer/raytracing/% renderer/particles/%,$(CLIENT_OBJS)): renderer/raytracing/raytracing.h
+engine/main.o engine/rendergl.o engine/renderlights.o engine/shader.o engine/world.o renderer/lighting/lighting.o: renderer/lighting/lighting.h
+renderer/lighting/lighting.o: renderer/hdr.h renderer/profiler.h renderer/raytracing/raytracing.h renderer/renderer.h
 $(filter renderer/raytracing/%,$(CLIENT_OBJS)): renderer/raytracing/internal.h
 renderer/raytracing/bvh.o: $(wildcard ../tinybvh/tiny_bvh*.h thirdparty/tinybvh/tiny_bvh*.h)
 ifeq ($(PLATFORM),LINUX)

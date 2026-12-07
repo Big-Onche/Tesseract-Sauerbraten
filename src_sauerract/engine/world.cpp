@@ -1,6 +1,7 @@
 // world.cpp: core map management stuff
 
 #include "engine.h"
+#include "../renderer/lighting/lighting.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/skylight.h"
 #include "../renderer/raytracing/raytracing.h"
@@ -1480,6 +1481,7 @@ void splitocta(cube *c, int size)
 
 void resetmap()
 {
+    renderer::lighting::mapunloaded();
     renderer::raytracing::mapchanged();
     clearoverrides();
     clearmapsounds();
@@ -1509,6 +1511,7 @@ void resetmap()
 void startmap(const char *name)
 {
     game::startmap(name);
+    renderer::lighting::maploaded();
 }
 
 bool emptymap(int scale, bool force, const char *mname, bool usecfg)    // main empty world creation routine

@@ -2,6 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/lighting/lighting.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/profiler.h"
 #include "../renderer/raytracing/raytracing.h"
@@ -2594,6 +2595,7 @@ void gl_drawview()
 {
     GLuint scalefbo = shouldscale();
     if(scalefbo) { vieww = gw; viewh = gh; }
+    renderer::lighting::beginview(msaasamples, msaalight != 0);
 
     float fogmargin = 1 + WATER_AMPLITUDE + nearplane;
     int fogmat = lookupmaterial(vec(camera1->o.x, camera1->o.y, camera1->o.z - fogmargin))&(MATF_VOLUME|MATF_INDEX), abovemat = MAT_AIR;

@@ -1,6 +1,7 @@
 // shader.cpp: OpenGL GLSL shader management
 
 #include "engine.h"
+#include "../renderer/lighting/lighting.h"
 #include "../renderer/profiler.h"
 #include "../renderer/particles/particles.h"
 
@@ -1592,6 +1593,7 @@ ICOMMAND(setpostfx, "sffff", (char *name, float *x, float *y, float *z, float *w
 
 void cleanupshaders()
 {
+    renderer::lighting::cleanup();
     renderer::particles::cleanup();
     cleanuppostfx(true);
 

@@ -441,6 +441,7 @@
     <ClInclude Include="..\renderer\skylight.h" />
     <ClInclude Include="..\renderer\hmm.h" />
     <ClInclude Include="..\renderer\impactfx.h" />
+    <ClInclude Include="..\renderer\lighting\lighting.h" />
     <ClInclude Include="..\renderer\raytracing\raytracing.h" />
     <ClInclude Include="..\renderer\raytracing\internal.h" />
     <ClInclude Include="..\renderer\profiler.h" />
@@ -846,6 +847,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\renderer\particles\profiler.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\lighting.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\renderer\raytracing\raytracing.cpp">

@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "../renderer/profiler.h"
 #include "../renderer/hmm.h"
+#include "../renderer/lighting/lighting.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/cortao.h"
 #include "../renderer/raytracing/raytracing.h"
@@ -5392,7 +5393,7 @@ void preparegbuffer(bool depthclear)
         maskgbuffer("cn");
     }
     else maskgbuffer("cnd");
-    const bool clearcolor = gcolorclear || clearreflectioninputs;
+    const bool clearcolor = gcolorclear || clearreflectioninputs || renderer::lighting::physical();
     if(clearcolor) glClearColor(0, 0, 0, 0);
     const bool clearstencil = depthclear && ghasstencil && (!msaasamples || msaalight || ghasstencil > 1);
     glClear((depthclear ? GL_DEPTH_BUFFER_BIT : 0) | (clearcolor ? GL_COLOR_BUFFER_BIT : 0) | (clearstencil ? GL_STENCIL_BUFFER_BIT : 0));
@@ -5579,7 +5580,13 @@ void shadegbuffer()
 
     shadesky();
 
-    if(msaasamples && (msaalight || !drawtex))
+    if(renderer::lighting::physical())
+    {
+        const bool shareddepth = !gdepthformat && (!msaasamples || msaalight);
+        renderer::lighting::shadeopaque({ msaasamples ? mscolortex : gcolortex, msaasamples ? msnormaltex : gnormaltex,
+                                          msaasamples ? msdepthtex : gdepthtex, shareddepth, ghasstencil > 1 });
+    }
+    else if(msaasamples && (msaalight || !drawtex))
     {
         if((ghasstencil && msaaedgedetect) || msaalight==2) loopi(2) renderlights(-1, -1, 1, 1, NULL, 0, i+1);
         else renderlights(-1, -1, 1, 1, NULL, 0, drawtex ? -1 : 3);

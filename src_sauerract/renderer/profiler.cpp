@@ -14,7 +14,8 @@ namespace renderer
 
             const char *const labels[] =
             {
-                "World geometry / G-buffer", "Shadow maps", "Direct / deferred lighting", "Sky / atmosphere", "Radiance hints",
+                "World geometry / G-buffer", "Shadow maps", "Legacy direct / deferred lighting", "Physical opaque lighting",
+                "Sky / atmosphere", "Radiance hints",
                 "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Water", "GPU particles", "Decals",
                 "Transparency", "Grass", "Lens flares", "Post-processing",
                 "Ray tracing upload", "Ray tracing pack and upload submission (CPU)", "Ray tracing surface queries", "Particles with ray queries",
@@ -330,8 +331,9 @@ namespace renderer
             if(const char *material = raytracing::reflectionmaterialprofile()) conoutf("%s", material);
 
             bool reported = false;
-            for(int i = RT_UPLOAD; i < FRAME; ++i)
+            for(int i = LIGHTING; i < FRAME; ++i)
             {
+                if(i > PHYSICAL_LIGHTING && i < RT_UPLOAD) continue;
                 const Summary &row = summaries[i];
                 if(!row.count) continue;
                 const char *format = "%.2f";
@@ -349,7 +351,7 @@ namespace renderer
                 conoutf("%s  AVG %s  P95 %s  P99 %s", labels[i], average, p95, p99);
                 reported = true;
             }
-            if(!reported) conoutf("No RT profiling samples available");
+            if(!reported) conoutf("No lighting or RT profiling samples available");
         });
 
         void draw(int width, int height, float scale)

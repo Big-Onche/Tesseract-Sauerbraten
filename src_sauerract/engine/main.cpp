@@ -2,6 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/lighting/lighting.h"
 #include "../renderer/raytracing/raytracing.h"
 #include "../renderer/particles/particles.h"
 
@@ -23,6 +24,7 @@ void cleanup()
     cleargamma();
     renderer::hmm::cleanupgpu();
     renderer::particles::cleanup();
+    renderer::lighting::cleanup();
     renderer::raytracing::cleanup();
     freeocta(worldroot);
     UI::cleanup();
