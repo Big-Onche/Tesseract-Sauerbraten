@@ -26,6 +26,7 @@ void cleanup()
     renderer::particles::cleanup();
     renderer::lighting::cleanup();
     renderer::raytracing::cleanup();
+    cleanupshadercompiler();
     freeocta(worldroot);
     UI::cleanup();
     extern void clear_command(); clear_command();

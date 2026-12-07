@@ -30,7 +30,7 @@ namespace renderer
             }
 
             Shader *loadvisibilityshader(const DirectLayout &layout, int flavor, int mode, int sundebug, int pointdebug,
-                                         bool hmmreceiver, int coverageSlots)
+                                         bool hmmreceiver, int coverageSlots, bool &pending)
             {
                 if(!(failedlayout == layout))
                 {
@@ -42,12 +42,11 @@ namespace renderer
                 if(failed & (1u << variant)) return nullptr;
                 defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat,
                                 int(layout.packednormal), variant, sundebug, coverageSlots, pointdebug, hmmreceiver ? "_hmm" : "");
-                Shader *shader = generateshader(name, "physicallightshader %s %d %d %d %d %d %d %d %d %d", name, layout.mode,
-                                                int(layout.packednormal), flavor, mode <= 2 ? mode : 0, sundebug, int(mode != 0),
-                                                int(hmmreceiver), coverageSlots, pointdebug);
-                if(shader && shader != nullshader) return shader;
-                failed |= 1u << variant;
-                return nullptr;
+                Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d", name, layout.mode,
+                                             int(layout.packednormal), flavor, mode <= 2 ? mode : 0, sundebug, int(mode != 0),
+                                             int(hmmreceiver), coverageSlots, pointdebug);
+                if(!shader && !pending) failed |= 1u << variant;
+                return shader;
             }
         }
 
@@ -110,12 +109,14 @@ namespace renderer
             const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : coverageunits;
             if(units < coverageSlots + 4 + int(hmmreceiver) || combined < int(coverageunit) + coverageSlots) coverage = -1;
             const int shaderMode = min(mode, 3);
+            bool pending = false;
             if(coverage >= 0)
-                shader = loadvisibilityshader(layout, statistics ? 4 : 2, shaderMode, sundebug, pointdebug, hmmreceiver, coverageSlots);
+                shader = loadvisibilityshader(layout, statistics ? 4 : 2, shaderMode, sundebug, pointdebug, hmmreceiver, coverageSlots, pending);
+            if(pending) return;
             if(!shader)
             {
                 coverage = -1;
-                shader = loadvisibilityshader(layout, statistics ? 3 : 1, shaderMode, sundebug, pointdebug, hmmreceiver, 0);
+                shader = loadvisibilityshader(layout, statistics ? 3 : 1, shaderMode, sundebug, pointdebug, hmmreceiver, 0, pending);
             }
             if(!shader) return;
 

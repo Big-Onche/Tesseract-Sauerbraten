@@ -5,6 +5,16 @@
 #include "../renderer/profiler.h"
 #include "../renderer/particles/particles.h"
 
+#include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 Shader *Shader::lastshader = NULL;
 
 Shader *nullshader = NULL, *hudshader = NULL, *hudtextshader = NULL, *hudnotextureshader = NULL, *nocolorshader = NULL, *foggedshader = NULL, *foggednotextureshader = NULL, *ldrshader = NULL, *ldrnotextureshader = NULL, *stdworldshader = NULL;
@@ -79,103 +89,492 @@ Shader *generateshader(const char *name, const char *fmt, ...)
     return s;
 }
 
-static void showglslinfo(GLenum type, GLuint obj, const char *name, const char **parts = NULL, int numparts = 0)
+VARP(shadercache, 0, 1, 1);
+
+namespace
 {
-    GLint length = 0;
-    if(type) glGetShaderiv_(obj, GL_INFO_LOG_LENGTH, &length);
-    else glGetProgramiv_(obj, GL_INFO_LOG_LENGTH, &length);
-    if(length > 1)
+    struct ProgramStage
     {
-        const char *stage = type == GL_VERTEX_SHADER ? "VS" : type == GL_FRAGMENT_SHADER ? "FS" : type == GL_COMPUTE_SHADER ? "CS" : "PROG";
-        conoutf(CON_ERROR, "GLSL ERROR (%s:%s)", stage, name);
-        FILE *l = getlogfile();
-        if(l)
-        {
-            GLchar *log = new GLchar[length];
-            if(type) glGetShaderInfoLog_(obj, length, &length, log);
-            else glGetProgramInfoLog_(obj, length, &length, log);
-            fprintf(l, "%s\n", log);
-            bool partlines = log[0] != '0';
-            int line = 0;
-            loopi(numparts)
-            {
-                const char *part = parts[i];
-                int startline = line;
-                while(*part)
-                {
-                    const char *next = strchr(part, '\n');
-                    if(++line > 1000) goto done;
-                    if(partlines) fprintf(l, "%d(%d): ", i, line - startline); else fprintf(l, "%d: ", line);
-                    fwrite(part, 1, next ? next - part + 1 : strlen(part), l);
-                    if(!next) { fputc('\n', l); break; }
-                    part = next + 1;
-                }
-            }
-        done:
-            delete[] log;
-        }
+        GLenum type;
+        std::string source;
+    };
+
+    struct ProgramBinding
+    {
+        std::string name;
+        int location, index; // Negative index denotes a vertex attribute.
+    };
+
+    struct ProgramJob
+    {
+        std::string name, cachepath, log;
+        std::vector<ProgramStage> stages;
+        std::vector<ProgramBinding> bindings;
+        GLuint program = 0;
+        Uint32 started = 0, elapsed = 0;
+        bool done = false, cached = false, canceled = false;
+    };
+
+    using ProgramRequest = std::shared_ptr<ProgramJob>;
+
+    struct CompiledStage
+    {
+        ProgramStage stage;
+        GLuint object;
+    };
+
+    struct ShaderCompiler
+    {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::deque<ProgramRequest> waiting;
+        std::list<CompiledStage> stages;
+        SDL_Window *window = nullptr;
+        SDL_GLContext context = nullptr;
+        SDL_Thread *thread = nullptr;
+        bool attempted = false, initialized = false, ready = false, stopping = false;
+        PFNGLGETPROGRAMBINARYPROC getbinary = nullptr;
+        PFNGLPROGRAMBINARYPROC loadbinary = nullptr;
+        PFNGLPROGRAMPARAMETERIPROC programparameter = nullptr;
+        PFNGLDETACHSHADERPROC detachshader = nullptr;
+        std::vector<GLint> binaryformats;
+        std::string identity;
+    } compiler;
+
+    struct ShaderCompilerStats
+    {
+        unsigned int submitted = 0, cachehits = 0, compiled = 0, failed = 0, foreground = 0;
+    } compilerstats;
+
+    std::unordered_map<std::string, ProgramRequest> pendingshaders;
+    std::unordered_map<uint, ProgramRequest> pendingcompute;
+    uint nextcompute;
+    const char *queuename;
+
+    constexpr uint32_t binarymagic = 0x53474331u;
+    constexpr uint32_t maxbinarysize = 64u*1024u*1024u;
+
+    // Cache programs within a driver and shader ABI. Lengths delimit each input to avoid ambiguous concatenation.
+    void cachefield(std::string &key, const std::string &field)
+    {
+        key += std::to_string(field.size());
+        key += ':';
+        key += field;
     }
-}
 
-static GLuint compilerawstage(GLenum stage, const char *name, const char **sources, int numsources)
-{
-    GLuint shader = glCreateShader_(stage);
-    if(!shader) return 0;
-    glShaderSource_(shader, numsources, sources, NULL);
-    glCompileShader_(shader);
-    GLint compiled = GL_FALSE;
-    glGetShaderiv_(shader, GL_COMPILE_STATUS, &compiled);
-    if(compiled) return shader;
-    showglslinfo(stage, shader, name, sources, numsources);
-    glDeleteShader_(shader);
-    return 0;
-}
-
-static GLuint linkrawprogram(const char *name, GLuint first, GLuint second = 0)
-{
-    GLuint program = glCreateProgram_();
-    if(program)
+    std::string programcachepath(const ProgramJob &job)
     {
-        glAttachShader_(program, first);
-        if(second) glAttachShader_(program, second);
-        glLinkProgram_(program);
+        if(!shadercache || !compiler.loadbinary) return {};
+        std::string key = compiler.identity;
+        for(const ProgramStage &stage : job.stages)
+        {
+            cachefield(key, std::to_string(stage.type));
+            cachefield(key, stage.source);
+        }
+        cachefield(key, "bindings");
+        for(const ProgramBinding &binding : job.bindings)
+        {
+            cachefield(key, binding.name);
+            cachefield(key, std::to_string(binding.location));
+            cachefield(key, std::to_string(binding.index));
+        }
+        char digest[49];
+        if(!hashstring(key.c_str(), digest, sizeof(digest))) return {};
+        defformatstring(file, "sauerract/cache/shaders/%s.bin", digest);
+        path(file);
+        const char *resolved = findfile(file, "wb");
+        if(strcmp(resolved, file)) return resolved;
+        char *preferences = SDL_GetPrefPath("Sauerract", "Sauerract");
+        if(!preferences) return {};
+        std::string result = std::string(preferences) + "shader-" + digest + ".bin";
+        SDL_free(preferences);
+        return result;
+    }
+
+    GLuint readprogrambinary(const std::string &path)
+    {
+        if(path.empty()) return 0;
+        FILE *file = fopen(path.c_str(), "rb");
+        if(!file) return 0;
+        uint32_t header[3] = {};
+        bool valid = fread(header, sizeof(uint32_t), 3, file) == 3 && header[0] == binarymagic &&
+                     header[2] > 0 && header[2] <= maxbinarysize &&
+                     std::find(compiler.binaryformats.begin(), compiler.binaryformats.end(), GLint(header[1])) != compiler.binaryformats.end();
+        std::vector<char> binary;
+        if(valid)
+        {
+            binary.resize(header[2]);
+            valid = fread(binary.data(), 1, binary.size(), file) == binary.size() && fgetc(file) == EOF;
+        }
+        fclose(file);
+        if(!valid) return 0;
+
+        GLuint program = glCreateProgram_();
+        if(!program) return 0;
+        compiler.loadbinary(program, header[1], binary.data(), GLsizei(binary.size()));
         GLint linked = GL_FALSE;
         glGetProgramiv_(program, GL_LINK_STATUS, &linked);
-        if(!linked)
-        {
-            showglslinfo(0, program, name);
-            glDeleteProgram_(program);
-            program = 0;
-        }
+        if(linked) return program;
+        glDeleteProgram_(program);
+        return 0;
     }
-    return program;
+
+    void writeprogrambinary(const std::string &path, GLuint program)
+    {
+        if(path.empty()) return;
+        GLint length = 0;
+        glGetProgramiv_(program, GL_PROGRAM_BINARY_LENGTH, &length);
+        if(length <= 0 || uint32_t(length) > maxbinarysize) return;
+        std::vector<char> binary(length);
+        GLenum format = 0;
+        GLsizei written = 0;
+        compiler.getbinary(program, length, &written, &format, binary.data());
+        if(written <= 0 || written > length) return;
+
+        std::string temporary = path + "." + std::to_string(SDL_GetPerformanceCounter()) + "." +
+                                std::to_string(SDL_ThreadID()) + ".tmp";
+        FILE *file = fopen(temporary.c_str(), "wb");
+        if(!file) return;
+        const uint32_t header[] = { binarymagic, uint32_t(format), uint32_t(written) };
+        bool success = fwrite(header, sizeof(uint32_t), 3, file) == 3 &&
+                       fwrite(binary.data(), 1, written, file) == size_t(written);
+        success = fclose(file) == 0 && success;
+#ifdef WIN32
+        if(success && MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
+#else
+        if(success && rename(temporary.c_str(), path.c_str()) == 0) return;
+#endif
+        remove(temporary.c_str());
+    }
+
+    void captureprogramlog(ProgramJob &job, GLuint object, GLenum stage)
+    {
+        GLint length = 0;
+        if(stage) glGetShaderiv_(object, GL_INFO_LOG_LENGTH, &length);
+        else glGetProgramiv_(object, GL_INFO_LOG_LENGTH, &length);
+        if(length <= 1) return;
+        std::vector<char> buffer(length);
+        if(stage) glGetShaderInfoLog_(object, length, nullptr, buffer.data());
+        else glGetProgramInfoLog_(object, length, nullptr, buffer.data());
+        job.log += buffer.data();
+        job.log += '\n';
+    }
+
+    GLuint compileprogramstage(ProgramJob &job, const ProgramStage &stage)
+    {
+        for(auto it = compiler.stages.begin(); it != compiler.stages.end(); ++it)
+        {
+            if(it->stage.type != stage.type || it->stage.source != stage.source) continue;
+            compiler.stages.splice(compiler.stages.begin(), compiler.stages, it);
+            return compiler.stages.front().object;
+        }
+
+        GLuint object = glCreateShader_(stage.type);
+        if(!object) return 0;
+        const char *source = stage.source.c_str();
+        glShaderSource_(object, 1, &source, nullptr);
+        glCompileShader_(object);
+        GLint success = GL_FALSE;
+        glGetShaderiv_(object, GL_COMPILE_STATUS, &success);
+        if(!success)
+        {
+            captureprogramlog(job, object, stage.type);
+            job.log += stage.source;
+            glDeleteShader_(object);
+            return 0;
+        }
+        compiler.stages.push_front({ stage, object });
+        return object;
+    }
+
+    void compileprogramjob(ProgramJob &job)
+    {
+        job.program = readprogrambinary(job.cachepath);
+        job.cached = job.program != 0;
+        if(job.cached) return;
+
+        GLuint program = glCreateProgram_();
+        if(!program) return;
+        if(!job.cachepath.empty()) compiler.programparameter(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+        bool success = true;
+        GLuint attached[2];
+        int count = 0;
+        for(const ProgramStage &stage : job.stages)
+        {
+            GLuint object = compileprogramstage(job, stage);
+            if(!object) { success = false; break; }
+            glAttachShader_(program, object);
+            attached[count++] = object;
+        }
+        if(success)
+        {
+            for(const ProgramBinding &binding : job.bindings)
+            {
+                if(binding.index < 0) glBindAttribLocation_(program, binding.location, binding.name.c_str());
+                else if(binding.index == 0) glBindFragDataLocation_(program, binding.location, binding.name.c_str());
+                else glBindFragDataLocationIndexed_(program, binding.location, binding.index, binding.name.c_str());
+            }
+            glLinkProgram_(program);
+            GLint linked = GL_FALSE;
+            glGetProgramiv_(program, GL_LINK_STATUS, &linked);
+            success = linked;
+            if(!success) captureprogramlog(job, program, 0);
+        }
+        while(compiler.stages.size() > 64)
+        {
+            glDeleteShader_(compiler.stages.back().object);
+            compiler.stages.pop_back();
+        }
+        if(!success) { glDeleteProgram_(program); return; }
+
+        if(compiler.detachshader) loopi(count) compiler.detachshader(program, attached[i]);
+        job.program = program;
+        writeprogrambinary(job.cachepath, job.program);
+    }
+
+    int SDLCALL shadersworker(void *)
+    {
+        const bool current = SDL_GL_MakeCurrent(compiler.window, compiler.context) == 0;
+        std::unique_lock<std::mutex> lock(compiler.mutex);
+        compiler.ready = current;
+        compiler.initialized = true;
+        compiler.changed.notify_all();
+        if(!current) return 0;
+
+        for(;;)
+        {
+            compiler.changed.wait(lock, [] { return compiler.stopping || !compiler.waiting.empty(); });
+            if(compiler.stopping) break;
+            ProgramRequest job = compiler.waiting.front();
+            compiler.waiting.pop_front();
+            if(job->canceled) continue;
+            lock.unlock();
+            compileprogramjob(*job);
+            if(job->program) glFinish(); // Publish the shared object after worker-context compilation and linking.
+            lock.lock();
+            if(job->canceled && job->program)
+            {
+                glDeleteProgram_(job->program);
+                job->program = 0;
+            }
+            job->elapsed = SDL_GetTicks() - job->started;
+            job->done = true;
+            compiler.changed.notify_all();
+        }
+        for(const CompiledStage &entry : compiler.stages) glDeleteShader_(entry.object);
+        compiler.stages.clear();
+        lock.unlock();
+        SDL_GL_MakeCurrent(compiler.window, nullptr);
+        return 0;
+    }
+
+    bool initshadercompiler()
+    {
+        if(compiler.attempted) return compiler.ready;
+        compiler.attempted = true;
+        if(glversion >= 410 || SDL_GL_ExtensionSupported("GL_ARB_get_program_binary"))
+        {
+            compiler.getbinary = reinterpret_cast<PFNGLGETPROGRAMBINARYPROC>(SDL_GL_GetProcAddress("glGetProgramBinary"));
+            compiler.loadbinary = reinterpret_cast<PFNGLPROGRAMBINARYPROC>(SDL_GL_GetProcAddress("glProgramBinary"));
+            compiler.programparameter = reinterpret_cast<PFNGLPROGRAMPARAMETERIPROC>(SDL_GL_GetProcAddress("glProgramParameteri"));
+            GLint formats = 0;
+            glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+            if(!compiler.getbinary || !compiler.programparameter || formats <= 0) compiler.loadbinary = nullptr;
+            if(compiler.loadbinary)
+            {
+                compiler.binaryformats.resize(formats);
+                glGetIntegerv(GL_PROGRAM_BINARY_FORMATS, compiler.binaryformats.data());
+            }
+        }
+        compiler.detachshader = reinterpret_cast<PFNGLDETACHSHADERPROC>(SDL_GL_GetProcAddress("glDetachShader"));
+        compiler.identity = "sauerract shader cache 1";
+        for(GLenum query : { GL_VENDOR, GL_RENDERER, GL_VERSION, GL_SHADING_LANGUAGE_VERSION })
+        {
+            const char *value = reinterpret_cast<const char *>(glGetString(query));
+            cachefield(compiler.identity, value ? value : "");
+        }
+        if(glversion >= 320)
+        {
+            GLint profile = 0, flags = 0;
+            glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
+            glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
+            cachefield(compiler.identity, std::to_string(profile));
+            cachefield(compiler.identity, std::to_string(flags));
+        }
+
+        SDL_GLContext maincontext = SDL_GL_GetCurrentContext();
+        if(!maincontext || !screen) return false;
+        compiler.window = SDL_CreateWindow("Shader compiler", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 1, 1,
+                                           SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL);
+        if(!compiler.window) return false;
+        int share = 0;
+        SDL_GL_GetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, &share);
+        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+        compiler.context = SDL_GL_CreateContext(compiler.window);
+        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, share);
+        if(!compiler.context) return false;
+        if(SDL_GL_MakeCurrent(screen, maincontext) != 0) fatal("Could not restore the renderer OpenGL context: %s", SDL_GetError());
+        compiler.thread = SDL_CreateThread(shadersworker, "Shader compiler", nullptr);
+        if(!compiler.thread) return false;
+        std::unique_lock<std::mutex> lock(compiler.mutex);
+        compiler.changed.wait(lock, [] { return compiler.initialized; });
+        if(compiler.ready) logoutf("Shader compiler is using a shared OpenGL context.");
+        return compiler.ready;
+    }
+
+    ProgramRequest submitprogram(ProgramRequest job, bool optional)
+    {
+        const bool background = initshadercompiler();
+        job->cachepath = programcachepath(*job);
+        job->started = SDL_GetTicks();
+        ++compilerstats.submitted;
+        if(background)
+        {
+            std::lock_guard<std::mutex> lock(compiler.mutex);
+            if(optional) compiler.waiting.push_back(job);
+            else compiler.waiting.push_front(job);
+            compiler.changed.notify_one();
+        }
+        else
+        {
+            // A cache hit can still supply an optional program when SDL cannot create a shared context.
+            ++compilerstats.foreground;
+            if(optional)
+            {
+                job->program = readprogrambinary(job->cachepath);
+                job->cached = job->program != 0;
+                if(!job->program) job->log = "The shared shader compiler context is unavailable.";
+            }
+            else compileprogramjob(*job);
+            job->elapsed = SDL_GetTicks() - job->started;
+            job->done = true;
+        }
+        return job;
+    }
+
+    bool takeprogram(const ProgramRequest &job, bool wait, GLuint &program)
+    {
+        std::unique_lock<std::mutex> lock(compiler.mutex);
+        if(wait) compiler.changed.wait(lock, [&job] { return job->done; });
+        if(!job->done) return false;
+        program = job->program;
+        job->program = 0;
+        lock.unlock();
+
+        if(job->cached) ++compilerstats.cachehits;
+        else if(program) ++compilerstats.compiled;
+        else ++compilerstats.failed;
+        if(!program)
+        {
+            conoutf(CON_ERROR, "Shader %s failed to build", job->name.c_str());
+            if(!job->log.empty()) logoutf("%s", job->log.c_str());
+        }
+        if(job->elapsed >= 100 || dbgshader > 1)
+            logoutf("shader %s %s in %u ms", job->name.c_str(), job->cached ? "loaded from cache" : "build completed", job->elapsed);
+        return true;
+    }
+
+    std::string joinshadersource(const char *const *sources, int count)
+    {
+        std::string source;
+        loopi(count) source += sources[i];
+        return source;
+    }
 }
 
-static void reportslowshader(const char *name, Uint32 started)
+void cleanupshadercompiler()
 {
-    const Uint32 elapsed = SDL_GetTicks() - started;
-    if(elapsed >= 100) logoutf("shader %s compilation and link took %u ms", name, elapsed);
+    if(compiler.thread)
+    {
+        {
+            std::lock_guard<std::mutex> lock(compiler.mutex);
+            compiler.stopping = true;
+            compiler.waiting.clear();
+            compiler.changed.notify_all();
+        }
+        SDL_WaitThread(compiler.thread, nullptr);
+        compiler.thread = nullptr;
+    }
+    for(const auto &entry : pendingshaders) if(entry.second->program) glDeleteProgram_(entry.second->program);
+    pendingshaders.clear();
+    for(const auto &entry : pendingcompute) if(entry.second->program) glDeleteProgram_(entry.second->program);
+    pendingcompute.clear();
+    for(const CompiledStage &entry : compiler.stages) glDeleteShader_(entry.object);
+    compiler.stages.clear();
+    if(compiler.context) SDL_GL_DeleteContext(compiler.context);
+    if(compiler.window) SDL_DestroyWindow(compiler.window);
+    compiler.context = nullptr;
+    compiler.window = nullptr;
+    compiler.attempted = compiler.initialized = compiler.ready = compiler.stopping = false;
+    compiler.getbinary = nullptr;
+    compiler.loadbinary = nullptr;
+    compiler.programparameter = nullptr;
+    compiler.detachshader = nullptr;
+    compiler.binaryformats.clear();
+    compiler.identity.clear();
+}
+
+ICOMMAND(shadercompilestats, "", (),
+{
+    conoutf("Shader compiler: %u submitted, %u binary hits, %u compiled, %u failed, %u foreground, %u waiting for pickup",
+            compilerstats.submitted, compilerstats.cachehits, compilerstats.compiled, compilerstats.failed, compilerstats.foreground,
+            uint(pendingshaders.size() + pendingcompute.size()));
+});
+
+static ProgramRequest requestcomputeprogram(const char *name, const char **sources, int numsources, bool optional)
+{
+    ProgramRequest job = std::make_shared<ProgramJob>();
+    job->name = name;
+    job->stages.push_back({ GL_COMPUTE_SHADER, joinshadersource(sources, numsources) });
+    return submitprogram(job, optional);
+}
+
+uint queuecomputeprogram(const char *name, const char **sources, int numsources)
+{
+    if(!++nextcompute) ++nextcompute;
+    pendingcompute.emplace(nextcompute, requestcomputeprogram(name, sources, numsources, true));
+    return nextcompute;
+}
+
+bool pollcomputeprogram(uint &ticket, GLuint &program)
+{
+    auto request = pendingcompute.find(ticket);
+    if(request == pendingcompute.end()) { ticket = 0; return false; }
+    if(!takeprogram(request->second, false, program)) return false;
+    pendingcompute.erase(request);
+    ticket = 0;
+    return true;
+}
+
+void cancelcomputeprogram(uint &ticket)
+{
+    auto request = pendingcompute.find(ticket);
+    if(request != pendingcompute.end())
+    {
+        std::lock_guard<std::mutex> lock(compiler.mutex);
+        ProgramJob &job = *request->second;
+        job.canceled = true;
+        if(job.done && job.program) glDeleteProgram_(job.program);
+        pendingcompute.erase(request);
+    }
+    ticket = 0;
 }
 
 GLuint compilecomputeprogram(const char *name, const char **sources, int numsources)
 {
-    const Uint32 started = SDL_GetTicks();
-    GLuint shader = compilerawstage(GL_COMPUTE_SHADER, name, sources, numsources);
-    GLuint program = shader ? linkrawprogram(name, shader) : 0;
-    if(shader) glDeleteShader_(shader);
-    reportslowshader(name, started);
+    GLuint program = 0;
+    takeprogram(requestcomputeprogram(name, sources, numsources, false), true, program);
     return program;
 }
 
 GLuint compilerawgraphicsprogram(const char *name, const char **vertex, int numvertex, const char **fragment, int numfragment)
 {
-    const Uint32 started = SDL_GetTicks();
-    GLuint vs = compilerawstage(GL_VERTEX_SHADER, name, vertex, numvertex);
-    GLuint fs = vs ? compilerawstage(GL_FRAGMENT_SHADER, name, fragment, numfragment) : 0;
-    GLuint program = fs ? linkrawprogram(name, vs, fs) : 0;
-    if(vs) glDeleteShader_(vs);
-    if(fs) glDeleteShader_(fs);
-    reportslowshader(name, started);
+    ProgramRequest job = std::make_shared<ProgramJob>();
+    job->name = name;
+    job->stages.push_back({ GL_VERTEX_SHADER, joinshadersource(vertex, numvertex) });
+    job->stages.push_back({ GL_FRAGMENT_SHADER, joinshadersource(fragment, numfragment) });
+    GLuint program = 0;
+    takeprogram(submitprogram(job, false), true, program);
     return program;
 }
 
@@ -220,7 +619,7 @@ static const char *finddecls(const char *line)
 
 extern int amd_eal_bug;
 
-static void compileglslshader(Shader &s, GLenum type, GLuint &obj, const char *def, const char *name, bool msg = true)
+static std::string glslshadersource(Shader &s, GLenum type, const char *def)
 {
     const char *source = def + strspn(def, " \t\r\n");
     char *modsource = NULL;
@@ -357,22 +756,10 @@ static void compileglslshader(Shader &s, GLenum type, GLuint &obj, const char *d
     }
     parts[numparts++] = modsource ? modsource : source;
 
-    obj = glCreateShader_(type);
-    glShaderSource_(obj, numparts, (const GLchar **)parts, NULL);
-    glCompileShader_(obj);
-    GLint success;
-    glGetShaderiv_(obj, GL_COMPILE_STATUS, &success);
-    if(!success)
-    {
-        if(msg) showglslinfo(type, obj, name, parts, numparts);
-        glDeleteShader_(obj);
-        obj = 0;
-    }
-    else if(dbgshader > 1 && msg) showglslinfo(type, obj, name, parts, numparts);
-
-    if(modsource) delete[] modsource;
+    std::string result = joinshadersource(parts, numparts);
+    delete[] modsource;
+    return result;
 }
-
 VAR(dbgubo, 0, 0, 1);
 
 static void bindglsluniform(Shader &s, UniformLoc &u)
@@ -418,61 +805,91 @@ static void bindworldtexlocs(Shader &s)
     UNIFORMTEX("refractlight", 8);
 }
 
-static void linkglslprogram(Shader &s, bool msg = true)
+static ProgramRequest requestglslprogram(Shader &s, bool optional)
 {
-    s.program = s.vsobj && s.psobj ? glCreateProgram_() : 0;
-    GLint success = 0;
-    if(s.program)
+    Shader *vertex = &s, *fragment = &s;
+    while(vertex && !vertex->vsstr) vertex = vertex->reusevs;
+    while(fragment && !fragment->psstr) fragment = fragment->reuseps;
+    if(!vertex || !fragment || vertex->invalid() || fragment->invalid()) return {};
+
+    ProgramRequest job = std::make_shared<ProgramJob>();
+    job->name = s.name;
+    job->stages.push_back({ GL_VERTEX_SHADER, glslshadersource(*vertex, GL_VERTEX_SHADER, vertex->vsstr) });
+    job->stages.push_back({ GL_FRAGMENT_SHADER, glslshadersource(*fragment, GL_FRAGMENT_SHADER, fragment->psstr) });
+    uint attribs = 0;
+    loopv(s.attriblocs)
     {
-        glAttachShader_(s.program, s.vsobj);
-        glAttachShader_(s.program, s.psobj);
-        uint attribs = 0;
-        loopv(s.attriblocs)
-        {
-            AttribLoc &a = s.attriblocs[i];
-            glBindAttribLocation_(s.program, a.loc, a.name);
-            attribs |= 1<<a.loc;
-        }
-        loopi(gle::MAXATTRIBS) if(!(attribs&(1<<i))) glBindAttribLocation_(s.program, i, gle::attribnames[i]);
-        if(hasGPU4 && ((glslversion < 330 && (glslversion < 150 || !hasEAL)) || amd_eal_bug)) loopv(s.fragdatalocs)
-        {
-            FragDataLoc &d = s.fragdatalocs[i];
-            if(d.index)
-            {
-                if(maxdualdrawbufs) glBindFragDataLocationIndexed_(s.program, d.loc, d.index, d.name);
-            }
-            else glBindFragDataLocation_(s.program, d.loc, d.name);
-        }
-        glLinkProgram_(s.program);
-        glGetProgramiv_(s.program, GL_LINK_STATUS, &success);
+        const AttribLoc &a = s.attriblocs[i];
+        job->bindings.push_back({ a.name, a.loc, -1 });
+        attribs |= 1u << a.loc;
     }
-    if(success)
-    {
-        glUseProgram_(s.program);
-        static const char * const texnames[] = { "tex0", "tex1", "tex2", "tex3", "tex4", "tex5", "tex6", "tex7", "tex8",
-                                                 "tex9", "tex10", "tex11", "tex12", "tex13", "tex14", "tex15", "tex16", "tex17" };
-        loopi(sizeof(texnames)/sizeof(texnames[0]))
+    loopi(gle::MAXATTRIBS) if(!(attribs & (1u << i))) job->bindings.push_back({ gle::attribnames[i], i, -1 });
+    if(hasGPU4 && ((glslversion < 330 && (glslversion < 150 || !hasEAL)) || amd_eal_bug))
+        loopv(s.fragdatalocs)
         {
-            GLint loc = glGetUniformLocation_(s.program, texnames[i]);
-            if(loc != -1) glUniform1i_(loc, i);
+            const FragDataLoc &d = s.fragdatalocs[i];
+            if(!d.index || maxdualdrawbufs) job->bindings.push_back({ d.name, d.loc, d.index });
         }
-        if(s.type & SHADER_WORLD) bindworldtexlocs(s);
-        loopv(s.defaultparams)
-        {
-            SlotShaderParamState &param = s.defaultparams[i];
-            param.loc = glGetUniformLocation_(s.program, param.name);
-        }
-        loopv(s.uniformlocs) bindglsluniform(s, s.uniformlocs[i]);
-        glUseProgram_(0);
-    }
-    else if(s.program)
-    {
-        if(msg) showglslinfo(GL_FALSE, s.program, s.name);
-        glDeleteProgram_(s.program);
-        s.program = 0;
-    }
+    return submitprogram(job, optional);
 }
 
+static void bindlinkedshader(Shader &s)
+{
+    GLint previous = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
+    glUseProgram_(s.program);
+    static const char *const texnames[] = { "tex0", "tex1", "tex2", "tex3", "tex4", "tex5", "tex6", "tex7", "tex8",
+                                           "tex9", "tex10", "tex11", "tex12", "tex13", "tex14", "tex15", "tex16", "tex17" };
+    loopi(sizeof(texnames)/sizeof(texnames[0]))
+    {
+        GLint loc = glGetUniformLocation_(s.program, texnames[i]);
+        if(loc != -1) glUniform1i_(loc, i);
+    }
+    if(s.type & SHADER_WORLD) bindworldtexlocs(s);
+    loopv(s.defaultparams) s.defaultparams[i].loc = glGetUniformLocation_(s.program, s.defaultparams[i].name);
+    loopv(s.uniformlocs) bindglsluniform(s, s.uniformlocs[i]);
+    glUseProgram_(GLuint(previous));
+}
+
+Shader *queueshader(const char *name, bool &pending, const char *fmt, ...)
+{
+    pending = false;
+    if(!loadedshaders) return nullptr;
+
+    if(Shader *s = lookupshaderbyname(name)) return s;
+    auto request = pendingshaders.find(name);
+    if(request == pendingshaders.end())
+    {
+        defvformatstring(cmd, fmt, fmt);
+        const char *previous = queuename;
+        bool wasstandard = standardshaders;
+        queuename = name;
+        standardshaders = true;
+        execute(cmd);
+        queuename = previous;
+        standardshaders = wasstandard;
+        request = pendingshaders.find(name);
+        if(request == pendingshaders.end()) return nullptr;
+        logoutf("Queued shader %s", name);
+    }
+
+    Shader *s = shaders.access(name);
+    if(!takeprogram(request->second, false, s->program))
+    {
+        pending = true;
+        return nullptr;
+    }
+
+    pendingshaders.erase(request);
+    if(!s->program)
+    {
+        s->cleanup(true);
+        return nullptr;
+    }
+    s->type &= ~SHADER_INVALID;
+    bindlinkedshader(*s);
+    return s;
+}
 static void findfragdatalocs(Shader &s, char *ps, const char *macroname, int index)
 {
     int macrolen = strlen(macroname);
@@ -786,21 +1203,14 @@ void Shader::bindprograms()
 
 bool Shader::compile()
 {
-    const Uint32 started = SDL_GetTicks();
-    if(!vsstr) vsobj = !reusevs || reusevs->invalid() ? 0 : reusevs->vsobj;
-    else compileglslshader(*this, GL_VERTEX_SHADER,   vsobj, vsstr, name, dbgshader || !variantshader);
-    if(!psstr) psobj = !reuseps || reuseps->invalid() ? 0 : reuseps->psobj;
-    else compileglslshader(*this, GL_FRAGMENT_SHADER, psobj, psstr, name, dbgshader || !variantshader);
-    linkglslprogram(*this, !variantshader);
-    reportslowshader(name, started);
-    return program!=0;
+    ProgramRequest job = requestglslprogram(*this, false);
+    if(!job || !takeprogram(job, true, program) || !program) return false;
+    bindlinkedshader(*this);
+    return true;
 }
-
 void Shader::cleanup(bool full)
 {
     used = false;
-    if(vsobj) { if(!reusevs) glDeleteShader_(vsobj); vsobj = 0; }
-    if(psobj) { if(!reuseps) glDeleteShader_(psobj); psobj = 0; }
     if(program) { glDeleteProgram_(program); program = 0; }
     localparams.setsize(0);
     localparamremap.setsize(0);
@@ -898,6 +1308,17 @@ Shader *newshader(int type, const char *name, const char *vs, const char *ps, Sh
     s.fragdatalocs.setsize(0);
     if(s.reuseps) s.fragdatalocs = s.reuseps->fragdatalocs;
     else findfragdatalocs(s, s.psstr);
+    if(queuename && !strcmp(queuename, name))
+    {
+        if(ProgramRequest job = requestglslprogram(s, true))
+        {
+            pendingshaders.emplace(name, job);
+            s.type |= SHADER_INVALID;
+            return &s;
+        }
+        s.cleanup(true);
+        return NULL;
+    }
     if(!s.compile())
     {
         s.cleanup(true);
@@ -1215,10 +1636,10 @@ bool setdebugshader(const char *name)
 
 void shader(int *type, char *name, char *vs, char *ps)
 {
-    if(lookupshaderbyname(name)) return;
+    if(lookupshaderbyname(name) || pendingshaders.count(name)) return;
 
     defformatstring(info, "shader %s", name);
-    renderprogress(loadprogress, info);
+    if(!queuename || strcmp(queuename, name)) renderprogress(loadprogress, info);
     vector<char> vsbuf, psbuf, vsbak, psbak;
 #define GENSHADER(cond, body) \
     if(cond) \
@@ -1604,6 +2025,7 @@ ICOMMAND(setpostfx, "sffff", (char *name, float *x, float *y, float *z, float *w
 
 void cleanupshaders()
 {
+    cleanupshadercompiler();
     renderer::lighting::cleanup();
     renderer::particles::cleanup();
     cleanuppostfx(true);

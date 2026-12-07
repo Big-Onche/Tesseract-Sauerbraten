@@ -101,21 +101,6 @@ namespace renderer
         }
         COMMAND(cortaoshader, "ss");
 
-        static void showlog(GLuint object, bool shader, const char *name)
-        {
-            GLint length = 0;
-            if(shader) glGetShaderiv_(object, GL_INFO_LOG_LENGTH, &length);
-            else glGetProgramiv_(object, GL_INFO_LOG_LENGTH, &length);
-            if(length <= 1) return;
-            vector<char> log;
-            log.setsize(length + 1);
-            GLsizei written = 0;
-            if(shader) glGetShaderInfoLog_(object, length, &written, log.getbuf());
-            else glGetProgramInfoLog_(object, length, &written, log.getbuf());
-            log[min(int(written), length)] = '\0';
-            conoutf(CON_ERROR, "CORTAO %s %s log:\n%s", name, shader ? "compile" : "link", log.getbuf());
-        }
-
         static GLuint compileprogram(const char *name, const char *defines, int stage)
         {
             if(!sources[SOURCE_SHARED] || !sources[stage])
@@ -125,33 +110,8 @@ namespace renderer
             }
             static const char *version = "#version 430 core\n";
             const GLchar *parts[] = { version, defines, sources[SOURCE_SHARED], sources[stage] };
-            GLuint shader = glCreateShader_(GL_COMPUTE_SHADER);
-            glShaderSource_(shader, 4, parts, NULL);
-            glCompileShader_(shader);
-            GLint compiled = GL_FALSE;
-            glGetShaderiv_(shader, GL_COMPILE_STATUS, &compiled);
-            showlog(shader, true, name);
-            if(!compiled)
-            {
-                glDeleteShader_(shader);
-                return 0;
-            }
-
-            GLuint program = glCreateProgram_();
-            glAttachShader_(program, shader);
-            glLinkProgram_(program);
-            glDeleteShader_(shader);
-            GLint linked = GL_FALSE;
-            glGetProgramiv_(program, GL_LINK_STATUS, &linked);
-            showlog(program, false, name);
-            if(!linked)
-            {
-                glDeleteProgram_(program);
-                return 0;
-            }
-            return program;
+            return compilecomputeprogram(name, parts, sizeof(parts)/sizeof(parts[0]));
         }
-
         static GLint uniformloc(GLuint program, const char *name)
         {
             return glGetUniformLocation_(program, name);

@@ -63,6 +63,7 @@ namespace renderer
             {
                 GLuint name;
                 GLint uniforms[UNIFORM_COUNT];
+                uint ticket;
                 bool attempted;
             };
             struct TracePrograms
@@ -75,6 +76,7 @@ namespace renderer
             GLuint hitimages[3], fallbackmask, bluenoisetexture;
             int scratchwidth, scratchheight, receivermaxsamples;
             bool checked, available, receiversupported, bindlesssupported, bluenoisesupported, bluenoiseattempted;
+            bool shaderpending;
 
             struct TraceState
             {
@@ -174,11 +176,25 @@ namespace renderer
                 return traceprograms.regular[receiver][kind][multisampled][rectangle][debug][bluenoise][stats];
             }
 
+            bool pollreflectionprogram(Program &program)
+            {
+                if(!pollcomputeprogram(program.ticket, program.name))
+                {
+                    shaderpending |= program.ticket != 0;
+                    return false;
+                }
+                program.attempted = true;
+                if(!program.name) return false;
+                loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
+                return true;
+            }
+
             bool load(TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise, int stats = 0, int stage = 0,
                       bool receiver = false)
             {
                 Program &program = traceprogram(kind, multisampled, rectangle, debug, bluenoise, stats, stage, receiver);
                 if(program.attempted) return program.name != 0;
+                if(program.ticket) return pollreflectionprogram(program);
                 program.attempted = true;
                 if(!execfile("sauerract/config/glsl/raytracing/reflections.cfg")) return false;
                 const char *source = getalias("rtreflectionsource");
@@ -214,16 +230,16 @@ namespace renderer
                     "Reflection SSR classification", "Bindless reflection RT fallback", "Reflection coverage RT fallback",
                     "Batched reflection RT fallback", "Reflection fallback hit shading"
                 };
-                program.name = compilecomputeprogram(names[kind], sources, sizeof(sources)/sizeof(sources[0]));
-                if(!program.name) return false;
-                loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
-                return true;
+                program.ticket = queuecomputeprogram(names[kind], sources, sizeof(sources)/sizeof(sources[0]));
+                program.attempted = false;
+                return pollreflectionprogram(program);
             }
 
             bool loadcheckerboard(bool multisampled, bool debug, bool receiver)
             {
                 Program &program = checkerboardprograms[receiver][multisampled][debug];
                 if(program.attempted) return program.name != 0;
+                if(program.ticket) return pollreflectionprogram(program);
                 program.attempted = true;
                 if(!execfile("sauerract/config/glsl/raytracing/checkerboard.cfg")) return false;
                 const char *source = getalias("rtcheckerboardsource");
@@ -233,11 +249,10 @@ namespace renderer
                     "#version 430\n", multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
                     debug ? "#define RT_CHECKERBOARD_DEBUG\n" : "", receiver ? "#define RT_REFLECTION_RECEIVER\n" : "", source
                 };
-                program.name = compilecomputeprogram(debug ? "Reflection checkerboard diagnostics" : "Reflection checkerboard reconstruction",
+                program.ticket = queuecomputeprogram(debug ? "Reflection checkerboard diagnostics" : "Reflection checkerboard reconstruction",
                                                      sources, sizeof(sources)/sizeof(sources[0]));
-                if(!program.name) return false;
-                loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
-                return true;
+                program.attempted = false;
+                return pollreflectionprogram(program);
             }
 
             void releasebluenoise()
@@ -641,9 +656,11 @@ namespace renderer
                !preparereflectionmaterials()) return fail();
             const bool requestblue = rtreflectionbluenoise && preparebluenoise();
             const bool worldmsaa = multisampled && (!state.hybrid || debug);
+            shaderpending = false;
             if(state.hybrid)
             {
                 state.usebluenoise = requestblue && load(SSR_CLASSIFY, multisampled, rectangle, debug, true, false, 0, receiver);
+                if(shaderpending) return fail();
                 if(!state.usebluenoise && !load(SSR_CLASSIFY, multisampled, rectangle, debug, false, false, 0, receiver)) return fail();
             }
             auto loadtrace = [&](TraceProgram kind)
@@ -652,6 +669,7 @@ namespace renderer
                 state.worldmode = state.hybrid ? fallback[kind] : kind;
                 if(state.hybrid) return load(state.worldmode, worldmsaa, rectangle, debug, false);
                 state.usebluenoise = requestblue && load(state.worldmode, worldmsaa, rectangle, debug, true, false, 0, receiver);
+                if(shaderpending) return false;
                 return state.usebluenoise || load(state.worldmode, worldmsaa, rectangle, debug, false, false, 0, receiver);
             };
 
@@ -659,10 +677,12 @@ namespace renderer
             state.tracemode = BINDLESS_TRACE;
             if(!bindlesssupported || !loadtrace(state.tracemode) || !preparebindlessmaterials())
             {
+                if(shaderpending) return fail();
                 count = preparereflectionbatches();
                 state.tracemode = COVERAGE_TRACE;
                 if(!loadtrace(state.tracemode) || !preparecoveragematerials())
                 {
+                    if(shaderpending) return fail();
                     // Transparent reflections require scene-wide coverage in a single traversal.
                     if(receiver) return fail();
                     state.tracemode = BATCHED_TRACE;
@@ -1212,11 +1232,13 @@ namespace renderer
             for(auto &multisampled : kind) for(auto &rectangle : multisampled)
             for(auto &debug : rectangle) for(auto &noise : debug) for(Program &program : noise)
             {
+                cancelcomputeprogram(program.ticket);
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};
             }
             for(auto &receiver : checkerboardprograms) for(auto &multisampled : receiver) for(Program &program : multisampled)
             {
+                cancelcomputeprogram(program.ticket);
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};
             }
@@ -1224,6 +1246,7 @@ namespace renderer
             for(auto &multisampled : stage) for(auto &rectangle : multisampled)
             for(auto &noise : rectangle) for(Program &program : noise)
             {
+                cancelcomputeprogram(program.ticket);
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};
             }

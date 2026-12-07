@@ -145,7 +145,7 @@ struct Shader
 
     char *name, *vsstr, *psstr, *defer;
     int type;
-    GLuint program, vsobj, psobj;
+    GLuint program;
     vector<SlotShaderParamState> defaultparams;
     vector<GlobalShaderParamUse> globalparams;
     vector<LocalShaderParamState> localparams;
@@ -160,7 +160,7 @@ struct Shader
     vector<FragDataLoc> fragdatalocs;
     const void *owner;
 
-    Shader() : name(NULL), vsstr(NULL), psstr(NULL), defer(NULL), type(SHADER_DEFAULT), program(0), vsobj(0), psobj(0), variantshader(NULL),
+    Shader() : name(NULL), vsstr(NULL), psstr(NULL), defer(NULL), type(SHADER_DEFAULT), program(0), variantshader(NULL),
         variantrows(NULL), standard(false), forced(false), used(false), debugonly(false), reusevs(NULL), reuseps(NULL), owner(NULL)
     {
     }
@@ -853,6 +853,7 @@ extern Shader *lookupshaderbyname(const char *name);
 extern Shader *useshaderbyname(const char *name);
 extern bool setdebugshader(const char *name);
 extern Shader *generateshader(const char *name, const char *cmd, ...);
+extern Shader *queueshader(const char *name, bool &pending, const char *cmd, ...);
 extern void resetslotshader();
 extern void setslotshader(Slot &s);
 extern void linkslotshader(Slot &s, bool load = true);
@@ -864,6 +865,7 @@ extern bool shouldreuseparams(Slot &s, VSlot &p);
 extern void setupshaders();
 extern void reloadshaders();
 extern void cleanupshaders();
+extern void cleanupshadercompiler();
 
 #define MAXBLURRADIUS 7
 extern float blursigma;
