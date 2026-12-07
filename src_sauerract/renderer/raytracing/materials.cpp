@@ -140,8 +140,9 @@ namespace renderer
             texrotationmatrix(vslot.rotation, s, t);
             vec2 offset = texrotationoffset(vslot, s, t), scale = projectionscale(vslot, diffuse);
             const Texture *size = diffuse ? diffuse : notexture;
-            material.uvs = vec4(vec2(s).mul(scale.x), -offset.x/max(size ? size->xs : 1, 1), s.dot(vslot.scroll));
-            material.uvt = vec4(vec2(t).mul(scale.y), -offset.y/max(size ? size->ys : 1, 1), t.dot(vslot.scroll));
+            const vec4 scroll = texscrolltransform(vslot, s, t);
+            material.uvs = vec4(vec2(s).mul(scale.x*scroll.z), -offset.x*scroll.z/max(size ? size->xs : 1, 1), scroll.x);
+            material.uvt = vec4(vec2(t).mul(scale.y*scroll.w), -offset.y*scroll.w/max(size ? size->ys : 1, 1), scroll.y);
             material.triscale = vec4(scale.x, scale.y, scale.x, scale.y);
             if(slot.shader && (slot.shader->type & SHADER_TRIPLANAR))
             {

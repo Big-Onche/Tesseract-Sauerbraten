@@ -841,6 +841,7 @@ extern int encodetexangle(float degrees, bool delta = false);
 extern int validtexrotation(int rotation);
 extern float texrotationdegrees(int rotation);
 extern void texrotationmatrix(int rotation, vec2 &s, vec2 &t);
+extern vec4 texscrolltransform(const VSlot &vslot, const vec2 &s, const vec2 &t);
 extern vec2 texrotationoffset(const VSlot &vslot, const vec2 &s, const vec2 &t);
 extern void calctexpreview(const VSlot &vslot, const Texture &tex, vec2 (&tc)[4]);
 extern const cubemapside cubemapsides[6];

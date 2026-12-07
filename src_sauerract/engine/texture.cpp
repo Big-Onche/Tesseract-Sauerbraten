@@ -541,6 +541,20 @@ void texrotationmatrix(int rotation, vec2 &s, vec2 &t)
     t = r.swapxy ? vec2(sy, 0) : vec2(0, sy);
 }
 
+vec4 texscrolltransform(const VSlot &vslot, const vec2 &s, const vec2 &t)
+{
+    uint bits[2];
+    memcpy(bits, vslot.scroll.v, sizeof(bits));
+    bool finitex = (bits[0] & 0x7F800000U) != 0x7F800000U;
+    bool finitey = (bits[1] & 0x7F800000U) != 0x7F800000U;
+    vec2 rate(finitex ? vslot.scroll.x : 0.0f, finitey ? vslot.scroll.y : 0.0f);
+
+    // Legacy maps use infinite scroll to give a surface a uniform texture sample. Pin the affected axes at UV zero.
+    bool projectS = (finitex || s.x == 0) && (finitey || s.y == 0);
+    bool projectT = (finitex || t.x == 0) && (finitey || t.y == 0);
+    return vec4(projectS ? s.dot(rate) : 0.0f, projectT ? t.dot(rate) : 0.0f, float(projectS), float(projectT));
+}
+
 vec2 texrotationoffset(const VSlot &vslot, const vec2 &s, const vec2 &t)
 {
     vec2 offset(vslot.offset.x, vslot.offset.y);

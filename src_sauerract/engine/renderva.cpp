@@ -1243,13 +1243,13 @@ struct renderstate
     GLuint textures[7];
     Slot *slot, *texgenslot;
     VSlot *vslot, *texgenvslot;
-    vec2 texgenscroll;
+    vec4 texgenscroll;
     int texgenorient, texgenmillis;
 
     renderstate() : colormask(true), depthmask(true), alphaing(0), vbuf(0), ebuf(0), vattribs(false), vquery(false), colorscale(1, 1, 1),
         alphascale(0), refractscale(0), refractcolor(1, 1, 1), blend(false), blendx(-1),
         blendy(-1), globals(-1), tmu(-1), layertexture(-1), layermask(-1), slot(NULL), texgenslot(NULL), vslot(NULL), texgenvslot(NULL),
-        texgenscroll(0, 0), texgenorient(-1), texgenmillis(lastmillis)
+        texgenscroll(0, 0, 1, 1), texgenorient(-1), texgenmillis(lastmillis)
     {
         loopk(7) textures[k] = 0;
     }
@@ -1636,7 +1636,9 @@ static void changetexgen(renderstate &cur, int orient, Slot &slot, VSlot &vslot)
         {
             vec2 s, t;
             texrotationmatrix(vslot.rotation, s, t);
-            vec2 scroll = vec2(s.dot(vslot.scroll), t.dot(vslot.scroll)).mul(cur.texgenmillis);
+            vec4 scroll = texscrolltransform(vslot, s, t);
+            scroll.x *= cur.texgenmillis;
+            scroll.y *= cur.texgenmillis;
             if(cur.texgenscroll != scroll)
             {
                 cur.texgenscroll = scroll;
