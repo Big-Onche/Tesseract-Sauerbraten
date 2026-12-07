@@ -67,7 +67,7 @@ namespace renderer
             }
 
             defformatstring(name, "physicallighting_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal));
-            Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0",
+            Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0",
                                             name, layout.mode, int(layout.packednormal));
             if(shader && shader != nullshader) return shader;
             conoutf(CON_WARN, "Physical lighting shader failed to load. Using Legacy lighting.");
@@ -76,13 +76,16 @@ namespace renderer
 
         void shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount)
         {
-            profiling::Scope timer(profiling::PHYSICAL_LIGHTING);
             const GLenum target = samplecount ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
             const GLuint reflections = raytracing::reflectiontexture();
 
             const LightStorage storage = lightstorage();
             const ScopedLightBindings bindings(storage);
-            const VisibilityDebug visibility(layout);
+            const bool fullbrightview = editmode && fullbright;
+            const bool sunactive = storage.sunactive && !fullbrightview;
+            const VisibilityBindings visibility(layout, sunactive, inputs.shadowoffset != 0);
+            const bool samplesun = sunactive && visibility.shader && !visibility.mode && !visibility.sundebug;
+            profiling::Scope timer(samplesun ? profiling::PHYSICAL_SUN_DIRECT : profiling::PHYSICAL_LIGHTING);
 
             // A depth texture cannot be sampled while attached to the draw framebuffer.
             if(inputs.depthattached)
@@ -95,6 +98,11 @@ namespace renderer
             glBindTexture(target, inputs.color);
             glActiveTexture_(GL_TEXTURE1);
             glBindTexture(target, inputs.normal);
+            if(inputs.shadowoffset && visibility.shader && !visibility.mode)
+            {
+                glActiveTexture_(GL_TEXTURE2);
+                glBindTexture(target, inputs.shadowoffset);
+            }
             glActiveTexture_(GL_TEXTURE3);
             glBindTexture(target, inputs.depth);
             if(reflections)
@@ -108,8 +116,8 @@ namespace renderer
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glEnable(GL_BLEND);
             (visibility.shader ? *visibility.shader : shader).set();
-            const bool fullbrightview = editmode && fullbright;
             LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
+            if(visibility.shader) LOCALPARAMI(physicalSunSlot, fullbrightview ? -1 : storage.sunslot);
             LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
             LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
             bindsamplingparams();

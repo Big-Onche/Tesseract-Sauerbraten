@@ -101,6 +101,11 @@ static bool usehmmshadowoffset()
 {
     return hmm && !hmmshadowmaps && maxdrawbufs >= 5 && hasAFBO && hasTF;
 }
+
+static bool recordhmmshadowoffset()
+{
+    return hmm && (!hmmshadowmaps || renderer::lighting::physical()) && maxdrawbufs >= 5 && hasAFBO && hasTF;
+}
 bool gdepthinit = false;
 int scalew = -1, scaleh = -1;
 GLuint scalefbo[2] = { 0, 0 }, scaletex[2] = { 0, 0 };
@@ -621,7 +626,7 @@ void maskgbuffer(const char *mask)
         case 'd': if(gdepthformat) drawbufs[numbufs++] = GL_COLOR_ATTACHMENT3; break;
         case 'g': drawbufs[numbufs++] = GL_COLOR_ATTACHMENT2; break;
         case 's':
-            if(usehmmshadowoffset())
+            if(recordhmmshadowoffset())
             {
                 // The shadow offset shader output stays at location 4 in every G-buffer layout.
                 while(numbufs < 4) drawbufs[numbufs++] = GL_NONE;
@@ -648,7 +653,7 @@ static void setuphmmshadowoffset(bool multisampled, int w, int h)
 
 static void preparehmmshadowoffset(bool multisampled, bool clear)
 {
-    if(!usehmmshadowoffset()) return;
+    if(!recordhmmshadowoffset()) return;
     if(!(multisampled ? mshmmshadowoffsettex : hmmshadowoffsettex))
     {
         setuphmmshadowoffset(multisampled, gw, gh);
@@ -3376,6 +3381,7 @@ static void renderlightbatches(Shader *s, int stencilref, bool transparent, floa
 void renderlights(float bsx1 = -1, float bsy1 = -1, float bsx2 = 1, float bsy2 = 1, const uint *tilemask = NULL, int stencilmask = 0, int msaapass = 0, bool transparent = false)
 {
     lightdebug::scope lighttimer(lightdebug::LIGHTS);
+    if(drawtex != DRAWTEX_MINIMAP && !deferredlightshader) loaddeferredlightshaders();
     Shader *s = drawtex == DRAWTEX_MINIMAP ? deferredminimapshader : (msaapass <= 0 ? deferredlightshader : (msaapass > 1 ? deferredmsaasampleshader : deferredmsaapixelshader));
     if(!s || s == nullshader) return;
     renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_LIGHTS);
@@ -3656,6 +3662,7 @@ void collectlights()
 }
 
 static bool inoq = false;
+static bool csmdeferred = false;
 VAR(csminoq, 0, 1, 1);
 VAR(sminoq, 0, 1, 1);
 VAR(rhinoq, 0, 1, 1);
@@ -4369,15 +4376,37 @@ void rendershadowtransparent(int idx, int side, bool cullside = false)
     if(smfilter) shadowcolorblurs.add(idx * 6 + side);
 }
 
+static bool transparentcsmreceivers()
+{
+    return (transmdlsx1 < transmdlsx2 && transmdlsy1 < transmdlsy2) || findalphavas() || findmaterials();
+}
+
 void rendercsmshadowmaps()
 {
     lightdebug::scope lighttimer(lightdebug::SUNSHADOWS);
-    if(csminoq && !debugshadowatlas && !inoq && shouldworkinoq()) return;
+    if(csminoq && !debugshadowatlas && !inoq && shouldworkinoq() && !csmdeferred) return;
 
     csm.rendered = 0;
 
     if(getdirectionallightcolor().iszero() || !csmshadowmap) return;
+    if(renderer::lighting::physical() && !debugshadowatlas)
+    {
+        using namespace renderer;
+        const bool particlesun = particles::gpuparticles && particles::initialized() &&
+                                 particles::gpuparticleslighting && particles::gpuparticleslightingquality;
+        if(!volumetric && !useradiancehints() && !particlesun && !raytracing::reflectionsupported())
+        {
+            // Transparent receivers are known after the opaque geometry and model passes finish.
+            if(inoq)
+            {
+                csmdeferred = true;
+                return;
+            }
+            if(!transparentcsmreceivers()) return;
+        }
+    }
 
+    renderer::profiling::Scope csmtimer(renderer::profiling::LEGACY_CSM);
     csm.rendered = 1;
 
     if(inoq)
@@ -4929,6 +4958,7 @@ void rendershadowatlas()
 
 void workinoq()
 {
+    csmdeferred = false;
     collectlights();
 
     if(drawtex) return;
@@ -5584,9 +5614,10 @@ void shadegbuffer()
     if(renderer::lighting::physical())
     {
         const bool shareddepth = !gdepthformat && (!msaasamples || msaalight);
+        const GLuint shadowoffset = recordhmmshadowoffset() ? (msaasamples ? mshmmshadowoffsettex : hmmshadowoffsettex) : 0;
         setambientlightglobals();
         renderer::lighting::shadeopaque({ msaasamples ? mscolortex : gcolortex, msaasamples ? msnormaltex : gnormaltex,
-                                          msaasamples ? msdepthtex : gdepthtex, shareddepth, ghasstencil > 1 });
+                                          msaasamples ? msdepthtex : gdepthtex, shadowoffset, shareddepth, ghasstencil > 1 });
     }
     else if(msaasamples && (msaalight || !drawtex))
     {
@@ -5614,7 +5645,7 @@ void setuplights()
     if(ao && (aow < 0 || aoh < 0)) setupao(gw, gh);
     if(!shadowatlasfbo) setupshadowatlas();
     if(useradiancehints() && !rhfbo) setupradiancehints();
-    if(!deferredlightshader) loaddeferredlightshaders();
+    if(!renderer::lighting::lighting && !deferredlightshader) loaddeferredlightshaders();
     if(drawtex == DRAWTEX_MINIMAP && !deferredminimapshader) deferredminimapshader = loaddeferredlightshader(msaalight ? "mM" : "m");
     setupaa(gw, gh);
     GLERROR;

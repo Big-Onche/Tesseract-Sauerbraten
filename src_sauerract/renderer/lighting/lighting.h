@@ -14,7 +14,7 @@ namespace renderer
         // Borrowed G-buffer inputs. The renderer binds the shared HDR target and viewport.
         struct OpaqueInputs
         {
-            unsigned int color, normal, depth;
+            unsigned int color, normal, depth, shadowoffset;
             bool depthattached, packedstencil;
         };
 
@@ -38,15 +38,15 @@ namespace renderer
         void updatevisibility(bool enabled);
         void cleanupvisibility();
 
-        struct VisibilityDebug
+        struct VisibilityBindings
         {
             Shader *shader = nullptr;
-            int mode = 0;
-            explicit VisibilityDebug(const DirectLayout &layout);
-            ~VisibilityDebug();
+            int mode = 0, sundebug = 0;
+            VisibilityBindings(const DirectLayout &layout, bool sunactive, bool hmmreceiver);
+            ~VisibilityBindings();
             void bind() const;
-            VisibilityDebug(const VisibilityDebug &) = delete;
-            VisibilityDebug &operator=(const VisibilityDebug &) = delete;
+            VisibilityBindings(const VisibilityBindings &) = delete;
+            VisibilityBindings &operator=(const VisibilityBindings &) = delete;
 
         private:
             struct Binding
@@ -56,7 +56,7 @@ namespace renderer
             };
             static constexpr int coverageunits = 16;
             Binding buffers[4];
-            int textures[coverageunits], samplers[coverageunits];
+            int textures[coverageunits], samplers[coverageunits], activeunit;
             int generic, coveragecount = 0;
             bool statistics = false;
         };
@@ -84,9 +84,13 @@ namespace renderer
         struct LightStorage
         {
             unsigned int staticbuffer, dynamicbuffer, environment;
-            int staticcount, dynamiccount;
+            int staticcount, dynamiccount, sunslot;
+            bool sunactive;
         };
 
+        extern int lighting, lightingsundebug;
+        GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity);
+        bool mapsun(GPULight &sun);
         LightStorage lightstorage();
         bool lightstoragesupported();
         bool synclightstorage();

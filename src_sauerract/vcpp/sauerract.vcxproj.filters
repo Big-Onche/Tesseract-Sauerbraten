@@ -190,6 +190,9 @@
     <ClCompile Include="..\renderer\lighting\shadows.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\lighting\sun.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\raytracing\raytracing.cpp">
       <Filter>renderer</Filter>
     </ClCompile>

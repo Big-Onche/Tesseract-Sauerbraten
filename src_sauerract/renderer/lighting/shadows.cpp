@@ -19,7 +19,7 @@ namespace renderer
 
             GLuint counters;
             DirectLayout failedlayout;
-            unsigned int failedvariants;
+            unsigned int failedvariants[2][10][raytracing::MATERIAL_TEXTURE_UNITS + 1];
             bool reportedopaque;
 
             void releasecounters()
@@ -28,20 +28,23 @@ namespace renderer
                 counters = 0;
             }
 
-            Shader *loadvisibilitydebug(const DirectLayout &layout, int flavor, int mode)
+            Shader *loadvisibilityshader(const DirectLayout &layout, int flavor, int mode, int sundebug, bool hmmreceiver, int coverageSlots)
             {
                 if(!(failedlayout == layout))
                 {
                     failedlayout = layout;
-                    failedvariants = 0;
+                    memset(failedvariants, 0, sizeof(failedvariants));
                 }
-                const int variant = flavor + 4*mode;
-                if(failedvariants & (1u << variant)) return nullptr;
-                defformatstring(name, "lightingvisibility_%d_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal), variant);
-                Shader *shader = generateshader(name, "physicallightshader %s %d %d %d %d", name, layout.mode,
-                                                int(layout.packednormal), flavor, mode);
+                const int variant = flavor + 5*mode;
+                unsigned int &failed = failedvariants[hmmreceiver][sundebug][coverageSlots];
+                if(failed & (1u << variant)) return nullptr;
+                defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat,
+                                int(layout.packednormal), variant, sundebug, coverageSlots, hmmreceiver ? "_hmm" : "");
+                Shader *shader = generateshader(name, "physicallightshader %s %d %d %d %d %d %d %d %d", name, layout.mode,
+                                                int(layout.packednormal), flavor, mode <= 2 ? mode : 0, sundebug, int(mode != 0),
+                                                int(hmmreceiver), coverageSlots);
                 if(shader && shader != nullshader) return shader;
-                failedvariants |= 1u << variant;
+                failed |= 1u << variant;
                 return nullptr;
             }
         }
@@ -50,14 +53,14 @@ namespace renderer
 
         void updatevisibility(bool enabled)
         {
-            raytracing::require(raytracing::LIGHT_VISIBILITY, enabled && lightingvisibilitydebug != 0);
+            raytracing::require(raytracing::LIGHT_VISIBILITY, enabled);
         }
 
         void cleanupvisibility()
         {
             updatevisibility(false);
             releasecounters();
-            failedvariants = 0;
+            memset(failedvariants, 0, sizeof(failedvariants));
             reportedopaque = false;
         }
 
@@ -65,7 +68,7 @@ namespace renderer
         {
             if(!counters)
             {
-                conoutf("No visibility counters available. Enable Physical lighting and visibility debug mode 4 or 7.");
+                conoutf("No visibility counters available. Use lightingsundebug 6 or 9, or lightingvisibilitydebug 4 or 7.");
                 return;
             }
             GLint previous;
@@ -82,11 +85,12 @@ namespace renderer
                     totals.nodes/n, totals.triangles/n, 100.0*totals.occluded/n, totals.mismatches);
         });
 
-        VisibilityDebug::VisibilityDebug(const DirectLayout &layout)
+        VisibilityBindings::VisibilityBindings(const DirectLayout &layout, bool sunactive, bool hmmreceiver)
         {
-            mode = lightingvisibilitydebug;
-            if(!mode || !raytracing::prepare()) return;
-            statistics = mode == 4 || mode == 7;
+            sundebug = lightingsundebug;
+            mode = sundebug ? 0 : lightingvisibilitydebug;
+            if(!(sunactive || mode || sundebug) || !raytracing::prepare()) return;
+            statistics = mode == 4 || mode == 7 || sundebug == 6 || sundebug == 9;
             if(statistics && (!glGetBufferSubData_ || !glMemoryBarrier_)) return;
 
             GLint blocks, units, combined;
@@ -94,14 +98,17 @@ namespace renderer
             if(blocks < 4 + int(statistics)) return;
             glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
             glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
-            const bool coveragecapable = blocks >= 5 + int(statistics) && units >= coverageunits + 2 && combined >= int(coverageunit) + coverageunits;
-            int coverage = coveragecapable ? raytracing::preparevisibilitycoverage() : -1;
-            const int timedmode = mode <= 2 ? mode : 0;
-            if(coverage >= 0) shader = loadvisibilitydebug(layout, statistics ? 4 : 2, timedmode);
+            hmmreceiver = hmmreceiver && !mode;
+            int coverage = blocks >= 5 + int(statistics) ? raytracing::preparevisibilitycoverage() : -1;
+            // Compile only the texture cases this scene can reach. Opaque-only scenes need no coverage samplers.
+            const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : coverageunits;
+            if(units < coverageSlots + 4 + int(hmmreceiver) || combined < int(coverageunit) + coverageSlots) coverage = -1;
+            const int shaderMode = min(mode, 3);
+            if(coverage >= 0) shader = loadvisibilityshader(layout, statistics ? 4 : 2, shaderMode, sundebug, hmmreceiver, coverageSlots);
             if(!shader)
             {
                 coverage = -1;
-                shader = loadvisibilitydebug(layout, statistics ? 3 : 1, timedmode);
+                shader = loadvisibilityshader(layout, statistics ? 3 : 1, shaderMode, sundebug, hmmreceiver, 0);
             }
             if(!shader) return;
 
@@ -138,16 +145,17 @@ namespace renderer
                     glGetInteger64i_v_(GL_SHADER_STORAGE_BUFFER_SIZE, bindingindices[i], &binding.size);
                 }
             }
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &activeunit);
             loopi(coveragecount)
             {
                 glActiveTexture_(GL_TEXTURE0 + coverageunit + i);
                 glGetIntegerv(GL_TEXTURE_BINDING_2D, &textures[i]);
                 if(glBindSampler_) glGetIntegeri_v_(GL_SAMPLER_BINDING, coverageunit + i, &samplers[i]);
             }
-            glActiveTexture_(GL_TEXTURE0);
+            glActiveTexture_(activeunit);
         }
 
-        VisibilityDebug::~VisibilityDebug()
+        VisibilityBindings::~VisibilityBindings()
         {
             if(!shader) return;
             loopi(4)
@@ -166,15 +174,19 @@ namespace renderer
                 glBindTexture(GL_TEXTURE_2D, GLuint(textures[i]));
                 if(glBindSampler_) glBindSampler_(coverageunit + i, GLuint(samplers[i]));
             }
-            glActiveTexture_(GL_TEXTURE0);
+            glActiveTexture_(activeunit);
         }
 
-        void VisibilityDebug::bind() const
+        void VisibilityBindings::bind() const
         {
             if(!shader) return;
             const GLuint program = shader->program;
             raytracing::bindscene(glGetUniformLocation_(program, "rtSceneBase"));
-            if(coveragecount >= 0) raytracing::bindvisibilitycoverage(program, coverageunit);
+            if(coveragecount >= 0)
+            {
+                raytracing::bindvisibilitycoverage(program, coverageunit);
+                glActiveTexture_(GL_TEXTURE0);
+            }
             if(statistics) glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, counterbinding, counters);
             LOCALPARAMI(physicalVisibilityDebug, mode);
         }

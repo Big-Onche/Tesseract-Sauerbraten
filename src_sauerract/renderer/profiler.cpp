@@ -33,7 +33,8 @@ namespace renderer
                 "RT reflection total", "Water reflections", "Glass reflections", "Transparent reflection preparation",
                 "Reflection spatial upscaling", "Transparent reflection VRAM",
                 "Water SSR success rate", "Glass SSR success rate", "Water RT fallback rays", "Glass RT fallback rays",
-                "Lighting visibility AnyHit diagnostic", "Lighting visibility ClosestHit diagnostic"
+                "Lighting visibility AnyHit diagnostic", "Lighting visibility ClosestHit diagnostic",
+                "Physical Sun + opaque direct", "Legacy CSM"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
@@ -369,7 +370,7 @@ namespace renderer
             {
                 return passes[pass] &&
                        (pass < RT_UPLOAD || (pass >= RT_REFLECTION_ALL && pass <= RT_REFLECTION_UPSCALE) ||
-                        pass == PHYSICAL_VISIBILITY_ANY || pass == PHYSICAL_VISIBILITY_CLOSEST);
+                        pass >= PHYSICAL_VISIBILITY_ANY);
             };
             int rows = 0;
             float labelwidth = text_widthf("Render pass");

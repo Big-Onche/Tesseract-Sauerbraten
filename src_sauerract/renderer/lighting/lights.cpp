@@ -9,7 +9,6 @@
 #include <limits>
 #include <vector>
 
-extern float atmosundisksize, atmomoonsize;
 extern bvec skyboxcolour;
 extern float skyboxoverbright, skyboxoverbrightmin, skyboxoverbrightthreshold, spinsky;
 extern float atmobright, atmoalpha, atmohaze, atmodensity, atmoozone;
@@ -26,7 +25,7 @@ namespace renderer
 
         namespace
         {
-            enum : uint32_t { SUN_ID = 1, SKY_ID = 2, SECONDARY_ID = 1u << 30 };
+            enum : uint32_t { SKY_ID = 2, SECONDARY_ID = 1u << 30 };
 
             struct LightBuffer
             {
@@ -87,6 +86,8 @@ namespace renderer
             std::vector<MapLight> maplights;
             std::vector<int> edited, animated;
             size_t blockcapacity, staticlocals, dynamiccount;
+            int sunslot = -1;
+            bool sunactive;
             bool rescan = true;
             uint32_t mapid = SKY_ID, skyrevision;
             GLuint environment, skyfaces[6];
@@ -131,18 +132,6 @@ namespace renderer
             {
                 setvalues(light.positionRange, position, range);
                 light.shapeInner[2] = range > 0 ? 1.0f/max(range*range, 1e-8f) : 0.0f;
-            }
-
-            GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity)
-            {
-                GPULight light = {};
-                light.metadata[0] = id;
-                light.metadata[1] = type;
-                light.metadata[2] = flags;
-                const LightType intensitytype = (flags & DELTA) && type != SUN ? POINT : type;
-                setvalues(light.colorIntensity, color, legacyintensity(intensitytype, intensity));
-                light.orientation[3] = 1;
-                return light;
             }
 
             void setcone(GPULight &light, const vec &axis, int degrees)
@@ -271,17 +260,13 @@ namespace renderer
             void updatesceneemitters()
             {
                 size_t slot = staticlocals;
-                if(!getdirectionallightcolor().iszero())
+                GPULight sun;
+                sunslot = -1;
+                sunactive = false;
+                if(mapsun(sun))
                 {
-                    float intensity = getdirectionallightscale()*getdirectionallightvisibility();
-                    uint32_t flags = SHADOW | DYNAMIC_SHADOW | SPECULAR | VOLUMETRIC | VISIBLE;
-                    if(intensity > 0) flags |= ENABLED;
-                    GPULight sun = makelight(SUN_ID, SUN, flags, getdirectionallightcolor().tocolor(), intensity);
-                    setvalues(sun.directionOuter, getdirectionallightdir());
-                    sun.shapeInner[2] = 0.5f*(moonlight.iszero() ? atmosundisksize : atmomoonsize)*RAD;
-                    const float halfsine = sinf(0.5f*sun.shapeInner[2]);
-                    sun.shapeInner[0] = 2.0f*halfsine*halfsine; // 1 - cos(radius), without cancellation for small disks.
-                    if(sun.shapeInner[0] <= 0.0f) sun.metadata[2] |= DELTA;
+                    sunslot = int(slot);
+                    sunactive = (sun.metadata[2] & ENABLED) != 0;
                     staticlights.write(slot++, sun);
                 }
 
@@ -361,6 +346,18 @@ namespace renderer
             }
         }
 
+        GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity)
+        {
+            GPULight light = {};
+            light.metadata[0] = id;
+            light.metadata[1] = type;
+            light.metadata[2] = flags;
+            const LightType intensitytype = (flags & DELTA) && type != SUN ? POINT : type;
+            setvalues(light.colorIntensity, color, legacyintensity(intensitytype, intensity));
+            light.orientation[3] = 1;
+            return light;
+        }
+
         bool lightstoragesupported()
         {
             if(blockcapacity) return true;
@@ -433,7 +430,8 @@ namespace renderer
         LightStorage lightstorage()
         {
             if(!staticlights.name || !dynamiclights.name) return {};
-            return { staticlights.name, dynamiclights.name, environment, int(staticlights.records.size()), int(dynamiclights.records.size()) };
+            return { staticlights.name, dynamiclights.name, environment, int(staticlights.records.size()), int(dynamiclights.records.size()),
+                     sunslot, sunactive };
         }
 
         void releaselightstorage()

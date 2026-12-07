@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "geometryprofile.h"
+#include "../renderer/lighting/lighting.h"
 
 CVAR1R(ambient, 0x191919);
 CVAR1R(shadowmapambient, 0x191919);
@@ -591,6 +592,6 @@ void clearlights()
 void initlights()
 {
     clearshadowcache();
-    loaddeferredlightshaders();
+    if(!renderer::lighting::lighting) loaddeferredlightshaders();
 }
 

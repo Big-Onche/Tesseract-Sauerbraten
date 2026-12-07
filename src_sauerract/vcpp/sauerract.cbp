@@ -241,6 +241,7 @@
 		<Unit filename="../renderer/lighting/direct.cpp" />
 		<Unit filename="../renderer/lighting/sampling.cpp" />
 		<Unit filename="../renderer/lighting/shadows.cpp" />
+		<Unit filename="../renderer/lighting/sun.cpp" />
 		<Unit filename="../renderer/raytracing/raytracing.cpp" />
 		<Unit filename="../renderer/raytracing/raytracing.h" />
 		<Unit filename="../renderer/raytracing/scene.cpp" />

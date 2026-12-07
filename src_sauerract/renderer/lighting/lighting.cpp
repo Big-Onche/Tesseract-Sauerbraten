@@ -40,6 +40,7 @@ namespace renderer
         void mapunloaded()
         {
             mapready = false;
+            requested = false;
             selectphysical(false);
             clearmaplights();
         }
