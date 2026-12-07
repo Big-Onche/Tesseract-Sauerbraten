@@ -3,6 +3,7 @@
 #include "raytracing/raytracing.h"
 
 #include <algorithm>
+#include <bitset>
 
 namespace renderer
 {
@@ -31,9 +32,11 @@ namespace renderer
                 "RT fallback rays", "Fallback mask VRAM", "Fallback ray storage VRAM",
                 "RT reflection total", "Water reflections", "Glass reflections", "Transparent reflection preparation",
                 "Reflection spatial upscaling", "Transparent reflection VRAM",
-                "Water SSR success rate", "Glass SSR success rate", "Water RT fallback rays", "Glass RT fallback rays"
+                "Water SSR success rate", "Glass SSR success rate", "Water RT fallback rays", "Glass RT fallback rays",
+                "Lighting visibility AnyHit diagnostic", "Lighting visibility ClosestHit diagnostic"
             };
-            static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME && PASS_COUNT <= 64, "Invalid render profiler passes");
+            static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
+            using PassSet = std::bitset<PASS_COUNT>;
 
             struct QueryFrame
             {
@@ -41,14 +44,14 @@ namespace renderer
                 Pass passes[MAX_SCOPES];
                 LegacyResult legacyresults[MAX_SCOPES];
                 unsigned int number;
-                uint64_t incomplete;
+                PassSet incomplete;
                 int used, allocated;
             };
 
             struct Sample
             {
                 unsigned int number;
-                uint64_t valid;
+                PassSet valid;
                 float ms[PASS_COUNT];
             };
 
@@ -65,7 +68,7 @@ namespace renderer
             unsigned int serial, latestframe, reflectionstart;
             unsigned long long lastreflectionsettings;
             bool reflectionsettingsvalid;
-            uint64_t activepasses, visiblepasses;
+            PassSet activepasses, visiblepasses;
             int head, pending, lastrefresh, displayedwindow, reflectionwidth, reflectionheight;
             int reflectionviewwidth, reflectionviewheight;
             float framems = -1;
@@ -79,22 +82,22 @@ namespace renderer
                     // The final frame timestamp also gates every preceding scope in this batch.
                     if(!queryready(frame.queries[1])) break;
                     double elapsed[PASS_COUNT] = {};
-                    uint64_t valid = 0;
+                    PassSet valid;
                     loopi(frame.used)
                     {
                         const uint64_t start = queryresult(frame.queries[2*i]), finish = queryresult(frame.queries[2*i + 1]);
                         const Pass pass = frame.passes[i];
-                        if(finish < start) frame.incomplete |= 1ull << pass;
+                        if(finish < start) frame.incomplete.set(pass);
                         else
                         {
                             const double ms = double(finish - start)*1e-6;
                             elapsed[pass] += ms;
-                            valid |= 1ull << pass;
+                            valid.set(pass);
                             frame.legacyresults[i].publish(float(ms));
                         }
                     }
                     valid &= ~frame.incomplete;
-                    loopi(PASS_COUNT) if(valid & (1ull << i)) record(frame.number, Pass(i), elapsed[i]);
+                    loopi(PASS_COUNT) if(valid[i]) record(frame.number, Pass(i), elapsed[i]);
                     head = (head + 1)%QUERY_FRAMES;
                     --pending;
                 }
@@ -144,11 +147,12 @@ namespace renderer
             if(!++serial) ++serial;
             Sample &sample = history[serial%HISTORY_SLOTS];
             sample.number = serial;
-            sample.valid = 0;
+            sample.valid.reset();
             recording = &queries[(head + pending)%QUERY_FRAMES];
             recording->number = recordingframe = serial;
             recording->used = 0;
-            recording->incomplete = activepasses = 0;
+            recording->incomplete.reset();
+            activepasses.reset();
             if(begin(FRAME) < 0)
             {
                 recording = NULL;
@@ -169,7 +173,7 @@ namespace renderer
         unsigned int track(Pass pass)
         {
             if(!recordingframe || drawtex) return 0;
-            activepasses |= 1ull << pass;
+            activepasses.set(pass);
             return recordingframe;
         }
 
@@ -178,12 +182,11 @@ namespace renderer
             if(!frame || !renderprofiler) return;
             Sample &sample = history[frame%HISTORY_SLOTS];
             if(sample.number != frame) return;
-            const uint64_t bit = 1ull << pass;
-            if(sample.valid & bit) sample.ms[pass] += float(ms);
+            if(sample.valid[pass]) sample.ms[pass] += float(ms);
             else
             {
                 sample.ms[pass] = float(ms);
-                sample.valid |= bit;
+                sample.valid.set(pass);
             }
             if(pass == FRAME)
             {
@@ -198,7 +201,7 @@ namespace renderer
             if(!recording || (pass != FRAME && !track(pass))) return -1;
             if(recording->used >= MAX_SCOPES)
             {
-                recording->incomplete |= 1ull << pass;
+                recording->incomplete.set(pass);
                 return -1;
             }
             if(recording->used == recording->allocated)
@@ -258,13 +261,14 @@ namespace renderer
                 memset(frame.queries, 0, sizeof(frame.queries));
                 frame.allocated = 0;
             }
-            memset(history, 0, sizeof(history));
+            for(Sample &sample : history) sample = {};
             memset(summaries, 0, sizeof(summaries));
             recording = NULL;
             recordingframe = latestframe = 0;
             reflectionsettingsvalid = false;
             reflectionstart = 0;
-            activepasses = visiblepasses = 0;
+            activepasses.reset();
+            visiblepasses.reset();
             head = pending = displayedwindow = 0;
             framems = -1;
             sessionactive = dirty = false;
@@ -282,7 +286,7 @@ namespace renderer
             reflectionviewwidth = viewwidth;
             reflectionviewheight = viewheight;
             reflectionstart = recordingframe ? recordingframe : serial + 1;
-            for(int i = RT_REFLECTION_TRACE_SHADE; i < FRAME; ++i) summaries[i] = {};
+            for(int i = RT_REFLECTION_TRACE_SHADE; i < PHYSICAL_VISIBILITY_ANY; ++i) summaries[i] = {};
             dirty = true;
         }
 
@@ -300,9 +304,9 @@ namespace renderer
                 loopj(displayedwindow)
                 {
                     const unsigned int number = latestframe - j;
-                    if(i >= RT_REFLECTION_TRACE_SHADE && number < reflectionstart) continue;
+                    if(i >= RT_REFLECTION_TRACE_SHADE && i < PHYSICAL_VISIBILITY_ANY && number < reflectionstart) continue;
                     const Sample &sample = history[number%HISTORY_SLOTS];
-                    if(sample.number != number || !(sample.valid & (1ull << i))) continue;
+                    if(sample.number != number || !sample.valid[i]) continue;
                     values[count++] = sample.ms[i];
                     sum += sample.ms[i];
                 }
@@ -338,7 +342,8 @@ namespace renderer
                 const Summary &row = summaries[i];
                 if(!row.count) continue;
                 const char *format = "%.2f";
-                if(i < RT_STATIC_NODES || (i >= RT_REFLECTION_ALL && i <= RT_REFLECTION_UPSCALE)) format = "%.2f ms";
+                if(i < RT_STATIC_NODES || (i >= RT_REFLECTION_ALL && i <= RT_REFLECTION_UPSCALE) || i >= PHYSICAL_VISIBILITY_ANY)
+                    format = "%.2f ms";
                 else if(i == RT_SSR_SUCCESS || i == RT_WATER_SSR_SUCCESS || i == RT_GLASS_SSR_SUCCESS) format = "%.2f%%";
                 else if(i == RT_FALLBACK_MASK_VRAM || i == RT_FALLBACK_RAY_VRAM || i == RT_REFLECTION_RECEIVER_VRAM) format = "%.1f KiB";
                 else if(i == RT_SSR_RAYS || i == RT_SSR_HITS || i == RT_FALLBACK_RAYS ||
@@ -359,10 +364,12 @@ namespace renderer
         {
             refresh();
             const char *title = "\f2SAUERRACT  |  GLOBAL GPU PROFILER";
-            const uint64_t passes = recordingframe ? activepasses : visiblepasses;
+            const PassSet &passes = recordingframe ? activepasses : visiblepasses;
             const auto onscreen = [&](int pass)
             {
-                return (passes & (1ull << pass)) && (pass < RT_UPLOAD || (pass >= RT_REFLECTION_ALL && pass <= RT_REFLECTION_UPSCALE));
+                return passes[pass] &&
+                       (pass < RT_UPLOAD || (pass >= RT_REFLECTION_ALL && pass <= RT_REFLECTION_UPSCALE) ||
+                        pass == PHYSICAL_VISIBILITY_ANY || pass == PHYSICAL_VISIBILITY_CLOSEST);
             };
             int rows = 0;
             float labelwidth = text_widthf("Render pass");

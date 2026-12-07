@@ -35,6 +35,31 @@ namespace renderer
         Shader *loaddirectshader(const DirectLayout &layout);
         void shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount);
         void bindsamplingparams();
+        void updatevisibility(bool enabled);
+        void cleanupvisibility();
+
+        struct VisibilityDebug
+        {
+            Shader *shader = nullptr;
+            int mode = 0;
+            explicit VisibilityDebug(const DirectLayout &layout);
+            ~VisibilityDebug();
+            void bind() const;
+            VisibilityDebug(const VisibilityDebug &) = delete;
+            VisibilityDebug &operator=(const VisibilityDebug &) = delete;
+
+        private:
+            struct Binding
+            {
+                int name;
+                int64_t offset, size;
+            };
+            static constexpr int coverageunits = 16;
+            Binding buffers[4];
+            int textures[coverageunits], samplers[coverageunits];
+            int generic, coveragecount = 0;
+            bool statistics = false;
+        };
 
         enum LightType : uint32_t { SUN, POINT, SPOT, SPHERE, DISK, RECTANGLE, SKY, CAPSULE, LIGHT_TYPE_COUNT };
         enum LightFlags : uint32_t

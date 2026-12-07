@@ -24,7 +24,8 @@ namespace renderer
             PARTICLE_COLLISIONS = 1 << 0,
             SURFACE_QUERIES = 1 << 1,
             SURFACE_DEBUG = 1 << 2,
-            REFLECTIONS = 1 << 3
+            REFLECTIONS = 1 << 3,
+            LIGHT_VISIBILITY = 1 << 4
         };
 
         enum Visibility
@@ -76,6 +77,9 @@ namespace renderer
         unsigned int preparematerials(MaterialTextures textures = ALL_MATERIAL_TEXTURES);
         void bindmaterialbatch(unsigned int program, unsigned int batch);
         void forgetmaterialtexture(unsigned int texture);
+        // Coverage-only table shared with reflections. A negative count signals an unavailable table.
+        int preparevisibilitycoverage();
+        void bindvisibilitycoverage(unsigned int program, unsigned int firstunit);
         unsigned long long materialbytes();
         bool debugview();
         const char *profilesummary();

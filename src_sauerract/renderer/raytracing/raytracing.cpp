@@ -184,7 +184,7 @@ namespace renderer
 
         bool trackingmodels()
         {
-            return worldvalid && (consumers & (SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS));
+            return worldvalid && (consumers & (SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS | LIGHT_VISIBILITY));
         }
 
         void worldready(bool authoredchanged)
@@ -283,7 +283,7 @@ namespace renderer
             double tlasms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             start = Clock::now();
             // Snapshot material acceptance on the render thread before encoding the GPU leaf words.
-            const bool stagematerials = built && (consumers & (SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS));
+            const bool stagematerials = built && (consumers & (SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS | LIGHT_VISIBILITY));
             const size_t previousflags = stagematerials ? stageintersectionflags(scene.materials) : 0;
             size_t uploaded = 0;
             bool success;

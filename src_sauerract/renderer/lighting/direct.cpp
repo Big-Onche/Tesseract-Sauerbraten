@@ -67,7 +67,7 @@ namespace renderer
             }
 
             defformatstring(name, "physicallighting_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal));
-            Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d",
+            Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0",
                                             name, layout.mode, int(layout.packednormal));
             if(shader && shader != nullshader) return shader;
             conoutf(CON_WARN, "Physical lighting shader failed to load. Using Legacy lighting.");
@@ -82,6 +82,7 @@ namespace renderer
 
             const LightStorage storage = lightstorage();
             const ScopedLightBindings bindings(storage);
+            const VisibilityDebug visibility(layout);
 
             // A depth texture cannot be sampled while attached to the draw framebuffer.
             if(inputs.depthattached)
@@ -106,26 +107,31 @@ namespace renderer
             glDisable(GL_DEPTH_TEST);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glEnable(GL_BLEND);
-            shader.set();
+            (visibility.shader ? *visibility.shader : shader).set();
             const bool fullbrightview = editmode && fullbright;
             LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
             LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
             LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
             bindsamplingparams();
+            visibility.bind();
             if(layout.mode == RESOLVE) LOCALPARAMI(physicalSamples, samplecount);
-            if(layout.mode == MASKED_SAMPLES)
             {
-                glEnable(GL_SAMPLE_MASK);
-                loopi(samplecount)
+                profiling::Scope anyhittimer(profiling::PHYSICAL_VISIBILITY_ANY, visibility.shader && visibility.mode == 1);
+                profiling::Scope closesttimer(profiling::PHYSICAL_VISIBILITY_CLOSEST, visibility.shader && visibility.mode == 2);
+                if(layout.mode == MASKED_SAMPLES)
                 {
-                    glSampleMaski_(0, 1u << i);
-                    LOCALPARAMI(physicalSample, i);
-                    screenquad();
+                    glEnable(GL_SAMPLE_MASK);
+                    loopi(samplecount)
+                    {
+                        glSampleMaski_(0, 1u << i);
+                        LOCALPARAMI(physicalSample, i);
+                        screenquad();
+                    }
+                    glSampleMaski_(0, ~0u);
+                    glDisable(GL_SAMPLE_MASK);
                 }
-                glSampleMaski_(0, ~0u);
-                glDisable(GL_SAMPLE_MASK);
+                else screenquad();
             }
-            else screenquad();
             glDisable(GL_BLEND);
             glEnable(GL_DEPTH_TEST);
 

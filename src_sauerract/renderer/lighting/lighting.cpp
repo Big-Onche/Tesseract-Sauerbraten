@@ -19,7 +19,11 @@ namespace renderer
             {
                 if(enabled == active) return;
                 active = enabled;
-                if(!enabled) releaselightstorage();
+                if(!enabled)
+                {
+                    cleanupvisibility();
+                    releaselightstorage();
+                }
                 // Both histories contain contributions from the previously selected backend.
                 tqaaframe = 0;
                 reseteyeadaptation();
@@ -59,6 +63,7 @@ namespace renderer
             requested = true;
             samplecount = samples;
             selectphysical(directshader != NULL);
+            updatevisibility(active);
         }
 
         bool physical()

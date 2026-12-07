@@ -537,12 +537,12 @@ namespace renderer
             return bindlesstablevalid = true;
         }
 
-        static void bindtextures(const MaterialBatch &entry, GLenum restoreunit)
+        static void bindtextures(const MaterialBatch &entry, GLenum restoreunit, uint firstunit = 0)
         {
             for(uint i = 0; i < entry.count; ++i)
             {
-                glActiveTexture_(GL_TEXTURE0 + i);
-                if(glBindSampler_) glBindSampler_(i, 0);
+                glActiveTexture_(GL_TEXTURE0 + firstunit + i);
+                if(glBindSampler_) glBindSampler_(firstunit + i, 0);
                 glBindTexture(GL_TEXTURE_2D, entry.textures[i]);
             }
             glActiveTexture_(restoreunit);
@@ -585,6 +585,19 @@ namespace renderer
         {
             glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING, coveragematerials.name);
             bindtextures(coveragebatch, GL_TEXTURE0);
+        }
+
+        int preparevisibilitycoverage()
+        {
+            return preparereflectionmaterials() && preparecoveragematerials() ? int(coveragebatch.count) : -1;
+        }
+
+        void bindvisibilitycoverage(unsigned int program, unsigned int firstunit)
+        {
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, MATERIAL_BINDING, coveragematerials.name);
+            bindtextures(coveragebatch, GL_TEXTURE0, firstunit);
+            bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"),
+                              glGetUniformLocation_(program, "rtIgnoreIntersectionFlags"));
         }
 
         void bindbindlessmaterials()
