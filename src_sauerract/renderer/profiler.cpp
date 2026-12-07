@@ -34,7 +34,8 @@ namespace renderer
                 "Reflection spatial upscaling", "Transparent reflection VRAM",
                 "Water SSR success rate", "Glass SSR success rate", "Water RT fallback rays", "Glass RT fallback rays",
                 "Lighting visibility AnyHit diagnostic", "Lighting visibility ClosestHit diagnostic",
-                "Physical Sun + opaque direct", "Legacy CSM"
+                "Physical Sun + opaque direct", "Legacy CSM", "Physical Point Lights + opaque direct",
+                "Legacy Point Shadows (cubemaps)", "Legacy local shadows (includes spotlights)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;

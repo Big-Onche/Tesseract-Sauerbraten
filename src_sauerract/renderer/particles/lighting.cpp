@@ -90,6 +90,21 @@ namespace renderer
             return lighttexture ? size_t(LIGHT_TEXTURE_WIDTH)*lighttexrows*sizeof(vec4) : 0;
         }
 
+        bool needslocalpointshadows()
+        {
+            if(!initialized() || !hassubmission()) return false;
+            const bool optical = gpuparticleshadowmaxlights > 0 && gpuparticleshadowquality == 3;
+            const Definitions &definitions = currentdefinitions();
+            loopi(END_BATCHES) if(drawable(i))
+            {
+                int material = batchmaterial(i, definitions);
+                if(material < 0) continue;
+                const GPUMaterial &m = definitions.materials[material].gpu;
+                if(lightingmode(m) >= LIGHT_DIFFUSE || (optical && castsopticalshadow(m))) return true;
+            }
+            return false;
+        }
+
         void preparelighting()
         {
             ProfileCPUTime cpu(CPU_RENDER);

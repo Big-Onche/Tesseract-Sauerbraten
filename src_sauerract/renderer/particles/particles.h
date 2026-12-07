@@ -29,6 +29,7 @@ namespace renderer
             vec4 position, color, secondary, attenuation, spot, shadow, atlas, shape, axisX, axisY;
         };
         void preparelighting();
+        bool needslocalpointshadows();
         void collectlighting(bool forward, bool local);
         void addlight(const Light &light, const vec4 &bounds, const vec &origin, float radius);
         void addsunshadow(int split, const matrix3 &basis, const vec &center, const vec &bounds);

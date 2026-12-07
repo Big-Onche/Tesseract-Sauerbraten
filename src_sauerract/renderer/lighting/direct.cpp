@@ -17,13 +17,13 @@ namespace renderer
                 {
                     GLint name;
                     GLint64 offset, size;
-                } previous[2] = {};
+                } previous[3] = {};
 
                 explicit ScopedLightBindings(const LightStorage &storage)
                 {
-                    const GLuint buffers[] = { storage.staticbuffer, storage.dynamicbuffer };
+                    const GLuint buffers[] = { storage.staticbuffer, storage.dynamicbuffer, storage.localgrid };
                     glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &generic);
-                    loopi(2)
+                    loopi(3)
                     {
                         const GLuint index = STATIC_LIGHT_BINDING + i;
                         Binding &binding = previous[i];
@@ -39,7 +39,7 @@ namespace renderer
 
                 ~ScopedLightBindings()
                 {
-                    loopi(2)
+                    loopi(3)
                     {
                         const GLuint index = STATIC_LIGHT_BINDING + i;
                         const Binding &binding = previous[i];
@@ -67,7 +67,7 @@ namespace renderer
             }
 
             defformatstring(name, "physicallighting_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal));
-            Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0",
+            Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0",
                                             name, layout.mode, int(layout.packednormal));
             if(shader && shader != nullshader) return shader;
             conoutf(CON_WARN, "Physical lighting shader failed to load. Using Legacy lighting.");
@@ -83,9 +83,12 @@ namespace renderer
             const ScopedLightBindings bindings(storage);
             const bool fullbrightview = editmode && fullbright;
             const bool sunactive = storage.sunactive && !fullbrightview;
-            const VisibilityBindings visibility(layout, sunactive, inputs.shadowoffset != 0);
+            const bool pointactive = storage.pointactive && !fullbrightview;
+            const VisibilityBindings visibility(layout, sunactive, pointactive, inputs.shadowoffset != 0);
             const bool samplesun = sunactive && visibility.shader && !visibility.mode && !visibility.sundebug;
-            profiling::Scope timer(samplesun ? profiling::PHYSICAL_SUN_DIRECT : profiling::PHYSICAL_LIGHTING);
+            const bool samplepoint = pointactive && !visibility.mode && !visibility.sundebug && !visibility.pointdebug;
+            profiling::Scope timer(samplepoint ? profiling::PHYSICAL_POINT_DIRECT :
+                                   samplesun ? profiling::PHYSICAL_SUN_DIRECT : profiling::PHYSICAL_LIGHTING);
 
             // A depth texture cannot be sampled while attached to the draw framebuffer.
             if(inputs.depthattached)
@@ -117,7 +120,8 @@ namespace renderer
             glEnable(GL_BLEND);
             (visibility.shader ? *visibility.shader : shader).set();
             LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
-            if(visibility.shader) LOCALPARAMI(physicalSunSlot, fullbrightview ? -1 : storage.sunslot);
+            LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE);
+            if(visibility.shader) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
             LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
             LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
             bindsamplingparams();

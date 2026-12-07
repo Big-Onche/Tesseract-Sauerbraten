@@ -82,6 +82,7 @@ namespace renderer
             };
 
             LightBuffer staticlights, dynamiclights;
+            LightStorage storage;
             FrameStats stats;
             std::vector<MapLight> maplights;
             std::vector<int> edited, animated;
@@ -177,7 +178,10 @@ namespace renderer
                 if(!(e.flags & EF_NOVIS)) properties |= VISIBLE;
                 const float range = max(float(e.attr1), 0.0f);
                 const vec color = vec(e.attr2, e.attr3, e.attr4).max(0).div(255);
-                const bool sized = type == RECTANGLE ? e.emitter.width > 0 && e.emitter.height > 0 :
+                const bool point = mappoint(e);
+                const float pointradius = point ? pointemissionradius(e) : 0;
+                if(point) properties |= POINT_RT;
+                const bool sized = point ? pointradius > 0 : type == RECTANGLE ? e.emitter.width > 0 && e.emitter.height > 0 :
                                    (type == SPHERE || type == DISK || type == CAPSULE) && e.emitter.radius > 0;
                 GPULight primary = makelight(id, type, properties | (sized ? 0u : uint32_t(DELTA)), color, state.intensity);
                 setlocalrange(primary, state.o, range);
@@ -186,6 +190,7 @@ namespace renderer
                 if(range > 0 && state.intensity > 0 && (!color.iszero() || hassecondary)) primary.metadata[2] |= ENABLED;
                 if(spotlight) setcone(primary, vec(e.attached->o).sub(state.o), e.attached->attr1);
                 if(type == SPHERE || type == DISK || type == CAPSULE) primary.shapeInner[0] = e.emitter.radius;
+                if(point) primary.shapeInner[0] = pointradius;
                 if(type == RECTANGLE || type == CAPSULE)
                 {
                     primary.shapeInner[0] = type == RECTANGLE ? e.emitter.width : e.emitter.radius;
@@ -352,7 +357,7 @@ namespace renderer
             light.metadata[0] = id;
             light.metadata[1] = type;
             light.metadata[2] = flags;
-            const LightType intensitytype = (flags & DELTA) && type != SUN ? POINT : type;
+            const LightType intensitytype = (flags & POINT_RT) || ((flags & DELTA) && type != SUN) ? POINT : type;
             setvalues(light.colorIntensity, color, legacyintensity(intensitytype, intensity));
             light.orientation[3] = 1;
             return light;
@@ -367,7 +372,7 @@ namespace renderer
             glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &fragment);
             glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &compute);
-            if(bindings <= DYNAMIC_LIGHT_BINDING || fragment < 2 || compute < 2) return false;
+            if(bindings <= LOCAL_LIGHT_GRID_BINDING || fragment < 3 || compute < 2) return false;
             GLint64 bytes = 0;
             glGetInteger64v_(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &bytes);
             if(bytes < GLint64(sizeof(GPULight))) return false;
@@ -410,7 +415,6 @@ namespace renderer
                 conoutf(CON_WARN, "Physical light storage exceeds the GPU shader storage block limit. Using Legacy lighting.");
                 return false;
             }
-            if(!staticlights.pending() && !dynamiclights.pending()) return true;
             bool uploaded;
             {
                 profiling::Scope timer(profiling::LIGHT_UPLOAD);
@@ -418,6 +422,13 @@ namespace renderer
                 GLint previous = 0;
                 glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previous);
                 uploaded = upload(staticlights) && upload(dynamiclights);
+                if(uploaded)
+                {
+                    storage = { staticlights.name, dynamiclights.name, environment, 0, int(staticlights.records.size()),
+                                int(dynamiclights.records.size()), sunslot, 0, sunactive, false };
+                    uploaded = buildlocalgrid(staticlights.records.data(), storage.staticcount, dynamiclights.records.data(),
+                                              storage.dynamiccount, storage);
+                }
                 glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(previous));
             }
             stats.sync = elapsedmillis(collected, SDL_GetPerformanceCounter());
@@ -429,15 +440,15 @@ namespace renderer
 
         LightStorage lightstorage()
         {
-            if(!staticlights.name || !dynamiclights.name) return {};
-            return { staticlights.name, dynamiclights.name, environment, int(staticlights.records.size()), int(dynamiclights.records.size()),
-                     sunslot, sunactive };
+            return storage;
         }
 
         void releaselightstorage()
         {
             staticlights.release();
             dynamiclights.release();
+            releaselocalgrid();
+            storage = {};
             blockcapacity = 0;
             stats = {};
             rescan = true;
@@ -484,12 +495,17 @@ namespace renderer
             const char *names[] = { "sun", "point", "spot", "sphere", "disk", "rectangle", "sky", "capsule" };
             static_assert(sizeof(names)/sizeof(names[0]) == LIGHT_TYPE_COUNT, "Missing light type name");
             size_t counts[LIGHT_TYPE_COUNT] = {};
-            for(const GPULight &light : staticlights.records) ++counts[light.metadata[1]];
-            for(const GPULight &light : dynamiclights.records) ++counts[light.metadata[1]];
+            uint64_t points = 0;
+            for(const LightBuffer *buffer : { &staticlights, &dynamiclights }) for(const GPULight &light : buffer->records)
+            {
+                ++counts[light.metadata[1]];
+                if((light.metadata[2] & (POINT_RT | SECONDARY)) == POINT_RT) ++points;
+            }
             const uint64_t staticcount = staticlights.records.size(), dynamiccount = dynamiclights.records.size();
             conoutf("Lighting: %" PRIu64 " registered (%" PRIu64 " static, %" PRIu64 " dynamic)",
                     staticcount + dynamiccount, staticcount, dynamiccount);
             loopi(LIGHT_TYPE_COUNT) conoutf("  %s: %" PRIu64, names[i], uint64_t(counts[i]));
+            conoutf("Registered Point Lights: %" PRIu64, points);
             const uint64_t staticcapacity = staticlights.capacity, dynamiccapacity = dynamiclights.capacity;
             conoutf("Lighting SSBOs: %" PRIu64 " static + %" PRIu64 " dynamic slots, %" PRIu64 " bytes allocated",
                     staticcapacity, dynamiccapacity, (staticcapacity + dynamiccapacity)*sizeof(GPULight));

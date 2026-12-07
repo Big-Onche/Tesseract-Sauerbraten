@@ -41,8 +41,8 @@ namespace renderer
         struct VisibilityBindings
         {
             Shader *shader = nullptr;
-            int mode = 0, sundebug = 0;
-            VisibilityBindings(const DirectLayout &layout, bool sunactive, bool hmmreceiver);
+            int mode = 0, sundebug = 0, pointdebug = 0;
+            VisibilityBindings(const DirectLayout &layout, bool sunactive, bool pointactive, bool hmmreceiver);
             ~VisibilityBindings();
             void bind() const;
             VisibilityBindings(const VisibilityBindings &) = delete;
@@ -66,7 +66,7 @@ namespace renderer
         {
             ENABLED = 1u << 0, DYNAMIC = 1u << 1, SHADOW = 1u << 2, DYNAMIC_SHADOW = 1u << 3,
             VOLUMETRIC = 1u << 4, SPECULAR = 1u << 5, COLORED_SHADOW = 1u << 6, CONE = 1u << 7,
-            SECONDARY = 1u << 8, VISIBLE = 1u << 9, HAS_SECONDARY = 1u << 10, DELTA = 1u << 11
+            SECONDARY = 1u << 8, VISIBLE = 1u << 9, HAS_SECONDARY = 1u << 10, DELTA = 1u << 11, POINT_RT = 1u << 12
         };
 
         // std430 ABI shared with config/glsl/lighting/lights.cfg.
@@ -80,17 +80,21 @@ namespace renderer
             uint32_t metadata[4];     // Stable ID, light type, flags, and environment revision for sky.
         };
 
-        enum { STATIC_LIGHT_BINDING = 0, DYNAMIC_LIGHT_BINDING = 1 };
+        enum { STATIC_LIGHT_BINDING = 0, DYNAMIC_LIGHT_BINDING = 1, LOCAL_LIGHT_GRID_BINDING = 2, LOCAL_LIGHT_TILE_SIZE = 64 };
         struct LightStorage
         {
-            unsigned int staticbuffer, dynamicbuffer, environment;
-            int staticcount, dynamiccount, sunslot;
-            bool sunactive;
+            unsigned int staticbuffer, dynamicbuffer, environment, localgrid;
+            int staticcount, dynamiccount, sunslot, gridwidth;
+            bool sunactive, pointactive;
         };
 
-        extern int lighting, lightingsundebug;
+        extern int lighting, lightingsundebug, lightingpoint, lightingpointdebug;
         GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity);
         bool mapsun(GPULight &sun);
+        bool mappoint(const extentity &light);
+        float pointemissionradius(const extentity &light);
+        bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage);
+        void releaselocalgrid();
         LightStorage lightstorage();
         bool lightstoragesupported();
         bool synclightstorage();

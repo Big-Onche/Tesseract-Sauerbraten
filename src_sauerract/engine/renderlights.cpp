@@ -3523,6 +3523,12 @@ void viewlightscissor()
 
 VARR(keeplargelights, 0 , 0, 1);
 
+static bool deferpointshadows(const lightinfo &light)
+{
+    return light.ent >= 0 && !light.spot && !(volumetric && (light.flags & L_VOLUMETRIC)) &&
+           renderer::lighting::mappoint(*entities::getents()[light.ent]);
+}
+
 void collectlights()
 {
     lightdebug::scope lighttimer(lightdebug::COLLECT);
@@ -3621,11 +3627,12 @@ void collectlights()
 
     smused = 0;
 
+    const bool deferpoints = renderer::lighting::lightingpoint && renderer::lighting::physical() && !debugshadowatlas;
     if(smcache && !smnoshadow && shadowcache.numelems) loop(mismatched, 2) loopv(lightorder)
     {
         int idx = lightorder[i];
         lightinfo &l = lights[idx];
-        if(l.noshadow()) continue;
+        if(l.noshadow() || (deferpoints && deferpointshadows(l))) continue;
 
         shadowcacheval *cached = shadowcache.access(l);
         if(!cached) continue;
@@ -3805,6 +3812,19 @@ void packlights()
     lightpassesused = 0;
     batchrects.setsize(0);
 
+    const bool deferpoints = renderer::lighting::lightingpoint && renderer::lighting::physical() && !debugshadowatlas && !smnoshadow;
+    // Opaque model lists and particle submissions are complete by the time the atlas is packed.
+    bool checkedconsumers = false, particles = false;
+    float sx1 = 1, sy1 = 1, sx2 = -1, sy2 = -1;
+    auto includereceivers = [&](float x1, float y1, float x2, float y2)
+    {
+        if(x1 >= x2 || y1 >= y2) return;
+        sx1 = min(sx1, x1);
+        sy1 = min(sy1, y1);
+        sx2 = max(sx2, x2);
+        sy2 = max(sy2, y2);
+    };
+
     loopv(lightorder)
     {
         int idx = lightorder[i];
@@ -3821,7 +3841,24 @@ void packlights()
             continue;
         }
 
-        if(!l.noshadow() && !smnoshadow && l.shadowmap < 0)
+        bool needsmap = !l.noshadow() && !smnoshadow && l.shadowmap < 0;
+        if(needsmap && deferpoints && deferpointshadows(l))
+        {
+            if(!checkedconsumers)
+            {
+                checkedconsumers = true;
+                particles = renderer::particles::needslocalpointshadows();
+                includereceivers(transmdlsx1, transmdlsy1, transmdlsx2, transmdlsy2);
+                if(findalphavas()) includereceivers(alphafrontsx1, alphafrontsy1, alphafrontsx2, alphafrontsy2);
+                if(findmaterials())
+                {
+                    includereceivers(matliquidsx1, matliquidsy1, matliquidsx2, matliquidsy2);
+                    includereceivers(matsolidsx1, matsolidsy1, matsolidsx2, matsolidsy2);
+                }
+            }
+            needsmap = particles || (l.sx1 < sx2 && l.sx2 > sx1 && l.sy1 < sy2 && l.sy2 > sy1);
+        }
+        if(needsmap)
         {
             float prec = smprec, lod;
             int w, h;
@@ -4544,6 +4581,18 @@ void rendershadowmaps(int offset = 0)
 
     for(; offset < shadowmaps.length(); offset++) if(shadowmaps[offset].light >= 0) break;
     if(offset >= shadowmaps.length()) return;
+
+    using namespace renderer::profiling;
+    bool pointmaps = false, spotmaps = false;
+    if(recordingframe) for(int i = offset; i < shadowmaps.length(); ++i)
+    {
+        const int light = shadowmaps[i].light;
+        if(light < 0) continue;
+        if(lights[light].spot) spotmaps = true;
+        else pointmaps = true;
+        if(spotmaps && pointmaps) break;
+    }
+    Scope localtimer(spotmaps ? LEGACY_LOCAL_SHADOWS : LEGACY_POINT_SHADOWS, pointmaps || spotmaps);
 
     if(inoq)
     {
