@@ -3528,7 +3528,7 @@ static bool deferlocalshadows(const lightinfo &light)
     if(light.ent < 0 || (volumetric && (light.flags & L_VOLUMETRIC))) return false;
     using namespace renderer::lighting;
     const extentity &entity = *entities::getents()[light.ent];
-    return light.spot ? mapspot(entity) : lightingpoint && mappoint(entity);
+    return light.spot ? mapspot(entity) : (lightingpoint && mappoint(entity)) || maparea(entity);
 }
 
 void collectlights()

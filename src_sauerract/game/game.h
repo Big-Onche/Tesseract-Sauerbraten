@@ -777,6 +777,7 @@ namespace game
     extern void unignore(int cn);
     extern bool isignored(int cn);
     extern bool addmsg(int type, const char *fmt = NULL, ...);
+    constexpr char LIGHT_EMITTER_EDIT[] = "light_emitter_edit";
     extern void switchname(const char *name);
     extern void switchteam(const char *name);
     extern void switchplayermodel(int playermodel);

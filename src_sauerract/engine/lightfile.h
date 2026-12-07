@@ -19,7 +19,7 @@ namespace lightfile
         BLINK_FREQUENCY, BLINK_DUTY, BLINK_PHASE, BLINK_FADE,
         SINE_MINIMUM, SINE_MAXIMUM, SINE_PERIOD,
         ATTENUATION_EXPONENT, ATTENUATION_MINDISTANCE, ATTENUATION_EDGE, ATTENUATION_ENABLED, SECONDARY_COLOR, SECONDARY_RADIUS,
-        SHADOW_MODE, SOFT_MULTIPLIER, SOFT_RADIUS, SOFT_SAMPLES, SOFT_DISTANCE, SOFT_MINPIXELS, NUMVALUES
+        SHADOW_MODE, SOFT_MULTIPLIER, SOFT_RADIUS, SOFT_SAMPLES, SOFT_DISTANCE, SOFT_MINPIXELS, TWO_SIDED, NUMVALUES
     };
 
     struct record
@@ -109,7 +109,8 @@ namespace lightfile
         { "soft.max_radius", SOFT_RADIUS, 1, -1, 32, false, true },
         { "soft.samples", SOFT_SAMPLES, 1, -1, 8, true, true },
         { "soft.distance", SOFT_DISTANCE, 1, -1, 16384, false, true },
-        { "soft.min_pixels", SOFT_MINPIXELS, 1, -1, 1024, false, true }
+        { "soft.min_pixels", SOFT_MINPIXELS, 1, -1, 1024, false, true },
+        { "emitter.two_sided", TWO_SIDED, 1, 0, 1, true, true }
     };
     static const char *const shapes[] = { "point", "sphere", "disk", "capsule", "rectangle" };
 

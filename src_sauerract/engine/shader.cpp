@@ -196,7 +196,7 @@ namespace
     const char *queuename;
 
     constexpr uint32_t binarymagic = 0x53474331u;
-    constexpr uinWt32_t maxbinarysize = 64u*1024u*1024u;
+    constexpr uint32_t maxbinarysize = 64u*1024u*1024u;
 
     // Cache programs within a driver and shader ABI. Lengths delimit each input to avoid ambiguous concatenation.
     void cachefield(std::string &key, const std::string &field)

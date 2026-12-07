@@ -32,9 +32,10 @@ enum { LIGHT_POINT = 0, LIGHT_SPHERE, LIGHT_DISK, LIGHT_CAPSULE, LIGHT_RECTANGLE
 struct lightshape
 {
     int type;
+    bool twosided;
     float radius, width, height, yaw, pitch, roll;
 
-    lightshape() : type(LIGHT_POINT), radius(0), width(0), height(0), yaw(0), pitch(0), roll(0) {}
+    lightshape() : type(LIGHT_POINT), twosided(false), radius(0), width(0), height(0), yaw(0), pitch(0), roll(0) {}
 
     void axes(vec &x, vec &y) const
     {

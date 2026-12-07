@@ -123,9 +123,10 @@ namespace renderer
             {
                 // Match half-strength Legacy diffuse at half the editor's default light range (128 units).
                 constexpr float referenceDistance = 64.0f;
-                if(type == POINT || type == SPOT) return max(scale, 0.0f)*(0.5f*PI*referenceDistance*referenceDistance);
+                if(type == POINT || type == SPHERE || type == SPOT || type == DISK || type == RECTANGLE)
+                    return max(scale, 0.0f)*(0.5f*PI*referenceDistance*referenceDistance);
                 if(type == SUN) return max(scale, 0.0f)*PI;
-                // Sky and finite sources carry radiance multipliers.
+                // Sky and legacy capsules carry radiance multipliers.
                 return max(scale, 0.0f);
             }
 
@@ -169,28 +170,26 @@ namespace renderer
                 if(!(e.flags & EF_NOVIS)) properties |= VISIBLE;
                 const float range = max(float(e.attr1), 0.0f);
                 const vec color = vec(e.attr2, e.attr3, e.attr4).max(0).div(255);
-                const bool point = mappoint(e);
+                const bool point = mappoint(e), area = maparea(e);
                 const float emissionradius = spotlight ? spotemissionradius(e) : point ? pointemissionradius(e) : 0;
                 if(spotlight) properties |= SPOT_RT;
                 if(point) properties |= POINT_RT;
-                const bool sized = point || spotlight ? emissionradius > 0 : type == RECTANGLE ? e.emitter.width > 0 && e.emitter.height > 0 :
-                                   (type == SPHERE || type == DISK || type == CAPSULE) && e.emitter.radius > 0;
+                if(area || (point && emissionradius > 0)) properties |= AREA_RT;
+                const bool sized = point || spotlight ? emissionradius > 0 : area || (type == CAPSULE && e.emitter.radius > 0);
                 GPULight primary = makelight(id, type, properties | (sized ? 0u : uint32_t(DELTA)), color, state.intensity);
                 setlocalrange(primary, state.o, range);
                 const bool hassecondary = e.secondary.radius > 0;
                 if(hassecondary) primary.metadata[2] |= HAS_SECONDARY;
-                if(range > 0 && state.intensity > 0 && (!color.iszero() || hassecondary)) primary.metadata[2] |= ENABLED;
+                if(range > 0 && state.intensity > 0 && (!color.iszero() || hassecondary) &&
+                   (area || (type != DISK && type != RECTANGLE))) primary.metadata[2] |= ENABLED;
                 if(spotlight) setspotcone(primary, vec(e.attached->o).sub(state.o), e.attached->attr1);
-                if(type == SPHERE || type == DISK || type == CAPSULE) primary.shapeInner[0] = e.emitter.radius;
                 if(point || spotlight) primary.shapeInner[0] = emissionradius;
-                if(type == RECTANGLE || type == CAPSULE)
-                {
-                    primary.shapeInner[0] = type == RECTANGLE ? e.emitter.width : e.emitter.radius;
-                    primary.shapeInner[1] = type == RECTANGLE ? e.emitter.height : e.emitter.width;
-                }
-                if(type == DISK || type == RECTANGLE || type == CAPSULE)
+                else if(area) setareashape(primary, e.emitter);
+                else if(type == CAPSULE)
                 {
                     const lightshape &shape = e.emitter;
+                    primary.shapeInner[0] = shape.radius;
+                    primary.shapeInner[1] = shape.width;
                     const quat rotation = quat(vec(0, 0, 1), shape.yaw*RAD).mul(quat(vec(0, 1, 0), shape.pitch*RAD))
                                                                         .mul(quat(vec(1, 0, 0), shape.roll*RAD));
                     setvalues(primary.orientation, vec(rotation), rotation.w);
@@ -417,7 +416,7 @@ namespace renderer
                 if(uploaded)
                 {
                     storage = { staticlights.name, dynamiclights.name, environment, 0, int(staticlights.records.size()),
-                                int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false };
+                                int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false, false };
                     uploaded = buildlocalgrid(staticlights.records.data(), storage.staticcount, dynamiclights.records.data(),
                                               storage.dynamiccount, storage);
                 }
@@ -487,12 +486,18 @@ namespace renderer
             const char *names[] = { "sun", "point", "spot", "sphere", "disk", "rectangle", "sky", "capsule" };
             static_assert(sizeof(names)/sizeof(names[0]) == LIGHT_TYPE_COUNT, "Missing light type name");
             size_t counts[LIGHT_TYPE_COUNT] = {};
-            uint64_t points = 0, spots = 0;
+            uint64_t points = 0, spots = 0, spheres = 0, disks = 0, rectangles = 0;
             for(const LightBuffer *buffer : { &staticlights, &dynamiclights }) for(const GPULight &light : buffer->records)
             {
                 ++counts[light.metadata[1]];
                 if((light.metadata[2] & (POINT_RT | SECONDARY)) == POINT_RT) ++points;
                 if((light.metadata[2] & (SPOT_RT | SECONDARY)) == SPOT_RT) ++spots;
+                if((light.metadata[2] & (AREA_RT | SECONDARY)) == AREA_RT)
+                {
+                    if(light.metadata[1] == DISK) ++disks;
+                    else if(light.metadata[1] == RECTANGLE) ++rectangles;
+                    else ++spheres;
+                }
             }
             const uint64_t staticcount = staticlights.records.size(), dynamiccount = dynamiclights.records.size();
             conoutf("Lighting: %" PRIu64 " registered (%" PRIu64 " static, %" PRIu64 " dynamic)",
@@ -500,6 +505,7 @@ namespace renderer
             loopi(LIGHT_TYPE_COUNT) conoutf("  %s: %" PRIu64, names[i], uint64_t(counts[i]));
             conoutf("Registered Point Lights: %" PRIu64, points);
             conoutf("Registered Spotlights: %" PRIu64, spots);
+            conoutf("Registered area emitters: %" PRIu64 " sphere, %" PRIu64 " disk, %" PRIu64 " rectangle", spheres, disks, rectangles);
             const uint64_t staticcapacity = staticlights.capacity, dynamiccapacity = dynamiclights.capacity;
             conoutf("Lighting SSBOs: %" PRIu64 " static + %" PRIu64 " dynamic slots, %" PRIu64 " bytes allocated",
                     staticcapacity, dynamiccapacity, (staticcapacity + dynamiccapacity)*sizeof(GPULight));

@@ -103,6 +103,8 @@
 		4C5A02456D0041A1B5011242 /* shadows.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011241 /* shadows.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B5011252 /* sun.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011251 /* sun.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B5011262 /* point.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011261 /* point.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		4C5A02456D0041A1B5011272 /* spot.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011271 /* spot.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		4C5A02456D0041A1B5011282 /* area.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011281 /* area.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50111B2 /* raytracing.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B1 /* raytracing.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50111B4 /* bvh.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B3 /* bvh.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50111B6 /* scene.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B5 /* scene.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
@@ -263,6 +265,8 @@
 		4C5A02456D0041A1B5011241 /* shadows.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/shadows.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011251 /* sun.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/sun.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011261 /* point.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/point.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011271 /* spot.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/spot.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011281 /* area.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/area.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111B1 /* raytracing.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = raytracing.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111B3 /* bvh.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = bvh.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111B5 /* scene.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = scene.cpp; sourceTree = "<group>"; };
@@ -378,6 +382,8 @@
 				4C5A02456D0041A1B5011241 /* shadows.cpp */,
 				4C5A02456D0041A1B5011251 /* sun.cpp */,
 				4C5A02456D0041A1B5011261 /* point.cpp */,
+				4C5A02456D0041A1B5011271 /* spot.cpp */,
+				4C5A02456D0041A1B5011281 /* area.cpp */,
 				4C5A02456D0041A1B50111B0 /* raytracing */,
 				4C5A02456D0041A1B50110FF /* particles */,
 			);
@@ -695,6 +701,8 @@
 				4C5A02456D0041A1B5011242 /* shadows.cpp in Sources */,
 				4C5A02456D0041A1B5011252 /* sun.cpp in Sources */,
 				4C5A02456D0041A1B5011262 /* point.cpp in Sources */,
+				4C5A02456D0041A1B5011272 /* spot.cpp in Sources */,
+				4C5A02456D0041A1B5011282 /* area.cpp in Sources */,
 				4C5A02456D0041A1B50111B2 /* raytracing.cpp in Sources */,
 				4C5A02456D0041A1B50111B4 /* bvh.cpp in Sources */,
 				4C5A02456D0041A1B50111B6 /* scene.cpp in Sources */,

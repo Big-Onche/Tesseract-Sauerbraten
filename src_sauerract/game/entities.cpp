@@ -705,6 +705,17 @@ namespace entities
         return i>=0 && size_t(i)<sizeof(entnames)/sizeof(entnames[0]) ? entnames[i] : "";
     }
 
+    void editlightemitter(int i)
+    {
+        if(!m_edit) return;
+        const extentity &e = *ents[i];
+        const lightshape &s = e.emitter;
+        defformatstring(data, "%d %d %.9g %.9g %.9g %.9g %.9g %.9g %d %.9g", i, s.type, s.radius, s.width, s.height,
+                        s.yaw, s.pitch, s.roll, int(s.twosided), e.animation.intensity);
+        // Older clients ignore this unregistered map variable. The server relays it as data.
+        addmsg(N_EDITVAR, "riss", ID_SVAR, game::LIGHT_EMITTER_EDIT, data);
+    }
+
     void editent(int i, bool local)
     {
         extentity &e = *ents[i];
@@ -716,7 +727,12 @@ namespace entities
             setuptriggerflags(f);
         }
         else cleartriggerflags(e);
-        if(local) addmsg(N_EDITENT, "rii3ii5", i, (int)(e.o.x*DMF), (int)(e.o.y*DMF), (int)(e.o.z*DMF), e.type, e.attr1, e.attr2, e.attr3, e.attr4, e.attr5);
+        if(local)
+        {
+            addmsg(N_EDITENT, "rii3ii5", i, (int)(e.o.x*DMF), (int)(e.o.y*DMF), (int)(e.o.z*DMF), e.type, e.attr1, e.attr2, e.attr3, e.attr4,
+                   e.attr5);
+            if(e.type == ET_LIGHT) editlightemitter(i);
+        }
     }
 
     float dropheight(entity &e)

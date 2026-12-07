@@ -50,7 +50,7 @@ override WINDRES+= -F pe-i386
 endif
 CLIENT_INCLUDES= $(INCLUDES) -Iinclude
 STD_LIBS= -static-libgcc -static-libstdc++
-CLIENT_LIBS= -mwindows $(STD_LIBS) -L$(WINLIB) -lSDL2 -lSDL2_image -lOpenAL32 -lsndfile -lzlib1 -lopengl32 -lenet -lws2_32 -lwinmm
+CLIENT_LIBS= -mwindows $(STD_LIBS) -L$(WINLIB) -lSDL2 -lSDL2_image -lOpenAL32 -lsndfile -l:zdll.lib -lopengl32 -lenet -lws2_32 -lwinmm
 else	
 ifneq (,$(findstring DARWIN,$(PLATFORM)))
 OSXMIN= 10.9
@@ -131,6 +131,7 @@ CLIENT_OBJS= \
 	renderer/lighting/sun.o \
 	renderer/lighting/point.o \
 	renderer/lighting/spot.o \
+	renderer/lighting/area.o \
 	renderer/raytracing/raytracing.o \
 	renderer/raytracing/bvh.o \
 	renderer/raytracing/blas.o \
@@ -568,7 +569,7 @@ engine/main.o engine/octarender.o engine/world.o engine/rendergl.o engine/render
 $(filter renderer/raytracing/% renderer/particles/%,$(CLIENT_OBJS)): renderer/raytracing/raytracing.h
 engine/main.o engine/rendergl.o engine/renderlights.o engine/shader.o engine/world.o engine/dynlight.o engine/light.o \
 renderer/lighting/lighting.o renderer/lighting/lights.o renderer/lighting/direct.o renderer/lighting/sampling.o \
-renderer/lighting/shadows.o renderer/lighting/sun.o renderer/lighting/point.o renderer/lighting/spot.o: renderer/lighting/lighting.h
+renderer/lighting/shadows.o renderer/lighting/sun.o renderer/lighting/point.o renderer/lighting/spot.o renderer/lighting/area.o: renderer/lighting/lighting.h
 renderer/lighting/lighting.o: renderer/hdr.h
 renderer/lighting/direct.o: renderer/profiler.h renderer/raytracing/raytracing.h renderer/renderer.h
 renderer/lighting/sampling.o renderer/lighting/shadows.o: renderer/raytracing/raytracing.h

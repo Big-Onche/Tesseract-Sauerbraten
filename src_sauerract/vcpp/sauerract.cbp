@@ -244,6 +244,7 @@
 		<Unit filename="../renderer/lighting/sun.cpp" />
 		<Unit filename="../renderer/lighting/point.cpp" />
 		<Unit filename="../renderer/lighting/spot.cpp" />
+		<Unit filename="../renderer/lighting/area.cpp" />
 		<Unit filename="../renderer/raytracing/raytracing.cpp" />
 		<Unit filename="../renderer/raytracing/raytracing.h" />
 		<Unit filename="../renderer/raytracing/scene.cpp" />

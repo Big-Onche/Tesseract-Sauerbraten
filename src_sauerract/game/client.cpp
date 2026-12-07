@@ -1750,6 +1750,11 @@ namespace game
                     case ID_SVAR:
                     {
                         getstring(text, p);
+                        if(m_edit && !p.overread() && !strcmp(name, LIGHT_EMITTER_EDIT))
+                        {
+                            mpeditlightemitter(text);
+                            break;
+                        }
                         if(id && id->flags&IDF_OVERRIDE && !(id->flags&IDF_READONLY)) setsvar(name, text);
                         break;
                     }
@@ -2115,7 +2120,7 @@ namespace game
         if(!m_edit || (player1->state==CS_SPECTATOR && remote && !player1->privilege)) { conoutf(CON_ERROR, "\"sendmap\" only works in coop edit mode"); return; }
         conoutf("sending map...");
         defformatstring(mname, "sendmap_%d", lastmillis);
-        save_world(mname, true);
+        if(!save_world(mname, true)) return;
         defformatstring(fname, "packages/base/%s.ogz", mname);
         stream *map = openrawfile(path(fname), "rb");
         if(map)

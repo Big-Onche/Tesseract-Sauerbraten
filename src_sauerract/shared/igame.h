@@ -3,6 +3,7 @@
 namespace entities
 {
     extern void editent(int i, bool local);
+    extern void editlightemitter(int i);
     extern const char *entnameinfo(entity &e);
     extern const char *entname(int i);
     extern int extraentinfosize();

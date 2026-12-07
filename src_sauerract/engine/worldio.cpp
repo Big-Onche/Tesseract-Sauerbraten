@@ -1040,6 +1040,10 @@ void loadvslots(stream *f, int numvslots)
     delete[] prev;
 }
 
+extern bool saveLightEntities(const char *mapName, bool optional);
+extern bool writeLightTransfer(stream &file);
+extern bool readLightTransfer(stream &file);
+
 bool save_world(const char *mname, bool nolms)
 {
     if(!*mname) mname = game::getclientmap();
@@ -1147,9 +1151,18 @@ bool save_world(const char *mname, bool nolms)
     }
     if(shouldsaveblendmap()) { renderprogress(0, "saving blendmap..."); saveblendmap(f); }
 
+    const bool transferred = !nolms || writeLightTransfer(*f);
     delete f;
+    if(!transferred)
+    {
+        conoutf(CON_ERROR, "could not write extended light data for %s", ogzname);
+        return false;
+    }
     conoutf("wrote map file %s", findfile(ogzname, "wb"));
-    return true;
+    if(nolms) return true;
+    string lightmapname;
+    validmapname(lightmapname, *mname ? mname : "untitled");
+    return saveLightEntities(lightmapname, true);
 }
 
 static uint mapcrc = 0;
@@ -1159,7 +1172,7 @@ void clearmapcrc() { mapcrc = 0; }
 extern void loadLightEntities(bool msg, const char *mapName);
 extern int maxspotangle;
 extern void clampSpotAngles();
-void finishload(const char *mname, const char *cname, Texture *mapshot) // sauerract | finishing to load and prepare map
+void finishload(const char *mname, const char *cname, Texture *mapshot, bool transferredlights = false)
 {
     Uint64 started = geometryprofiling ? SDL_GetPerformanceCounter() : 0;
     preloadusedmapmodels(true);
@@ -1172,7 +1185,7 @@ void finishload(const char *mname, const char *cname, Texture *mapshot) // sauer
 
     entitiesinoctanodes();
 
-    loadLightEntities(false, mname); // sauerract | load light files for maps with broken lighting
+    if(!transferredlights) loadLightEntities(false, mname); // sauerract | load light files for maps with broken lighting
     attachentities();
 
     if(maxspotangle!=90) clampSpotAngles();
@@ -1385,6 +1398,7 @@ bool trynewmap(const char *mname, const char *cname) // sauerract | try to load 
         if(hdr.blendmap) loadblendmap(f, hdr.blendmap);
     }
 
+    const bool transferredlights = !failed && samegame && readLightTransfer(*f);
     mapcrc = f->getcrc();
     delete f;
 
@@ -1396,7 +1410,7 @@ bool trynewmap(const char *mname, const char *cname) // sauerract | try to load 
     execmapconfigs();
     identflags &= ~IDF_OVERRIDDEN;
 
-    finishload(mname, cname, mapshot);
+    finishload(mname, cname, mapshot, transferredlights);
 
     return true;
 }

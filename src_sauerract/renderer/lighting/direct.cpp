@@ -90,9 +90,13 @@ namespace renderer
             const bool normallighting = !visibility.mode && !visibility.sundebug && !visibility.localdebug;
             const bool samplepoint = pointactive && normallighting;
             const bool samplespot = storage.spotactive && !fullbrightview && normallighting;
-            profiling::Scope timer(samplespot ? (samplepoint ? profiling::PHYSICAL_LOCAL_DIRECT : profiling::PHYSICAL_SPOT_DIRECT) :
-                                   samplepoint ? profiling::PHYSICAL_POINT_DIRECT :
-                                   samplesun ? profiling::PHYSICAL_SUN_DIRECT : profiling::PHYSICAL_LIGHTING);
+            const bool samplearea = storage.areaactive && !fullbrightview && normallighting;
+            profiling::Pass pass = profiling::PHYSICAL_LIGHTING;
+            if(samplearea) pass = samplepoint || samplespot || samplesun ? profiling::PHYSICAL_AREA_LOCAL_DIRECT : profiling::PHYSICAL_AREA_DIRECT;
+            else if(samplespot) pass = samplepoint ? profiling::PHYSICAL_LOCAL_DIRECT : profiling::PHYSICAL_SPOT_DIRECT;
+            else if(samplepoint) pass = profiling::PHYSICAL_POINT_DIRECT;
+            else if(samplesun) pass = profiling::PHYSICAL_SUN_DIRECT;
+            profiling::Scope timer(pass);
 
             // A depth texture cannot be sampled while attached to the draw framebuffer.
             if(inputs.depthattached)
@@ -123,7 +127,8 @@ namespace renderer
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glEnable(GL_BLEND);
             // The untraced program already contains the sampling diagnostic. Preserve the earlier volume and visibility views.
-            const bool samplingview = lightingsamplingdebug && !visibility.mode && abs(visibility.localdebug) != 1 && abs(visibility.localdebug) != 2;
+            const int localmode = abs(visibility.localdebug)%20;
+            const bool samplingview = lightingsamplingdebug && !visibility.mode && localmode != 1 && localmode != 2;
             Shader &program = visibility.shader && !samplingview ? *visibility.shader : shader;
             const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
             program.set();

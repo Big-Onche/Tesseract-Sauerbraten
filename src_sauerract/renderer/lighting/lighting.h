@@ -5,6 +5,7 @@
 
 struct vec;
 struct extentity;
+struct lightshape;
 struct Shader;
 
 namespace renderer
@@ -76,16 +77,17 @@ namespace renderer
         {
             ENABLED = 1u << 0, DYNAMIC = 1u << 1, SHADOW = 1u << 2, DYNAMIC_SHADOW = 1u << 3,
             VOLUMETRIC = 1u << 4, SPECULAR = 1u << 5, COLORED_SHADOW = 1u << 6, CONE = 1u << 7,
-            SECONDARY = 1u << 8, VISIBLE = 1u << 9, HAS_SECONDARY = 1u << 10, DELTA = 1u << 11, POINT_RT = 1u << 12, SPOT_RT = 1u << 13
+            SECONDARY = 1u << 8, VISIBLE = 1u << 9, HAS_SECONDARY = 1u << 10, DELTA = 1u << 11,
+            POINT_RT = 1u << 12, SPOT_RT = 1u << 13, AREA_RT = 1u << 14, TWO_SIDED = 1u << 15
         };
 
         // std430 ABI shared with config/glsl/lighting/lights.cfg.
         struct alignas(16) GPULight
         {
             float positionRange[4];   // World position and influence radius.
-            float directionOuter[4];  // Toward the sun, or along the spot axis, and outer cone cosine.
+            float directionOuter[4];  // Sun/spot axis and cone cosine, or planar normal and enclosing radius.
             float colorIntensity[4];  // Linear RGB weights and relative intensity.
-            float shapeInner[4];      // Dimensions (sun cap thickness in x), sun angular radius or local inverse range squared, inner cone cosine.
+            float shapeInner[4];      // Dimensions, inverse local range squared, inner cone cosine or inverse planar area.
             float orientation[4];     // Local-to-world emitter quaternion (x, y, z, w).
             uint32_t metadata[4];     // Stable ID, light type, flags, and environment revision for sky.
         };
@@ -95,11 +97,14 @@ namespace renderer
         {
             unsigned int staticbuffer, dynamicbuffer, environment, localgrid;
             int staticcount, dynamiccount, sunslot, gridwidth;
-            bool sunactive, pointactive, spotactive;
+            bool sunactive, pointactive, spotactive, areaactive;
         };
 
         extern int lighting, lightingsundebug, lightingpoint, lightingpointdebug;
         extern int lightingspot, lightingspotdebug;
+        extern int lightingarea, lightingareadebug;
+        bool maparea(const extentity &light);
+        void setareashape(GPULight &light, const lightshape &shape);
         GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity);
         bool mapsun(GPULight &sun);
         bool mappoint(const extentity &light);

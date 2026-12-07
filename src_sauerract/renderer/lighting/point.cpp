@@ -45,9 +45,12 @@ namespace renderer
                     if(!(flags & ENABLED) || (flags & SECONDARY) || type == SUN || type == SKY) continue;
                     const bool point = (flags & POINT_RT) != 0;
                     const bool spot = (flags & SPOT_RT) != 0;
-                    if((point && !lightingpoint) || (spot && !lightingspot)) continue;
+                    const bool area = (flags & AREA_RT) != 0;
+                    if((point && !lightingpoint) || (spot && !lightingspot) || (area && !point && !lightingarea)) continue;
                     const bool emitterbounds = (point && lightingpointdebug == 2) || (spot && lightingspotdebug == 2);
                     float radius = emitterbounds ? max(light.shapeInner[0], light.positionRange[3]) : light.positionRange[3];
+                    if(area && lightingareadebug == 2)
+                        radius = max(radius, point ? light.shapeInner[0] : light.directionOuter[3]);
                     if(radius <= 0) continue;
                     vec center(light.positionRange[0], light.positionRange[1], light.positionRange[2]);
                     if(spot && lightingspotdebug != 1 && lightingspotdebug != 2) tightenspotbounds(light, center, radius);
@@ -62,8 +65,9 @@ namespace renderer
                     if(x1 > x2 || y1 > y2) continue;
                     bounds.push_back({ x1/LOCAL_LIGHT_TILE_SIZE, y1/LOCAL_LIGHT_TILE_SIZE, x2/LOCAL_LIGHT_TILE_SIZE,
                                        y2/LOCAL_LIGHT_TILE_SIZE, first + i });
-                    storage.pointactive |= point;
+                    storage.pointactive |= point && !(area && lightingarea);
                     storage.spotactive |= spot;
+                    storage.areaactive |= area && lightingarea;
                 }
             }
         }
@@ -82,7 +86,7 @@ namespace renderer
             if(cells <= 0 || size_t(cells) >= gridcapacity) return false;
 
             bounds.clear();
-            storage.pointactive = storage.spotactive = false;
+            storage.pointactive = storage.spotactive = storage.areaactive = false;
             appendbounds(statics, staticcount, 0, storage);
             appendbounds(dynamics, dynamiccount, staticcount, storage);
 

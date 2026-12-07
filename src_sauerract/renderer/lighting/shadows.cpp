@@ -15,12 +15,12 @@ namespace renderer
             struct VisibilityCounters
             {
                 uint generated, rejected, queries, occluded, visible, statics, dynamics, nodes, triangles, mismatches;
-                uint localevaluated, localrejected, spotdistancerejected, spotconerejected;
+                uint localevaluated, localrejected, spotdistancerejected, spotconerejected, invalidsamples, untracedsamples;
             };
 
             GLuint counters;
             DirectLayout failedlayout;
-            unsigned int failedvariants[2][10][21][raytracing::MATERIAL_TEXTURE_UNITS + 1];
+            unsigned int failedvariants[2][10][42][raytracing::MATERIAL_TEXTURE_UNITS + 1];
             bool reportedopaque;
 
             void releasecounters()
@@ -69,7 +69,8 @@ namespace renderer
         {
             if(!counters)
             {
-                conoutf("Use lightingspotdebug 9, lightingpointdebug 9, lightingsundebug 6 or 9, or lightingvisibilitydebug 4 or 7.");
+                conoutf("Use lightingareadebug 9, lightingspotdebug 9, lightingpointdebug 9, lightingsundebug 6 or 9, "
+                        "or lightingvisibilitydebug 4 or 7.");
                 return;
             }
             GLint previous;
@@ -84,7 +85,11 @@ namespace renderer
                     totals.generated, totals.rejected, totals.queries, totals.occluded, totals.visible, totals.statics, totals.dynamics);
             conoutf("Lighting visibility: %.2f nodes/ray, %.2f triangles/ray, %.2f%% early termination, %u reference mismatches",
                     totals.nodes/n, totals.triangles/n, 100.0*totals.occluded/n, totals.mismatches);
-            if(lightingspotdebug == 9 && !lightingsundebug && !lightingvisibilitydebug)
+            if(lightingareadebug == 9 && !lightingsundebug && !lightingvisibilitydebug)
+                conoutf("Area Lights: %u evaluated, %u rejected, %u rays, %u visible (%u untraced), %u occluded, %u invalid samples",
+                        totals.localevaluated, totals.localrejected, totals.queries, totals.visible + totals.untracedsamples,
+                        totals.untracedsamples, totals.occluded, totals.invalidsamples);
+            else if(lightingspotdebug == 9 && !lightingareadebug && !lightingsundebug && !lightingvisibilitydebug)
                 conoutf("Spotlights: %u evaluated, %u rejected (%u distance, %u cone), %u rays, %u visible, %u occluded",
                         totals.localevaluated, totals.localrejected, totals.spotdistancerejected, totals.spotconerejected,
                         totals.queries, totals.visible, totals.occluded);
@@ -98,9 +103,10 @@ namespace renderer
             VisibilityShader selection;
             const int sundebug = diagnostics ? lightingsundebug : 0;
             const int mode = diagnostics && !sundebug ? lightingvisibilitydebug : 0;
-            const int localdebug = diagnostics && !sundebug && !mode ? (lightingspotdebug ? -lightingspotdebug : lightingpointdebug) : 0;
+            const int localdebug = diagnostics && !sundebug && !mode ?
+                                   (lightingareadebug ? 20 + lightingareadebug : lightingspotdebug ? -lightingspotdebug : lightingpointdebug) : 0;
             if((diagnostics && !mode && !sundebug && !localdebug) || !raytracing::prepare()) return selection;
-            const bool statistics = mode == 4 || mode == 7 || sundebug == 6 || sundebug == 9 || abs(localdebug) == 9;
+            const bool statistics = mode == 4 || mode == 7 || sundebug == 6 || sundebug == 9 || abs(localdebug)%20 == 9;
             if(statistics && (!glGetBufferSubData_ || !glMemoryBarrier_)) return selection;
 
             GLint blocks, units, combined;

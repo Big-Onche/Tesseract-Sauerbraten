@@ -509,16 +509,25 @@ void attachentities()
 ICOMMAND(lightshape, "iffffff", (int *type, float *radius, float *width, float *height, float *yaw, float *pitch, float *roll),
 {
     if(noentedit()) return;
-    addimplicit(groupeditpure(if(e.type == ET_LIGHT)
+    addimplicit(
     {
-        e.emitter.type = clamp(*type, int(LIGHT_POINT), int(LIGHT_RECTANGLE));
-        e.emitter.radius = clamp(*radius, 0.0f, 4096.0f);
-        e.emitter.width = clamp(*width, 0.0f, 8192.0f);
-        e.emitter.height = clamp(*height, 0.0f, 8192.0f);
-        e.emitter.yaw = clamp(*yaw, -360.0f, 360.0f);
-        e.emitter.pitch = clamp(*pitch, -360.0f, 360.0f);
-        e.emitter.roll = clamp(*roll, -360.0f, 360.0f);
-    }));
+        makeundoent();
+        loopv(entgroup)
+        {
+            const int index = entgroup[i];
+            extentity &e = *entities::getents()[index];
+            if(e.type != ET_LIGHT) continue;
+            e.emitter.type = clamp(*type, int(LIGHT_POINT), int(LIGHT_RECTANGLE));
+            e.emitter.radius = clamp(*radius, 0.0f, 4096.0f);
+            e.emitter.width = clamp(*width, 0.0f, 8192.0f);
+            e.emitter.height = clamp(*height, 0.0f, 8192.0f);
+            e.emitter.yaw = clamp(*yaw, -360.0f, 360.0f);
+            e.emitter.pitch = clamp(*pitch, -360.0f, 360.0f);
+            e.emitter.roll = clamp(*roll, -360.0f, 360.0f);
+            renderer::lighting::maplightchanged(index);
+            entities::editlightemitter(index);
+        }
+    });
 });
 
 ICOMMAND(getlightshape, "", (),
@@ -798,11 +807,27 @@ VAR(showlightshapes, 0, 1, 1);
 static void renderlightshape(const extentity &e)
 {
     if(!showlightshapes) return;
-    const lightshape &s = e.emitter;
-    vec x, y;
+    using namespace renderer::lighting;
+    lightshape s = e.emitter;
+    const bool physicalView = physical(), spot = physicalView && mapspot(e);
+    vec x, y, z;
     s.axes(x, y);
-    vec z;
     z.cross(x, y);
+    if(spot)
+    {
+        s.type = LIGHT_DISK;
+        s.radius = spotemissionradius(e);
+        z = vec(e.attached->o).sub(e.o);
+        if(z.squaredlen() > 1e-12f) z.normalize();
+        else z = vec(0, 0, 1);
+        x.cross(fabsf(z.z) < 0.999f ? vec(0, 0, 1) : vec(1, 0, 0), z).normalize();
+        y.cross(z, x);
+    }
+    else if(physicalView && mappoint(e))
+    {
+        s.type = LIGHT_SPHERE;
+        s.radius = pointemissionradius(e);
+    }
     gle::begin(GL_LINES);
     if(s.type == LIGHT_RECTANGLE)
     {
@@ -837,6 +862,17 @@ static void renderlightshape(const extentity &e)
             vec offset = vec(i&1 ? y : z).mul(i&2 ? -s.radius : s.radius);
             gle::attrib(vec(e.o).add(offset).sub(vec(x).mul(s.width*0.5f)));
             gle::attrib(vec(e.o).add(offset).add(vec(x).mul(s.width*0.5f)));
+        }
+    }
+    if(physicalView && !spot && (s.type == LIGHT_DISK || s.type == LIGHT_RECTANGLE))
+    {
+        const float length = max(1.0f, 0.5f*(s.type == LIGHT_DISK ? s.radius : min(s.width, s.height)));
+        gle::attrib(e.o);
+        gle::attrib(vec(e.o).madd(z, length));
+        if(s.twosided)
+        {
+            gle::attrib(e.o);
+            gle::attrib(vec(e.o).madd(z, -length));
         }
     }
     gle::end();
@@ -1679,6 +1715,30 @@ int getmapversion() { return mapversion; }
 
 #include "lightfile.h"
 
+void mpeditlightemitter(const char *data)
+{
+    float values[10];
+    if(!lightfile::numbers(data, values, 10, -360, max(int(MAXENTS), 8192), false)) return;
+    const int index = int(values[0]), type = int(values[1]);
+    vector<extentity *> &ents = entities::getents();
+    if(values[0] != index || !ents.inrange(index) || ents[index]->type != ET_LIGHT ||
+       values[1] != type || type < LIGHT_POINT || type > LIGHT_RECTANGLE ||
+       values[2] < 0 || values[2] > 4096 || values[3] < 0 || values[3] > 8192 || values[4] < 0 || values[4] > 8192 ||
+       values[5] > 360 || values[6] > 360 || values[7] > 360 || (values[8] != 0 && values[8] != 1) ||
+       values[9] < 0 || values[9] > 64) return;
+    extentity &e = *ents[index];
+    e.emitter.type = type;
+    e.emitter.radius = values[2];
+    e.emitter.width = values[3];
+    e.emitter.height = values[4];
+    e.emitter.yaw = values[5];
+    e.emitter.pitch = values[6];
+    e.emitter.roll = values[7];
+    e.emitter.twosided = values[8] != 0;
+    e.animation.intensity = values[9];
+    renderer::lighting::maplightchanged(index);
+}
+
 static lightfile::record lightrecord(const extentity &e)
 {
     using namespace lightfile;
@@ -1690,6 +1750,7 @@ static lightfile::record lightrecord(const extentity &e)
     r.values[SHAPE] = e.emitter.type; r.values[SOURCE_RADIUS] = e.emitter.radius;
     r.values[WIDTH] = e.emitter.width; r.values[HEIGHT] = e.emitter.height;
     r.values[ORIENTATION] = e.emitter.yaw; r.values[ORIENTATION+1] = e.emitter.pitch; r.values[ORIENTATION+2] = e.emitter.roll;
+    r.values[TWO_SIDED] = e.emitter.twosided;
     r.values[PCSS_ENABLED] = e.shadow.enabled; r.values[PCSS_QUALITY] = e.shadow.quality;
     r.values[PCSS_BLOCKERS] = e.shadow.blockers; r.values[PCSS_SAMPLES] = e.shadow.samples;
     r.values[PCSS_PENUMBRA] = e.shadow.penumbra; r.values[PCSS_DISTANCE] = e.shadow.distance; r.values[PCSS_MINPIXELS] = e.shadow.minpixels;
@@ -1721,6 +1782,7 @@ static void applylightrecord(extentity &e, const lightfile::record &r)
     e.emitter.type = int(r.values[SHAPE]); e.emitter.radius = r.values[SOURCE_RADIUS];
     e.emitter.width = r.values[WIDTH]; e.emitter.height = r.values[HEIGHT];
     e.emitter.yaw = r.values[ORIENTATION]; e.emitter.pitch = r.values[ORIENTATION+1]; e.emitter.roll = r.values[ORIENTATION+2];
+    e.emitter.twosided = r.values[TWO_SIDED] != 0;
     e.shadow.enabled = int(r.values[PCSS_ENABLED]); e.shadow.quality = int(r.values[PCSS_QUALITY]);
     e.shadow.blockers = int(r.values[PCSS_BLOCKERS]); e.shadow.samples = int(r.values[PCSS_SAMPLES]);
     e.shadow.penumbra = r.values[PCSS_PENUMBRA]; e.shadow.distance = r.values[PCSS_DISTANCE]; e.shadow.minpixels = r.values[PCSS_MINPIXELS];
@@ -1791,30 +1853,55 @@ ICOMMAND(lightproperty, "ssN", (const char *name, const char *value, int *numarg
         return;
     }
     // These properties never change the base entity or octree bounds. Collection evaluates the new state next frame.
-    addimplicit(loopv(entgroup)
+    addimplicit(
     {
-        extentity &e = *entities::getents()[entgroup[i]];
-        if(e.type != ET_LIGHT) continue;
-        lightfile::record r = lightrecord(e);
-        loopj(property->count) r.values[property->index+j] = parser.records[0].values[property->index+j];
-        if(property->index >= lightfile::ATTENUATION_EXPONENT && property->index <= lightfile::ATTENUATION_EDGE)
-            r.values[lightfile::ATTENUATION_ENABLED] = 1;
-        applylightrecord(e, r);
-        renderer::lighting::maplightchanged(entgroup[i]);
+        makeundoent();
+        loopv(entgroup)
+        {
+            const int index = entgroup[i];
+            extentity &e = *entities::getents()[index];
+            if(e.type != ET_LIGHT) continue;
+            lightfile::record r = lightrecord(e);
+            loopj(property->count) r.values[property->index+j] = parser.records[0].values[property->index+j];
+            if(property->index >= lightfile::ATTENUATION_EXPONENT && property->index <= lightfile::ATTENUATION_EDGE)
+                r.values[lightfile::ATTENUATION_ENABLED] = 1;
+            applylightrecord(e, r);
+            renderer::lighting::maplightchanged(index);
+            if(property->index == lightfile::INTENSITY || property->index == lightfile::TWO_SIDED) entities::editlightemitter(index);
+        }
     });
 });
 
-void saveLightEntities()
+static bool collectLightRecords(vector<lightfile::record> &records)
 {
-    defformatstring(filename, "sauerract/maps/%s.lit", game::getclientmap());
-    defformatstring(tempname, "%s.tmp", filename);
-    vector<lightfile::record> records;
     const vector<extentity *> &ents = entities::getents();
-    loopv(ents) if(ents[i]->type == ET_LIGHT) records.add(lightrecord(*ents[i]));
+    bool extended = false;
+    lightfile::record defaults;
+    defaults.values[lightfile::SHADOW_MODE] = LIGHT_SHADOW_NORMAL;
+    loopv(ents) if(ents[i]->type == ET_LIGHT)
+    {
+        const lightfile::record &record = records.add(lightrecord(*ents[i]));
+        using namespace lightfile;
+        // The base attributes are already in the OGZ. Only create a sidecar when it has extra data.
+        defaults.values[SHADOW_ENABLED] = record.values[SHADOW_ENABLED];
+        extended = extended || memcmp(record.values + SHAPE, defaults.values + SHAPE, (NUMVALUES - SHAPE)*sizeof(float)) != 0;
+    }
+    return extended;
+}
+
+bool saveLightEntities(const char *mapName, bool optional)
+{
+    defformatstring(filename, "sauerract/maps/%s.lit", mapName);
+    defformatstring(tempname, "%s.tmp", filename);
+    path(filename);
+    path(tempname);
+    vector<lightfile::record> records;
+    const bool extended = collectLightRecords(records);
+    if(optional && !extended && !fileexists(findfile(filename, "r"), "r")) return true;
     vector<char> data;
     lightfile::serialize(records, data);
     stream *file = openfile(tempname, "wb");
-    if(!file) { conoutf(CON_ERROR, "unable to create light file %s", tempname); return; }
+    if(!file) { conoutf(CON_ERROR, "unable to create light file %s", tempname); return false; }
     bool written = file->write(data.getbuf(), data.length()-1) == size_t(data.length()-1) && file->flush();
     delete file;
     string source, destination;
@@ -1832,34 +1919,71 @@ void saveLightEntities()
     if(!replaced)
     {
         conoutf(CON_ERROR, "unable to save %s; original retained, temporary file: %s", filename, tempname);
-        return;
+        return false;
     }
     conoutf("saved %d lights in %s (version 1)", int(records.length()), filename);
+    return true;
 }
-ICOMMAND(savelight, "", (), saveLightEntities());
-ICOMMAND(savelights, "", (), saveLightEntities());
+ICOMMAND(savelight, "", (), saveLightEntities(game::getclientmap(), false));
+ICOMMAND(savelights, "", (), saveLightEntities(game::getclientmap(), false));
+
+static int parseLightRecords(stream &file, lightfile::parser &parser)
+{
+    char line[4096];
+    int linenumber = 0;
+    while(file.getline(line, sizeof(line)))
+    {
+        ++linenumber;
+        if(strlen(line) == sizeof(line)-1 || !parser.line(line)) return linenumber;
+    }
+    return file.end() && parser.finish() ? 0 : linenumber + 1;
+}
+
+// Coop map transfers send only the OGZ. Older readers stop before this optional trailer.
+static const char lighttransfermagic[] = "SauerLightTransfer\n";
+
+bool writeLightTransfer(stream &file)
+{
+    vector<lightfile::record> records;
+    if(!collectLightRecords(records)) return true;
+    vector<char> data;
+    lightfile::serialize(records, data);
+    return file.write(lighttransfermagic, sizeof(lighttransfermagic)-1) == sizeof(lighttransfermagic)-1 &&
+           file.write(data.getbuf(), data.length()-1) == size_t(data.length()-1);
+}
+
+bool readLightTransfer(stream &file)
+{
+    char magic[sizeof(lighttransfermagic)-1];
+    if(file.read(magic, sizeof(magic)) != sizeof(magic) || memcmp(magic, lighttransfermagic, sizeof(magic))) return false;
+    lightfile::parser parser;
+    const vector<extentity *> &ents = entities::getents();
+    int count = 0;
+    loopv(ents) if(ents[i]->type == ET_LIGHT) ++count;
+    if(parseLightRecords(file, parser) || parser.records.length() != count)
+    {
+        conoutf(CON_WARN, "Invalid extended light data in map transfer.");
+        return false;
+    }
+    // The base entities and the trailer use the same order, including light slots between non-light entities.
+    int record = 0;
+    loopv(ents) if(ents[i]->type == ET_LIGHT) applylightrecord(*ents[i], parser.records[record++]);
+    return true;
+}
 
 void loadLightEntities(bool msg = true, const char *mapName = NULL)
 {
     defformatstring(filename, "sauerract/maps/%s.lit", mapName ? mapName : game::getclientmap());
-    stream *file = openutf8file(filename, "r");
+    stream *file = openutf8file(path(filename), "r");
     if(!file)
     {
         if(msg) conoutf(CON_ERROR, "unable to read light file %s", filename);
         return;
     }
     lightfile::parser parser;
-    char line[4096];
-    int linenumber = 0;
-    bool valid = true;
-    while(file->getline(line, sizeof(line)))
-    {
-        ++linenumber;
-        if(strlen(line) == sizeof(line)-1 || !parser.line(line)) { valid = false; break; }
-    }
-    valid = valid && file->end() && parser.finish();
+    const int linenumber = parseLightRecords(*file, parser);
     delete file;
-    if(!valid)
+    if(linenumber)
     {
         conoutf(CON_ERROR, "invalid light file %s near line %d; current lights retained", filename, linenumber);
         return;
