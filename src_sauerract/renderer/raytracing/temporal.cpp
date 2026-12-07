@@ -26,6 +26,7 @@ namespace renderer
             {
                 GLuint name;
                 GLint uniforms[UNIFORM_COUNT];
+                uint ticket;
                 bool attempted;
             };
             struct History
@@ -67,9 +68,19 @@ namespace renderer
                 state.valid = false;
             }
 
+            bool poll(Program &program)
+            {
+                if(!pollcomputeprogram(program.ticket, program.name)) return false;
+                program.attempted = true;
+                if(!program.name) return false;
+                loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
+                return true;
+            }
+
             bool load(Program &program, bool multisampled, bool debug, bool receiver)
             {
                 if(program.attempted) return program.name != 0;
+                if(program.ticket) return poll(program);
                 program.attempted = true;
                 if(!execfile("sauerract/config/glsl/raytracing/temporal.cfg")) return false;
                 const char *source = getalias("rttemporalsource");
@@ -79,11 +90,10 @@ namespace renderer
                     "#version 430\n", multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
                     debug ? "#define RT_TEMPORAL_DEBUG\n" : "", receiver ? "#define RT_REFLECTION_RECEIVER\n" : "", source
                 };
-                program.name = compilecomputeprogram(debug ? "Reflection temporal diagnostics" : "Reflection temporal accumulation",
+                program.ticket = queuecomputeprogram(debug ? "Reflection temporal diagnostics" : "Reflection temporal accumulation",
                                                      sources, sizeof(sources)/sizeof(sources[0]));
-                if(!program.name) return false;
-                loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
-                return true;
+                program.attempted = false;
+                return poll(program);
             }
 
             void allocatetexture(GLuint &texture, GLenum format, GLenum channels, int w, int h, bool linear)
@@ -133,11 +143,17 @@ namespace renderer
             else releasetextures(temporalhistories[surface]);
         }
 
+        bool queuereflectiontemporal(ReflectionSurface surface, bool debug)
+        {
+            const bool receiver = surface != REFLECTION_OPAQUE, multisampled = msaasamples != 0;
+            return rtreflectiontemporal && load(programs[receiver][multisampled][debug], multisampled, debug, receiver);
+        }
+
         bool preparereflectiontemporal(ReflectionSurface surface, int w, int h, bool debug)
         {
             TemporalHistory &state = temporalhistories[surface];
             const bool receiver = surface != REFLECTION_OPAQUE;
-            if(!rtreflectiontemporal || !load(programs[receiver][msaasamples != 0][debug], msaasamples != 0, debug, receiver))
+            if(!queuereflectiontemporal(surface, debug))
             {
                 invalidatereflectiontemporal(surface);
                 return false;
@@ -256,6 +272,7 @@ namespace renderer
             resetreflectiontemporal();
             for(auto &receivers : programs) for(auto &multisampled : receivers) for(Program &program : multisampled)
             {
+                cancelcomputeprogram(program.ticket);
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};
             }

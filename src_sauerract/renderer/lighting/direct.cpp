@@ -74,7 +74,8 @@ namespace renderer
             return NULL;
         }
 
-        void shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount)
+        void shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
+                         const VisibilityShader &visibilityshader)
         {
             const GLenum target = samplecount ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
             const GLuint reflections = raytracing::reflectiontexture();
@@ -84,7 +85,7 @@ namespace renderer
             const bool fullbrightview = editmode && fullbright;
             const bool sunactive = storage.sunactive && !fullbrightview;
             const bool pointactive = storage.pointactive && !fullbrightview;
-            const VisibilityBindings visibility(layout, sunactive, pointactive, inputs.shadowoffset != 0);
+            const VisibilityBindings visibility(visibilityshader);
             const bool samplesun = sunactive && visibility.shader && !visibility.mode && !visibility.sundebug;
             const bool samplepoint = pointactive && !visibility.mode && !visibility.sundebug && !visibility.pointdebug;
             profiling::Scope timer(samplepoint ? profiling::PHYSICAL_POINT_DIRECT :

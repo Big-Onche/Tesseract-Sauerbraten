@@ -424,26 +424,6 @@ namespace renderer
             pollbenchmark();
         }
 
-        bool preloadreflectionscene()
-        {
-            if(mainmenu || !worldvalid || !reflectionsupported()) return false;
-            require(REFLECTIONS, true);
-            service();
-            Uint32 lastprogress = SDL_GetTicks();
-            while(!ready() && (pending || job) && totalmillis >= retrymillis)
-            {
-                SDL_Delay(10);
-                const Uint32 now = SDL_GetTicks();
-                if(now - lastprogress >= 50)
-                {
-                    renderprogress(0, "building reflection scene...");
-                    lastprogress = now;
-                }
-                service();
-            }
-            return ready();
-        }
-
         bool prepare()
         {
             return consumers && ready();

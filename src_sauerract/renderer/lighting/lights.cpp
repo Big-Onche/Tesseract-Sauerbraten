@@ -487,7 +487,7 @@ namespace renderer
 
         void mapspotchanged(extentity *light)
         {
-            if(physical() && !rescan && light && light->type == ET_LIGHT) maplightchanged(entities::getents().find(light));
+            if(lighting && !rescan && light && light->type == ET_LIGHT) maplightchanged(entities::getents().find(light));
         }
 
         static void lightingstats()

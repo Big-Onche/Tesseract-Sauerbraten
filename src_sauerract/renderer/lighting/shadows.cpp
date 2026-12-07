@@ -89,35 +89,43 @@ namespace renderer
                         totals.pointevaluated, totals.pointrejected, totals.queries, totals.visible, totals.occluded);
         });
 
-        VisibilityBindings::VisibilityBindings(const DirectLayout &layout, bool sunactive, bool pointactive, bool hmmreceiver)
+        VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics)
         {
-            sundebug = lightingsundebug;
-            mode = sundebug ? 0 : lightingvisibilitydebug;
-            pointdebug = !sundebug && !mode ? lightingpointdebug : 0;
-            if(!(pointactive || sunactive || mode || sundebug || pointdebug) || !raytracing::prepare()) return;
-            statistics = mode == 4 || mode == 7 || sundebug == 6 || sundebug == 9 || pointdebug == 9;
-            if(statistics && (!glGetBufferSubData_ || !glMemoryBarrier_)) return;
+            VisibilityShader selection;
+            const int sundebug = diagnostics ? lightingsundebug : 0;
+            const int mode = diagnostics && !sundebug ? lightingvisibilitydebug : 0;
+            const int pointdebug = diagnostics && !sundebug && !mode ? lightingpointdebug : 0;
+            if((diagnostics && !mode && !sundebug && !pointdebug) || !raytracing::prepare()) return selection;
+            const bool statistics = mode == 4 || mode == 7 || sundebug == 6 || sundebug == 9 || pointdebug == 9;
+            if(statistics && (!glGetBufferSubData_ || !glMemoryBarrier_)) return selection;
 
             GLint blocks, units, combined;
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
-            if(blocks < 5 + int(statistics)) return;
+            if(blocks < 5 + int(statistics)) return selection;
             glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
             glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
             hmmreceiver = hmmreceiver && !mode;
             int coverage = blocks >= 6 + int(statistics) ? raytracing::preparevisibilitycoverage() : -1;
             // Compile only the texture cases this scene can reach. Opaque-only scenes need no coverage samplers.
-            const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : coverageunits;
+            const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
             if(units < coverageSlots + 4 + int(hmmreceiver) || combined < int(coverageunit) + coverageSlots) coverage = -1;
             const int shaderMode = min(mode, 3);
+            Shader *shader = nullptr;
             bool pending = false;
             if(coverage >= 0)
                 shader = loadvisibilityshader(layout, statistics ? 4 : 2, shaderMode, sundebug, pointdebug, hmmreceiver, coverageSlots, pending);
-            if(pending) return;
-            if(!shader)
+            if(!pending && !shader)
             {
                 coverage = -1;
                 shader = loadvisibilityshader(layout, statistics ? 3 : 1, shaderMode, sundebug, pointdebug, hmmreceiver, 0, pending);
             }
+            return { shader, coverage, mode, sundebug, pointdebug, statistics };
+        }
+
+        VisibilityBindings::VisibilityBindings(const VisibilityShader &selection)
+            : shader(selection.shader), mode(selection.mode), sundebug(selection.sundebug), pointdebug(selection.pointdebug),
+              coveragecount(selection.coverage), statistics(selection.statistics)
+        {
             if(!shader) return;
 
             glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &generic);
@@ -135,15 +143,14 @@ namespace renderer
                 glBufferData_(GL_SHADER_STORAGE_BUFFER, sizeof(zero), &zero, GL_DYNAMIC_DRAW);
                 glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(generic));
             }
-            coveragecount = coverage;
-            if(coverage < 0 && !reportedopaque)
+            if(coveragecount < 0 && !reportedopaque)
             {
                 conoutf("Lighting visibility is using geometry-only queries. Cutouts are treated as solid.");
                 reportedopaque = true;
             }
             loopi(4)
             {
-                if((i == 2 && coverage < 0) || (i == 3 && !statistics)) continue;
+                if((i == 2 && coveragecount < 0) || (i == 3 && !statistics)) continue;
                 Binding &binding = buffers[i];
                 glGetIntegeri_v_(GL_SHADER_STORAGE_BUFFER_BINDING, bindingindices[i], &binding.name);
                 binding.offset = binding.size = 0;

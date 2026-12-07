@@ -24,6 +24,7 @@ namespace renderer
             {
                 GLuint name;
                 GLint uniforms[UNIFORM_COUNT];
+                uint ticket;
                 bool attempted;
             };
             struct Target
@@ -65,9 +66,19 @@ namespace renderer
                 return true;
             }
 
+            bool poll(Program &program)
+            {
+                if(!pollcomputeprogram(program.ticket, program.name)) return false;
+                program.attempted = true;
+                if(!program.name) return false;
+                loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
+                return true;
+            }
+
             bool load(Program &program, SpatialPass pass)
             {
                 if(program.attempted) return program.name != 0;
+                if(program.ticket) return poll(program);
                 program.attempted = true;
                 if(!execfile("sauerract/config/glsl/raytracing/upsample.cfg")) return false;
                 const char *source = getalias("rtupsamplesource");
@@ -84,10 +95,9 @@ namespace renderer
                 {
                     "Reflection spatial upscaling", "Reflection spatial weight diagnostics", "Reflection composition diagnostics"
                 };
-                program.name = compilecomputeprogram(names[pass], sources, sizeof(sources)/sizeof(sources[0]));
-                if(!program.name) return false;
-                loopi(UNIFORM_COUNT) program.uniforms[i] = glGetUniformLocation_(program.name, uniformnames[i]);
-                return true;
+                program.ticket = queuecomputeprogram(names[pass], sources, sizeof(sources)/sizeof(sources[0]));
+                program.attempted = false;
+                return poll(program);
             }
 
             GLuint dispatch(SpatialPass pass, Target &target, GLuint input, bool rough, int weight, const vec2 &pixeloffset, bool timed)
@@ -159,6 +169,7 @@ namespace renderer
             resetreflectioncompositiondebug();
             for(auto &variants : programs) for(Program &program : variants)
             {
+                cancelcomputeprogram(program.ticket);
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};
             }

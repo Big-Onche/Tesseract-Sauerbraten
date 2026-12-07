@@ -854,6 +854,7 @@ extern Shader *useshaderbyname(const char *name);
 extern bool setdebugshader(const char *name);
 extern Shader *generateshader(const char *name, const char *cmd, ...);
 extern Shader *queueshader(const char *name, bool &pending, const char *cmd, ...);
+extern Shader *queuedeferredshader(const char *name);
 extern void resetslotshader();
 extern void setslotshader(Slot &s);
 extern void linkslotshader(Slot &s, bool load = true);
@@ -865,6 +866,7 @@ extern bool shouldreuseparams(Slot &s, VSlot &p);
 extern void setupshaders();
 extern void reloadshaders();
 extern void cleanupshaders();
+extern bool stopshadercompiler();
 extern void cleanupshadercompiler();
 
 #define MAXBLURRADIUS 7

@@ -111,7 +111,7 @@ namespace
         std::vector<ProgramStage> stages;
         std::vector<ProgramBinding> bindings;
         GLuint program = 0;
-        Uint32 started = 0, elapsed = 0;
+        Uint32 started = 0, queued = 0, elapsed = 0;
         bool done = false, cached = false, canceled = false;
     };
 
@@ -123,16 +123,22 @@ namespace
         GLuint object;
     };
 
-    struct ShaderCompiler
+    struct ShaderCompilerLane
     {
-        std::mutex mutex;
-        std::condition_variable changed;
         std::deque<ProgramRequest> waiting;
         std::list<CompiledStage> stages;
         SDL_Window *window = nullptr;
         SDL_GLContext context = nullptr;
         SDL_Thread *thread = nullptr;
-        bool attempted = false, initialized = false, ready = false, stopping = false;
+        bool attempted = false, initialized = false, ready = false, stopping = false, compiling = false;
+    };
+
+    struct ShaderCompiler
+    {
+        std::mutex mutex;
+        std::condition_variable changed;
+        ShaderCompilerLane required, optional;
+        bool cacheinitialized = false;
         PFNGLGETPROGRAMBINARYPROC getbinary = nullptr;
         PFNGLPROGRAMBINARYPROC loadbinary = nullptr;
         PFNGLPROGRAMPARAMETERIPROC programparameter = nullptr;
@@ -260,13 +266,13 @@ namespace
         job.log += '\n';
     }
 
-    GLuint compileprogramstage(ProgramJob &job, const ProgramStage &stage)
+    GLuint compileprogramstage(ShaderCompilerLane &lane, ProgramJob &job, const ProgramStage &stage)
     {
-        for(auto it = compiler.stages.begin(); it != compiler.stages.end(); ++it)
+        for(auto it = lane.stages.begin(); it != lane.stages.end(); ++it)
         {
             if(it->stage.type != stage.type || it->stage.source != stage.source) continue;
-            compiler.stages.splice(compiler.stages.begin(), compiler.stages, it);
-            return compiler.stages.front().object;
+            lane.stages.splice(lane.stages.begin(), lane.stages, it);
+            return lane.stages.front().object;
         }
 
         GLuint object = glCreateShader_(stage.type);
@@ -283,11 +289,11 @@ namespace
             glDeleteShader_(object);
             return 0;
         }
-        compiler.stages.push_front({ stage, object });
+        lane.stages.push_front({ stage, object });
         return object;
     }
 
-    void compileprogramjob(ProgramJob &job)
+    void compileprogramjob(ShaderCompilerLane &lane, ProgramJob &job)
     {
         job.program = readprogrambinary(job.cachepath);
         job.cached = job.program != 0;
@@ -301,7 +307,7 @@ namespace
         int count = 0;
         for(const ProgramStage &stage : job.stages)
         {
-            GLuint object = compileprogramstage(job, stage);
+            GLuint object = compileprogramstage(lane, job, stage);
             if(!object) { success = false; break; }
             glAttachShader_(program, object);
             attached[count++] = object;
@@ -320,10 +326,10 @@ namespace
             success = linked;
             if(!success) captureprogramlog(job, program, 0);
         }
-        while(compiler.stages.size() > 64)
+        while(lane.stages.size() > 64)
         {
-            glDeleteShader_(compiler.stages.back().object);
-            compiler.stages.pop_back();
+            glDeleteShader_(lane.stages.back().object);
+            lane.stages.pop_back();
         }
         if(!success) { glDeleteProgram_(program); return; }
 
@@ -332,46 +338,54 @@ namespace
         writeprogrambinary(job.cachepath, job.program);
     }
 
-    int SDLCALL shadersworker(void *)
+    int SDLCALL shadersworker(void *data)
     {
-        const bool current = SDL_GL_MakeCurrent(compiler.window, compiler.context) == 0;
+        ShaderCompilerLane &lane = *static_cast<ShaderCompilerLane *>(data);
+        const bool current = SDL_GL_MakeCurrent(lane.window, lane.context) == 0;
         std::unique_lock<std::mutex> lock(compiler.mutex);
-        compiler.ready = current;
-        compiler.initialized = true;
+        lane.ready = current;
+        lane.initialized = true;
         compiler.changed.notify_all();
         if(!current) return 0;
 
         for(;;)
         {
-            compiler.changed.wait(lock, [] { return compiler.stopping || !compiler.waiting.empty(); });
-            if(compiler.stopping) break;
-            ProgramRequest job = compiler.waiting.front();
-            compiler.waiting.pop_front();
+            compiler.changed.wait(lock, [&lane] { return lane.stopping || !lane.waiting.empty(); });
+            if(lane.stopping) break;
+            ProgramRequest job = lane.waiting.front();
+            lane.waiting.pop_front();
             if(job->canceled) continue;
+            lane.compiling = true;
             lock.unlock();
-            compileprogramjob(*job);
+            const Uint32 started = SDL_GetTicks();
+            compileprogramjob(lane, *job);
             if(job->program) glFinish(); // Publish the shared object after worker-context compilation and linking.
             lock.lock();
             if(job->canceled && job->program)
             {
-                glDeleteProgram_(job->program);
+                const GLuint program = job->program;
                 job->program = 0;
+                lock.unlock();
+                glDeleteProgram_(program);
+                lock.lock();
             }
-            job->elapsed = SDL_GetTicks() - job->started;
+            job->queued = started - job->started;
+            job->elapsed = SDL_GetTicks() - started;
             job->done = true;
+            lane.compiling = false;
             compiler.changed.notify_all();
         }
-        for(const CompiledStage &entry : compiler.stages) glDeleteShader_(entry.object);
-        compiler.stages.clear();
         lock.unlock();
-        SDL_GL_MakeCurrent(compiler.window, nullptr);
+        for(const CompiledStage &entry : lane.stages) glDeleteShader_(entry.object);
+        lane.stages.clear();
+        SDL_GL_MakeCurrent(lane.window, nullptr);
         return 0;
     }
 
-    bool initshadercompiler()
+    void initshadercache()
     {
-        if(compiler.attempted) return compiler.ready;
-        compiler.attempted = true;
+        if(compiler.cacheinitialized) return;
+        compiler.cacheinitialized = true;
         if(glversion >= 410 || SDL_GL_ExtensionSupported("GL_ARB_get_program_binary"))
         {
             compiler.getbinary = reinterpret_cast<PFNGLGETPROGRAMBINARYPROC>(SDL_GL_GetProcAddress("glGetProgramBinary"));
@@ -401,39 +415,51 @@ namespace
             cachefield(compiler.identity, std::to_string(profile));
             cachefield(compiler.identity, std::to_string(flags));
         }
+    }
 
+    bool initshadercompiler(ShaderCompilerLane &lane)
+    {
+        if(lane.attempted) return lane.ready;
+        lane.attempted = true;
         SDL_GLContext maincontext = SDL_GL_GetCurrentContext();
         if(!maincontext || !screen) return false;
-        compiler.window = SDL_CreateWindow("Shader compiler", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 1, 1,
-                                           SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL);
-        if(!compiler.window) return false;
+        lane.window = SDL_CreateWindow("Shader compiler", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 1, 1,
+                                       SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL);
+        if(!lane.window) return false;
         int share = 0;
         SDL_GL_GetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, &share);
         SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
-        compiler.context = SDL_GL_CreateContext(compiler.window);
+        lane.context = SDL_GL_CreateContext(lane.window);
         SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, share);
-        if(!compiler.context) return false;
+        if(!lane.context) return false;
         if(SDL_GL_MakeCurrent(screen, maincontext) != 0) fatal("Could not restore the renderer OpenGL context: %s", SDL_GetError());
-        compiler.thread = SDL_CreateThread(shadersworker, "Shader compiler", nullptr);
-        if(!compiler.thread) return false;
+        lane.thread = SDL_CreateThread(shadersworker, "Shader compiler", &lane);
+        if(!lane.thread) return false;
         std::unique_lock<std::mutex> lock(compiler.mutex);
-        compiler.changed.wait(lock, [] { return compiler.initialized; });
-        if(compiler.ready) logoutf("Shader compiler is using a shared OpenGL context.");
-        return compiler.ready;
+        compiler.changed.wait(lock, [&lane] { return lane.initialized; });
+        if(lane.ready)
+            logoutf("Shader compiler is using a shared OpenGL context for %s jobs.", &lane == &compiler.optional ? "optional" : "required");
+        return lane.ready;
     }
 
     ProgramRequest submitprogram(ProgramRequest job, bool optional)
     {
-        const bool background = initshadercompiler();
+        ShaderCompilerLane &lane = optional ? compiler.optional : compiler.required;
+        if(lane.stopping)
+        {
+            job->done = true;
+            return job;
+        }
+        initshadercache();
+        const bool background = initshadercompiler(lane);
         job->cachepath = programcachepath(*job);
         job->started = SDL_GetTicks();
         ++compilerstats.submitted;
         if(background)
         {
             std::lock_guard<std::mutex> lock(compiler.mutex);
-            if(optional) compiler.waiting.push_back(job);
-            else compiler.waiting.push_front(job);
-            compiler.changed.notify_one();
+            lane.waiting.push_back(job);
+            compiler.changed.notify_all();
         }
         else
         {
@@ -445,7 +471,7 @@ namespace
                 job->cached = job->program != 0;
                 if(!job->program) job->log = "The shared shader compiler context is unavailable.";
             }
-            else compileprogramjob(*job);
+            else compileprogramjob(lane, *job);
             job->elapsed = SDL_GetTicks() - job->started;
             job->done = true;
         }
@@ -469,8 +495,9 @@ namespace
             conoutf(CON_ERROR, "Shader %s failed to build", job->name.c_str());
             if(!job->log.empty()) logoutf("%s", job->log.c_str());
         }
-        if(job->elapsed >= 100 || dbgshader > 1)
-            logoutf("shader %s %s in %u ms", job->name.c_str(), job->cached ? "loaded from cache" : "build completed", job->elapsed);
+        if(job->elapsed + job->queued >= 100 || dbgshader > 1)
+            logoutf("shader %s %s in %u ms (%u ms queued)", job->name.c_str(), job->cached ? "loaded from cache" : "build completed",
+                    job->elapsed, job->queued);
         return true;
     }
 
@@ -482,30 +509,35 @@ namespace
     }
 }
 
+bool stopshadercompiler()
+{
+    std::lock_guard<std::mutex> lock(compiler.mutex);
+    for(ShaderCompilerLane *lane : { &compiler.required, &compiler.optional })
+    {
+        lane->stopping = true;
+        for(const ProgramRequest &job : lane->waiting) job->done = true;
+        lane->waiting.clear();
+    }
+    compiler.changed.notify_all();
+    return compiler.required.compiling || compiler.optional.compiling;
+}
+
 void cleanupshadercompiler()
 {
-    if(compiler.thread)
+    stopshadercompiler();
+    for(ShaderCompilerLane *lane : { &compiler.required, &compiler.optional })
     {
-        {
-            std::lock_guard<std::mutex> lock(compiler.mutex);
-            compiler.stopping = true;
-            compiler.waiting.clear();
-            compiler.changed.notify_all();
-        }
-        SDL_WaitThread(compiler.thread, nullptr);
-        compiler.thread = nullptr;
+        if(lane->thread) SDL_WaitThread(lane->thread, nullptr);
+        for(const CompiledStage &entry : lane->stages) glDeleteShader_(entry.object);
+        if(lane->context) SDL_GL_DeleteContext(lane->context);
+        if(lane->window) SDL_DestroyWindow(lane->window);
+        *lane = {};
     }
     for(const auto &entry : pendingshaders) if(entry.second->program) glDeleteProgram_(entry.second->program);
     pendingshaders.clear();
     for(const auto &entry : pendingcompute) if(entry.second->program) glDeleteProgram_(entry.second->program);
     pendingcompute.clear();
-    for(const CompiledStage &entry : compiler.stages) glDeleteShader_(entry.object);
-    compiler.stages.clear();
-    if(compiler.context) SDL_GL_DeleteContext(compiler.context);
-    if(compiler.window) SDL_DestroyWindow(compiler.window);
-    compiler.context = nullptr;
-    compiler.window = nullptr;
-    compiler.attempted = compiler.initialized = compiler.ready = compiler.stopping = false;
+    compiler.cacheinitialized = false;
     compiler.getbinary = nullptr;
     compiler.loadbinary = nullptr;
     compiler.programparameter = nullptr;
@@ -851,28 +883,11 @@ static void bindlinkedshader(Shader &s)
     glUseProgram_(GLuint(previous));
 }
 
-Shader *queueshader(const char *name, bool &pending, const char *fmt, ...)
+static Shader *pollqueuedshader(const char *name, bool &pending)
 {
     pending = false;
-    if(!loadedshaders) return nullptr;
-
-    if(Shader *s = lookupshaderbyname(name)) return s;
     auto request = pendingshaders.find(name);
-    if(request == pendingshaders.end())
-    {
-        defvformatstring(cmd, fmt, fmt);
-        const char *previous = queuename;
-        bool wasstandard = standardshaders;
-        queuename = name;
-        standardshaders = true;
-        execute(cmd);
-        queuename = previous;
-        standardshaders = wasstandard;
-        request = pendingshaders.find(name);
-        if(request == pendingshaders.end()) return nullptr;
-        logoutf("Queued shader %s", name);
-    }
-
+    if(request == pendingshaders.end()) return nullptr;
     Shader *s = shaders.access(name);
     if(!takeprogram(request->second, false, s->program))
     {
@@ -890,6 +905,43 @@ Shader *queueshader(const char *name, bool &pending, const char *fmt, ...)
     bindlinkedshader(*s);
     return s;
 }
+
+Shader *queueshader(const char *name, bool &pending, const char *fmt, ...)
+{
+    pending = false;
+    if(!loadedshaders) return nullptr;
+    if(Shader *s = lookupshaderbyname(name)) return s;
+    if(!pendingshaders.count(name))
+    {
+        defvformatstring(cmd, fmt, fmt);
+        const char *previous = queuename;
+        const bool wasstandard = standardshaders;
+        queuename = name;
+        standardshaders = true;
+        execute(cmd);
+        queuename = previous;
+        standardshaders = wasstandard;
+        if(pendingshaders.count(name)) logoutf("Queued shader %s", name);
+    }
+    return pollqueuedshader(name, pending);
+}
+
+Shader *queuedeferredshader(const char *name)
+{
+    Shader *s = shaders.access(name);
+    if(!s) return nullptr;
+    if(s->loaded()) return s;
+    if(s->deferred())
+    {
+        const char *previous = queuename;
+        queuename = s->name;
+        s->force();
+        queuename = previous;
+    }
+    bool pending;
+    return pollqueuedshader(name, pending);
+}
+
 static void findfragdatalocs(Shader &s, char *ps, const char *macroname, int index)
 {
     int macrolen = strlen(macroname);
@@ -1568,7 +1620,7 @@ VAR(defershaders, 0, 1, 1);
 static void registerdeferredshader(int type, const char *name, const char *contents, bool debugonly)
 {
     Shader *exists = shaders.access(name);
-    if(exists && !exists->invalid()) return;
+    if(exists && (!exists->invalid() || pendingshaders.count(name))) return;
     if(!debugonly && !defershaders) { execute(contents); return; }
     char *rname = exists ? exists->name : newstring(name);
     Shader &s = shaders[rname];

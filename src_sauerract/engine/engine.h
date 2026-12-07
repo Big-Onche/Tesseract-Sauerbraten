@@ -166,7 +166,6 @@ extern void gl_drawview();
 extern void gl_drawmainmenu();
 extern void gl_drawhud();
 extern void gl_setupframe(bool force = false);
-extern void gl_preloadreflections();
 extern void gl_drawframe();
 extern void cleanupgl();
 extern void drawminimap();
@@ -872,7 +871,7 @@ extern void cleanupblendmap();
 
 namespace recorder
 {
-    extern void stop();
+    extern void stop(bool releasegl = true);
     extern void capture(bool overlay = true);
     extern void cleanup();
 }

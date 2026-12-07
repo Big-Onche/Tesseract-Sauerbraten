@@ -2596,7 +2596,7 @@ void gl_drawview()
 {
     GLuint scalefbo = shouldscale();
     if(scalefbo) { vieww = gw; viewh = gh; }
-    renderer::lighting::beginview(msaasamples, msaalight != 0);
+    renderer::lighting::beginview(msaasamples, msaalight != 0, hmm && maxdrawbufs >= 5 && hasAFBO && hasTF);
 
     float fogmargin = 1 + WATER_AMPLITUDE + nearplane;
     int fogmat = lookupmaterial(vec(camera1->o.x, camera1->o.y, camera1->o.z - fogmargin))&(MATF_VOLUME|MATF_INDEX), abovemat = MAT_AIR;
@@ -3082,25 +3082,6 @@ void gl_setupframe(bool force)
     hudh = screenh;
     if(!force) return;
     setuplights();
-}
-
-void gl_preloadreflections()
-{
-    using namespace renderer::raytracing;
-    if(!inbetweenframes || drawtex || !reflectionsupported() || renderer::pbrspecularscale <= 0.0f) return;
-
-    renderprogress(0, "building reflection scene...");
-    if(!preloadreflectionscene()) return;
-
-    gl_setupframe(true);
-    renderprogress(0, "preparing reflection shaders and textures...");
-    const int oldvieww = vieww, oldviewh = viewh;
-    const bool scaled = shouldscale() != 0;
-    vieww = scaled ? gw : hudw;
-    viewh = scaled ? gh : hudh;
-    preloadreflectionresources();
-    vieww = oldvieww;
-    viewh = oldviewh;
 }
 
 void gl_drawframe()

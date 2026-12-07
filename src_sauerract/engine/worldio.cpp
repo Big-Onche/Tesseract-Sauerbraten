@@ -1191,7 +1191,6 @@ void finishload(const char *mname, const char *cname, Texture *mapshot) // sauer
     startmap(cname ? cname : mname);
     if(started)
         logoutf("geometry profile map presentation and spawn %.3f ms", (SDL_GetPerformanceCounter() - started)*1000.0/SDL_GetPerformanceFrequency());
-    gl_preloadreflections();
 }
 
 bool trynewmap(const char *mname, const char *cname) // sauerract | try to load newer maps

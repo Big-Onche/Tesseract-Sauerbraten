@@ -12,25 +12,47 @@ namespace renderer
         {
             bool mapready, requested, active;
             DirectLayout layout;
+            VisibilityShader visibilityshader;
             Shader *directshader;
             int samplecount;
+
+            bool needsvisibility()
+            {
+                if(editmode && fullbright) return false;
+                GPULight sun;
+                if(mapsun(sun) && (sun.metadata[2] & ENABLED)) return true;
+                if(!lightingpoint) return false;
+
+                const vector<extentity *> &lights = entities::getents();
+                loopv(lights)
+                {
+                    const extentity &light = *lights[i];
+                    if(!mappoint(light) || light.attr1 <= 0 || !(light.attr2 || light.attr3 || light.attr4 || light.secondary.radius > 0))
+                        continue;
+                    if(light.shadow.enabled > 0 || (light.shadow.enabled < 0 && !(light.attr5 & L_NOSHADOW))) return true;
+                }
+                return false;
+            }
 
             void selectphysical(bool enabled)
             {
                 if(enabled == active) return;
                 active = enabled;
-                if(!enabled)
-                {
-                    cleanupvisibility();
-                    releaselightstorage();
-                }
                 // Both histories contain contributions from the previously selected backend.
                 tqaaframe = 0;
                 reseteyeadaptation();
             }
+
+            void resetphysical()
+            {
+                selectphysical(false);
+                cleanupvisibility();
+                releaselightstorage();
+                visibilityshader = {};
+            }
         }
 
-        VARFP(lighting, 0, 0, 1, { if(!lighting) { requested = false; selectphysical(false); } });
+        VARFP(lighting, 0, 0, 1, { if(!lighting) { requested = false; resetphysical(); } });
 
         void maploaded()
         {
@@ -41,16 +63,19 @@ namespace renderer
         {
             mapready = false;
             requested = false;
-            selectphysical(false);
+            resetphysical();
             clearmaplights();
         }
 
-        void beginview(int samples, bool preserve)
+        void beginview(int samples, bool preserve, bool hmmreceiver)
         {
             if(!lighting || !mapready)
             {
-                requested = false;
-                selectphysical(false);
+                if(requested)
+                {
+                    requested = false;
+                    resetphysical();
+                }
                 return;
             }
 
@@ -63,8 +88,24 @@ namespace renderer
             }
             requested = true;
             samplecount = samples;
-            selectphysical(directshader != NULL);
-            updatevisibility(active);
+            updatevisibility(directshader != NULL);
+            visibilityshader = {};
+            if(!directshader)
+            {
+                selectphysical(false);
+                return;
+            }
+            const bool shadows = needsvisibility();
+            if(shadows) visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
+            // Choose the backend before G-buffer and atlas work. Legacy keeps its shadows while RT is queued.
+            if(shadows && !visibilityshader.shader)
+            {
+                selectphysical(false);
+                return;
+            }
+            const VisibilityShader diagnostic = preparevisibilityshader(layout, hmmreceiver, true);
+            if(diagnostic.shader) visibilityshader = diagnostic;
+            selectphysical(true);
         }
 
         bool physical()
@@ -76,12 +117,12 @@ namespace renderer
         {
             if(!physical() || synclightstorage()) return;
             directshader = NULL;
-            selectphysical(false);
+            resetphysical();
         }
 
         void shadeopaque(const OpaqueInputs &inputs)
         {
-            shadedirect(inputs, *directshader, layout, samplecount);
+            shadedirect(inputs, *directshader, layout, samplecount, visibilityshader);
         }
 
         void cleanup()
@@ -89,7 +130,7 @@ namespace renderer
             // Standard shader programs are destroyed by the renderer's shader manager.
             directshader = NULL;
             requested = false;
-            selectphysical(false);
+            resetphysical();
         }
     }
 }

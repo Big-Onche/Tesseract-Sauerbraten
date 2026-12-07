@@ -948,7 +948,7 @@ namespace recorder
         if(encoderb) { glDeleteRenderbuffers_(1, &encoderb); encoderb = 0; }
     }
 
-    void stop()
+    void stop(bool releasegl)
     {
         if(!file) return;
         if(state == REC_OK) state = REC_USERHALT;
@@ -959,7 +959,7 @@ namespace recorder
 
         SDL_WaitThread(thread, NULL); // block until thread is finished
 
-        cleanup();
+        if(releasegl) cleanup();
 
         loopi(MAXVIDEOBUFFERS) videobuffers.data[i].cleanup();
         loopi(MAXSOUNDBUFFERS) soundbuffers.data[i].cleanup();

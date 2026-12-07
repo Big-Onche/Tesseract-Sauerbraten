@@ -5128,12 +5128,9 @@ namespace
         static const char *const glassshaders[] = { "glassrtcapture", "glassrt" };
         const char *const *names = surface == REFLECTION_WATER ? watershaders : glassshaders;
         const int count = surface == REFLECTION_WATER ? sizeof(watershaders)/sizeof(watershaders[0]) : sizeof(glassshaders)/sizeof(glassshaders[0]);
-        loopi(count)
-        {
-            Shader *shader = useshaderbyname(names[i]);
-            if(!shader || !shader->loaded()) return false;
-        }
-        return true;
+        bool ready = true;
+        loopi(count) if(!queuedeferredshader(names[i])) ready = false;
+        return ready;
     }
 
     void tracetransparentreflections()
@@ -5151,7 +5148,13 @@ namespace
                 continue;
             }
             enabled = true;
-            if(!hasreflectionreceiver(surface) || !reflectionreceivershaders(surface) || !preparereflections(surface))
+            if(!hasreflectionreceiver(surface))
+            {
+                skiptransparentreflection(surface);
+                continue;
+            }
+            const bool receiversready = reflectionreceivershaders(surface);
+            if(!preparereflections(surface) || !receiversready)
             {
                 skiptransparentreflection(surface);
                 continue;

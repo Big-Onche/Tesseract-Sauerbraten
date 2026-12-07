@@ -44,12 +44,27 @@ extern void writeinitcfg();
 
 void quit()                     // normal exit
 {
+    const bool compiling = stopshadercompiler();
     writeinitcfg();
     writeservercfg();
     abortconnect();
     disconnect();
     localdisconnect();
     writecfg();
+    if(compiling)
+    {
+        // A driver compile cannot be canceled safely. Save user data before letting the OS release the GL contexts.
+        recorder::stop(false);
+        extern void waitforscreenshots();
+        waitforscreenshots();
+        cleanupserver();
+        logoutf("Exiting while the shader compiler is busy.");
+        closelogfile();
+#ifdef WIN32
+        TerminateProcess(GetCurrentProcess(), EXIT_SUCCESS);
+#endif
+        _Exit(EXIT_SUCCESS);
+    }
     cleanup();
     exit(EXIT_SUCCESS);
 }

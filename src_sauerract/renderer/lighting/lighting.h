@@ -32,8 +32,17 @@ namespace renderer
             }
         };
 
+        struct VisibilityShader
+        {
+            Shader *shader = nullptr;
+            int coverage = -1, mode = 0, sundebug = 0, pointdebug = 0;
+            bool statistics = false;
+        };
+
         Shader *loaddirectshader(const DirectLayout &layout);
-        void shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount);
+        VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics);
+        void shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
+                         const VisibilityShader &visibilityshader);
         void bindsamplingparams();
         void updatevisibility(bool enabled);
         void cleanupvisibility();
@@ -42,7 +51,7 @@ namespace renderer
         {
             Shader *shader = nullptr;
             int mode = 0, sundebug = 0, pointdebug = 0;
-            VisibilityBindings(const DirectLayout &layout, bool sunactive, bool pointactive, bool hmmreceiver);
+            explicit VisibilityBindings(const VisibilityShader &selection);
             ~VisibilityBindings();
             void bind() const;
             VisibilityBindings(const VisibilityBindings &) = delete;
@@ -110,7 +119,7 @@ namespace renderer
 
         void maploaded();
         void mapunloaded();
-        void beginview(int samples, bool preserve);
+        void beginview(int samples, bool preserve, bool hmmreceiver);
         bool physical();
         void updatelights();
         void shadeopaque(const OpaqueInputs &inputs);
