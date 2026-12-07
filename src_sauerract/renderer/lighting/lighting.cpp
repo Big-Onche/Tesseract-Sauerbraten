@@ -15,6 +15,7 @@ namespace renderer
             VisibilityShader visibilityshader;
             Shader *directshader;
             int samplecount;
+            Uint64 initializationstart;
 
             bool needsvisibility()
             {
@@ -84,6 +85,7 @@ namespace renderer
                                         gdepthformat, usepacknorm() };
             if(!requested || !(layout == next))
             {
+                initializationstart = shadercompileprofile ? SDL_GetPerformanceCounter() : 0;
                 layout = next;
                 directshader = loaddirectshader(layout);
             }
@@ -107,6 +109,12 @@ namespace renderer
             const VisibilityShader diagnostic = preparevisibilityshader(layout, hmmreceiver, true);
             if(diagnostic.shader) visibilityshader = diagnostic;
             selectphysical(true);
+            if(initializationstart)
+            {
+                double elapsed = 1000.0*(SDL_GetPerformanceCounter() - initializationstart)/SDL_GetPerformanceFrequency();
+                logoutf("Physical lighting initialization %.3f ms", elapsed);
+                initializationstart = 0;
+            }
         }
 
         bool physical()

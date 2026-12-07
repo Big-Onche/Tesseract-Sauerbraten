@@ -72,6 +72,38 @@ Shader *lookupshaderbyname(const char *name)
     return s && s->loaded() ? s : NULL;
 }
 
+VAR(shadercompileprofile, 0, 0, 1);
+
+static bool profileprogram(const char *name)
+{
+    return shadercompileprofile && name && (strstr(name, "lightingvisibility") || strstr(name, "physicallighting") ||
+                                           strstr(name, "reflection") || strstr(name, "Reflection"));
+}
+
+static double shadermillis()
+{
+    return double(SDL_GetPerformanceCounter()) * 1000.0 / SDL_GetPerformanceFrequency();
+}
+
+static double shadergenerationstart;
+static std::unordered_map<GLuint, std::string> firstdraws;
+
+double beginshaderfirstdraw(const Shader &shader)
+{
+    if(!shadercompileprofile || firstdraws.empty()) return 0;
+    auto it = firstdraws.find(shader.program);
+    if(it == firstdraws.end() || it->second != shader.name) return 0;
+    firstdraws.erase(it);
+    glFinish();
+    return shadermillis();
+}
+
+void endshaderfirstdraw(const Shader &shader, double start)
+{
+    glFinish();
+    logoutf("shader first draw %s %.3f ms (bind, draw and completion)", shader.name, shadermillis() - start);
+}
+
 Shader *generateshader(const char *name, const char *fmt, ...)
 {
     if(!loadedshaders) return NULL;
@@ -81,7 +113,10 @@ Shader *generateshader(const char *name, const char *fmt, ...)
         defvformatstring(cmd, fmt, fmt);
         bool wasstandard = standardshaders;
         standardshaders = true;
+        double previousstart = shadergenerationstart;
+        shadergenerationstart = profileprogram(name) ? shadermillis() : 0;
         execute(cmd);
+        shadergenerationstart = previousstart;
         standardshaders = wasstandard;
         s = name ? lookupshaderbyname(name) : NULL;
         if(!s) s = nullshader;
@@ -112,6 +147,8 @@ namespace
         std::vector<ProgramBinding> bindings;
         GLuint program = 0;
         Uint32 started = 0, queued = 0, elapsed = 0;
+        bool profile = false;
+        double compilems[3] = {}, compilestatusms = 0, linkstatusms = 0, linkms = 0, binaryms = 0, submittedms = 0;
         bool done = false, cached = false, canceled = false;
     };
 
@@ -152,13 +189,14 @@ namespace
         unsigned int submitted = 0, cachehits = 0, compiled = 0, failed = 0, foreground = 0;
     } compilerstats;
 
+    std::unordered_map<std::string, uint> profilerequests;
     std::unordered_map<std::string, ProgramRequest> pendingshaders;
     std::unordered_map<uint, ProgramRequest> pendingcompute;
     uint nextcompute;
     const char *queuename;
 
     constexpr uint32_t binarymagic = 0x53474331u;
-    constexpr uint32_t maxbinarysize = 64u*1024u*1024u;
+    constexpr uinWt32_t maxbinarysize = 64u*1024u*1024u;
 
     // Cache programs within a driver and shader ABI. Lengths delimit each input to avoid ambiguous concatenation.
     void cachefield(std::string &key, const std::string &field)
@@ -170,7 +208,7 @@ namespace
 
     std::string programcachepath(const ProgramJob &job)
     {
-        if(!shadercache || !compiler.loadbinary) return {};
+        if((!shadercache || !compiler.loadbinary) && !job.profile) return {};
         std::string key = compiler.identity;
         for(const ProgramStage &stage : job.stages)
         {
@@ -186,6 +224,12 @@ namespace
         }
         char digest[49];
         if(!hashstring(key.c_str(), digest, sizeof(digest))) return {};
+        if(job.profile)
+        {
+            uint count = ++profilerequests[digest];
+            logoutf("shader request %s key %s occurrence %u", job.name.c_str(), digest, count);
+        }
+        if(!shadercache || !compiler.loadbinary) return {};
         defformatstring(file, "sauerract/cache/shaders/%s.bin", digest);
         path(file);
         const char *resolved = findfile(file, "wb");
@@ -279,9 +323,17 @@ namespace
         if(!object) return 0;
         const char *source = stage.source.c_str();
         glShaderSource_(object, 1, &source, nullptr);
+        double begin = job.profile ? shadermillis() : 0;
         glCompileShader_(object);
+        if(job.profile)
+        {
+            double end = shadermillis();
+            job.compilems[stage.type == GL_VERTEX_SHADER ? 0 : stage.type == GL_FRAGMENT_SHADER ? 1 : 2] += end - begin;
+            begin = end;
+        }
         GLint success = GL_FALSE;
         glGetShaderiv_(object, GL_COMPILE_STATUS, &success);
+        if(job.profile) job.compilestatusms += shadermillis() - begin;
         if(!success)
         {
             captureprogramlog(job, object, stage.type);
@@ -295,7 +347,9 @@ namespace
 
     void compileprogramjob(ShaderCompilerLane &lane, ProgramJob &job)
     {
+        double begin = job.profile ? shadermillis() : 0;
         job.program = readprogrambinary(job.cachepath);
+        if(job.profile) job.binaryms = shadermillis() - begin;
         job.cached = job.program != 0;
         if(job.cached) return;
 
@@ -320,9 +374,17 @@ namespace
                 else if(binding.index == 0) glBindFragDataLocation_(program, binding.location, binding.name.c_str());
                 else glBindFragDataLocationIndexed_(program, binding.location, binding.index, binding.name.c_str());
             }
+            if(job.profile) begin = shadermillis();
             glLinkProgram_(program);
+            if(job.profile)
+            {
+                double end = shadermillis();
+                job.linkms = end - begin;
+                begin = end;
+            }
             GLint linked = GL_FALSE;
             glGetProgramiv_(program, GL_LINK_STATUS, &linked);
+            if(job.profile) job.linkstatusms += shadermillis() - begin;
             success = linked;
             if(!success) captureprogramlog(job, program, 0);
         }
@@ -450,6 +512,28 @@ namespace
             job->done = true;
             return job;
         }
+        job->profile = profileprogram(job->name.c_str());
+        if(job->profile)
+        {
+            for(const ProgramStage &stage : job->stages)
+            {
+                char digest[49];
+                if(!hashstring(stage.source.c_str(), digest, sizeof(digest))) continue;
+                defformatstring(file, "sauerract/cache/shaders/profile/%s.glsl", digest);
+                const char *resolved = findfile(path(file), "wb");
+                FILE *out = fopen(resolved, "wb");
+                if(out)
+                {
+                    bool written = fwrite(stage.source.data(), 1, stage.source.size(), out) == stage.source.size();
+                    if(fclose(out) || !written) conoutf(CON_WARN, "Incomplete shader dump %s", resolved);
+                }
+                else conoutf(CON_WARN, "Could not write shader dump %s", resolved);
+                int lines = int(std::count(stage.source.begin(), stage.source.end(), '\n'));
+                if(!stage.source.empty() && stage.source.back() != '\n') ++lines;
+                logoutf("shader source %s stage %u %s bytes %u lines %d", job->name.c_str(), stage.type, digest, uint(stage.source.size()), lines);
+            }
+            job->submittedms = shadermillis();
+        }
         initshadercache();
         const bool background = initshadercompiler(lane);
         job->cachepath = programcachepath(*job);
@@ -494,6 +578,14 @@ namespace
         {
             conoutf(CON_ERROR, "Shader %s failed to build", job->name.c_str());
             if(!job->log.empty()) logoutf("%s", job->log.c_str());
+        }
+        if(job->profile)
+        {
+            if(program && job->stages.front().type != GL_COMPUTE_SHADER) firstdraws[program] = job->name;
+            logoutf("shader profile %s cache %d binary %.3f vertex %.3f fragment %.3f compute %.3f "
+                    "shaderWait %.3f link %.3f linkWait %.3f pickup %.3f ms",
+                    job->name.c_str(), int(job->cached), job->binaryms, job->compilems[0], job->compilems[1], job->compilems[2],
+                    job->compilestatusms, job->linkms, job->linkstatusms, shadermillis() - job->submittedms);
         }
         if(job->elapsed + job->queued >= 100 || dbgshader > 1)
             logoutf("shader %s %s in %u ms (%u ms queued)", job->name.c_str(), job->cached ? "loaded from cache" : "build completed",
@@ -544,6 +636,8 @@ void cleanupshadercompiler()
     compiler.detachshader = nullptr;
     compiler.binaryformats.clear();
     compiler.identity.clear();
+    profilerequests.clear();
+    firstdraws.clear();
 }
 
 ICOMMAND(shadercompilestats, "", (),
@@ -846,8 +940,12 @@ static ProgramRequest requestglslprogram(Shader &s, bool optional)
 
     ProgramRequest job = std::make_shared<ProgramJob>();
     job->name = s.name;
+    double begin = profileprogram(s.name) ? shadermillis() : 0;
     job->stages.push_back({ GL_VERTEX_SHADER, glslshadersource(*vertex, GL_VERTEX_SHADER, vertex->vsstr) });
     job->stages.push_back({ GL_FRAGMENT_SHADER, glslshadersource(*fragment, GL_FRAGMENT_SHADER, fragment->psstr) });
+    if(begin)
+        logoutf("shader generation %s CubeScript %.3f GLSL preparation %.3f ms", s.name,
+                shadergenerationstart ? begin - shadergenerationstart : 0, shadermillis() - begin);
     uint attribs = 0;
     loopv(s.attriblocs)
     {
@@ -918,7 +1016,10 @@ Shader *queueshader(const char *name, bool &pending, const char *fmt, ...)
         const bool wasstandard = standardshaders;
         queuename = name;
         standardshaders = true;
+        double previousstart = shadergenerationstart;
+        shadergenerationstart = profileprogram(name) ? shadermillis() : 0;
         execute(cmd);
+        shadergenerationstart = previousstart;
         queuename = previous;
         standardshaders = wasstandard;
         if(pendingshaders.count(name)) logoutf("Queued shader %s", name);

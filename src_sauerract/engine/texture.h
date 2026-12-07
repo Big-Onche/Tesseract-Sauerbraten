@@ -866,6 +866,9 @@ extern bool shouldreuseparams(Slot &s, VSlot &p);
 extern void setupshaders();
 extern void reloadshaders();
 extern void cleanupshaders();
+extern int shadercompileprofile;
+extern double beginshaderfirstdraw(const Shader &shader);
+extern void endshaderfirstdraw(const Shader &shader, double start);
 extern bool stopshadercompiler();
 extern void cleanupshadercompiler();
 

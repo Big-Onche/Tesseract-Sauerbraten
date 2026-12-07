@@ -43,6 +43,7 @@ namespace renderer
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics);
         void shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
                          const VisibilityShader &visibilityshader);
+        extern int lightingsamplingdebug;
         void bindsamplingparams();
         void updatevisibility(bool enabled);
         void cleanupvisibility();

@@ -122,14 +122,18 @@ namespace renderer
             glDisable(GL_DEPTH_TEST);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glEnable(GL_BLEND);
-            (visibility.shader ? *visibility.shader : shader).set();
+            // The untraced program already contains the sampling diagnostic. Preserve the earlier volume and visibility views.
+            const bool samplingview = lightingsamplingdebug && !visibility.mode && abs(visibility.localdebug) != 1 && abs(visibility.localdebug) != 2;
+            Shader &program = visibility.shader && !samplingview ? *visibility.shader : shader;
+            const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
+            program.set();
             LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
             LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE);
-            if(visibility.shader) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
+            if(visibility.shader && !samplingview) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
             LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
             LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
             bindsamplingparams();
-            visibility.bind();
+            if(!samplingview) visibility.bind();
             if(layout.mode == RESOLVE) LOCALPARAMI(physicalSamples, samplecount);
             {
                 profiling::Scope anyhittimer(profiling::PHYSICAL_VISIBILITY_ANY, visibility.shader && visibility.mode == 1);
@@ -148,6 +152,7 @@ namespace renderer
                 }
                 else screenquad();
             }
+            if(firstdraw) endshaderfirstdraw(program, firstdraw);
             glDisable(GL_BLEND);
             glEnable(GL_DEPTH_TEST);
 
