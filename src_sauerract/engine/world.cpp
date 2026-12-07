@@ -208,6 +208,11 @@ int spotlights = 0, nospeclights = 0, smalphalights = 0;
 static bool modifyoctaent(int flags, int id, extentity &e)
 {
     if(e.type == ET_MAPMODEL && (flags&MODOE_CHANGED)) renderer::raytracing::instanceschanged();
+    if(flags&MODOE_CHANGED)
+    {
+        if(e.type == ET_LIGHT) renderer::lighting::maplightchanged(id);
+        else if(e.type == ET_SPOTLIGHT) renderer::lighting::mapspotchanged(e.attached);
+    }
     if(flags&MODOE_ADD ? e.flags&EF_OCTA : !(e.flags&EF_OCTA)) return false;
 
     ivec o, r;
@@ -414,6 +419,8 @@ void makeundoent()
 void detachentity(extentity &e)
 {
     if(!e.attached) return;
+    if(e.type == ET_SPOTLIGHT) renderer::lighting::mapspotchanged(e.attached);
+    else if(e.type == ET_LIGHT && e.attached->type == ET_SPOTLIGHT) renderer::lighting::mapspotchanged(&e);
     e.attached->attached = NULL;
     e.attached = NULL;
 }
@@ -461,6 +468,7 @@ void attachentity(extentity &e)
     if(closedist>attachradius) return;
     e.attached = ents[closest];
     ents[closest]->attached = &e;
+    if(e.type == ET_SPOTLIGHT) renderer::lighting::mapspotchanged(e.attached);
 }
 
 void attachentities()
@@ -482,6 +490,7 @@ void attachentities()
         int oldtype = e.type; \
         removeentityedit(n);  \
         f; \
+        if(oldtype!=e.type && (oldtype==ET_LIGHT || e.type==ET_LIGHT)) renderer::lighting::maplightchanged(n, true); \
         if(oldtype!=e.type) detachentity(e); \
         if(e.type!=ET_EMPTY) { addentityedit(n); if(oldtype!=e.type) attachentity(e); } \
         entities::editent(n, true); \
@@ -1614,6 +1623,7 @@ void shrinkmap()
     ivec offset(octant, ivec(0, 0, 0), worldsize);
     vector<extentity *> &ents = entities::getents();
     loopv(ents) ents[i]->o.sub(vec(offset));
+    renderer::lighting::maplightschanged();
 
     shrinkblendmap(octant);
 
@@ -1651,6 +1661,7 @@ void mpeditent(int i, const vec &o, int type, int attr1, int attr2, int attr3, i
         extentity &e = *ents[i];
         removeentityedit(i);
         int oldtype = e.type;
+        if(oldtype!=type && (oldtype==ET_LIGHT || type==ET_LIGHT)) renderer::lighting::maplightchanged(i, true);
         if(oldtype!=type) detachentity(e);
         e.type = type;
         e.o = o;
@@ -1789,6 +1800,7 @@ ICOMMAND(lightproperty, "ssN", (const char *name, const char *value, int *numarg
         if(property->index >= lightfile::ATTENUATION_EXPONENT && property->index <= lightfile::ATTENUATION_EDGE)
             r.values[lightfile::ATTENUATION_ENABLED] = 1;
         applylightrecord(e, r);
+        renderer::lighting::maplightchanged(entgroup[i]);
     });
 });
 
@@ -1865,6 +1877,7 @@ void loadLightEntities(bool msg = true, const char *mapName = NULL)
     loopv(ents) if(ents[i]->type == ET_LIGHT)
     {
         removeentityedit(i);
+        renderer::lighting::maplightchanged(i, true);
         detachentity(*ents[i]);
         ents[i]->type = ET_EMPTY;
     }
@@ -1897,7 +1910,11 @@ void clampSpotAngles()
     loopv(ents)
     {
         extentity &e = *ents[i];
-        if(e.type==ET_SPOTLIGHT && e.attr1 > maxspotangle) e.attr1 = maxspotangle;
+        if(e.type==ET_SPOTLIGHT && e.attr1 > maxspotangle)
+        {
+            e.attr1 = maxspotangle;
+            renderer::lighting::mapspotchanged(e.attached);
+        }
     }
 }
 

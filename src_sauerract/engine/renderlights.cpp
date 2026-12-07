@@ -1442,6 +1442,7 @@ animatedlightstate evaluatelight(const extentity &e, int millis)
     }
     animatedlightstate state;
     state.o = e.o;
+    state.intensity = intensity;
     if(a.offsetamp > 0 && a.offsetfrequency > 0) loopi(3)
     {
         float offset = a.offsetamp*a.offsetaxes[i]*

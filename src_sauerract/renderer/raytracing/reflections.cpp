@@ -48,7 +48,7 @@ namespace renderer
             constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1, noiseunit = shadowunit + 1;
             constexpr int noisesize = 1024;
             enum SpatialDebug { SPATIAL_INPUT = 31, SPATIAL_OUTPUT, SPATIAL_DEPTH, SPATIAL_NORMAL, SPATIAL_ROUGHNESS, SPATIAL_COMPOSITION };
-            const char *const noisepath = "candela/Source/Res/bluenoise_hr.png";
+            const char *const noisepath = "sauerract/noise/bluenoise_hr.png";
             const char *const uniformnames[UNIFORM_COUNT] =
             {
                 "rtSceneBase", "rtWorldMatrix", "rtCamera", "rtFarPlane", "rtPixelOffset", "rtDepthFormat", "rtFirstBatch", "rtLastBatch",

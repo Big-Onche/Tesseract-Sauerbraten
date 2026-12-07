@@ -15,6 +15,7 @@ namespace renderer
             const char *const labels[] =
             {
                 "World geometry / G-buffer", "Shadow maps", "Legacy direct / deferred lighting", "Physical opaque lighting",
+                "Physical light collection (CPU)", "Physical light upload submission (CPU)", "Physical light upload (GPU)",
                 "Sky / atmosphere", "Radiance hints",
                 "Ambient occlusion", "Volumetric clouds", "Volumetric lighting", "Water", "GPU particles", "Decals",
                 "Transparency", "Grass", "Lens flares", "Post-processing",
@@ -333,7 +334,7 @@ namespace renderer
             bool reported = false;
             for(int i = LIGHTING; i < FRAME; ++i)
             {
-                if(i > PHYSICAL_LIGHTING && i < RT_UPLOAD) continue;
+                if(i > LIGHT_UPLOAD && i < RT_UPLOAD) continue;
                 const Summary &row = summaries[i];
                 if(!row.count) continue;
                 const char *format = "%.2f";

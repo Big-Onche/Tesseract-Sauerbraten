@@ -237,6 +237,7 @@
 		<Unit filename="../renderer/raytracing/materials.cpp" />
 		<Unit filename="../renderer/lighting/lighting.cpp" />
 		<Unit filename="../renderer/lighting/lighting.h" />
+		<Unit filename="../renderer/lighting/lights.cpp" />
 		<Unit filename="../renderer/raytracing/raytracing.cpp" />
 		<Unit filename="../renderer/raytracing/raytracing.h" />
 		<Unit filename="../renderer/raytracing/scene.cpp" />

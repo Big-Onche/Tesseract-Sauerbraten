@@ -11,8 +11,6 @@ namespace renderer
 {
     namespace lighting
     {
-        VARP(lighting, 0, 0, 1);
-
         namespace
         {
             enum SampleMode { SINGLE, RESOLVE, MASKED_SAMPLES, PER_SAMPLE };
@@ -42,9 +40,15 @@ namespace renderer
                     conoutf(CON_WARN, "Physical lighting is unavailable for this GPU or MSAA layout. Using Legacy lighting.");
                     return NULL;
                 }
+                if(!lightstoragesupported())
+                {
+                    conoutf(CON_WARN, "Physical lighting requires OpenGL 4.3 shader storage in fragment and compute shaders. Using Legacy lighting.");
+                    return NULL;
+                }
 
                 defformatstring(name, "physicallighting_%d_%d_%d", config.mode, config.depthformat, int(config.packednormal));
-                Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d",
+                Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/lights.cfg; "
+                                                "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d",
                                                 name, config.mode, int(config.packednormal));
                 if(shader && shader != nullshader) return shader;
                 conoutf(CON_WARN, "Physical lighting shader failed to load. Using Legacy lighting.");
@@ -55,11 +59,14 @@ namespace renderer
             {
                 if(enabled == active) return;
                 active = enabled;
+                if(!enabled) releaselightstorage();
                 // Both histories contain contributions from the previously selected backend.
                 tqaaframe = 0;
                 reseteyeadaptation();
             }
         }
+
+        VARFP(lighting, 0, 0, 1, { if(!lighting) { requested = false; selectphysical(false); } });
 
         void maploaded()
         {
@@ -70,6 +77,7 @@ namespace renderer
         {
             mapready = false;
             selectphysical(false);
+            clearmaplights();
         }
 
         void beginview(int samples, bool preserve)
@@ -96,6 +104,13 @@ namespace renderer
         bool physical()
         {
             return active && !drawtex;
+        }
+
+        void updatelights()
+        {
+            if(!physical() || synclightstorage()) return;
+            placeholder = NULL;
+            selectphysical(false);
         }
 
         void shadeopaque(const OpaqueInputs &inputs)

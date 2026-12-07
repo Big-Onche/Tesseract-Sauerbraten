@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/lighting/lighting.h"
 
 VARNP(dynlights, usedynlights, 0, 1, 1);
 VARP(dynlightdist, 0, 1024, 10000);
@@ -12,6 +13,7 @@ struct dynlight
     physent *owner;
     vec dir;
     int spot;
+    uint32_t lightingid;
 
     void calcradius()
     {
@@ -52,6 +54,8 @@ struct dynlight
 vector<dynlight> dynlights;
 vector<dynlight *> closedynlights;
 
+static uint32_t lastlightingid = 0, maplightingstart = 0;
+
 void adddynlight(const vec &o, float radius, const vec &color, int fade, int peak, int flags, float initradius, const vec &initcolor, physent *owner, const vec &dir, int spot)
 {
     if(!usedynlights) return;
@@ -63,8 +67,10 @@ void adddynlight(const vec &o, float radius, const vec &color, int fade, int pea
     d.o = d.hud = o;
     d.radius = radius;
     d.initradius = initradius;
+    d.curradius = 0;
     d.color = color;
     d.initcolor = initcolor;
+    d.curcolor = initcolor;
     d.fade = fade;
     d.peak = peak;
     d.expire = expire;
@@ -72,6 +78,7 @@ void adddynlight(const vec &o, float radius, const vec &color, int fade, int pea
     d.owner = owner;
     d.dir = dir;
     d.spot = spot;
+    d.lightingid = ++lastlightingid;
     dynlights.insert(insert, d);
 }
 
@@ -154,3 +161,24 @@ bool getdynlight(int n, vec &o, float &radius, vec &color, vec &dir, int &spot, 
     return true;
 }
 
+namespace renderer
+{
+    namespace lighting
+    {
+        void resetdynamiclightcollection()
+        {
+            maplightingstart = lastlightingid;
+        }
+
+        void collectdynamiclights()
+        {
+            if(!usedynlights) return;
+            loopv(::dynlights)
+            {
+                const dynlight &d = ::dynlights[i];
+                if(d.lightingid <= maplightingstart) continue;
+                adddynamiclight(0x80000000u | (d.lightingid & 0x7FFFFFFFu), d.o, d.curradius, d.curcolor, d.dir, d.spot, d.flags & 0xFF);
+            }
+        }
+    }
+}

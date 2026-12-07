@@ -1,0 +1,480 @@
+#include "../../engine/engine.h"
+#include "../profiler.h"
+#include "../skylight.h"
+#include "lighting.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <inttypes.h>
+#include <limits>
+#include <vector>
+
+extern float atmosundisksize, atmomoonsize;
+extern bvec skyboxcolour;
+extern float skyboxoverbright, skyboxoverbrightmin, skyboxoverbrightthreshold, spinsky;
+extern float atmobright, atmoalpha, atmohaze, atmodensity, atmoozone;
+extern int yawsky, atmo;
+
+namespace renderer
+{
+    namespace lighting
+    {
+        static_assert(sizeof(GPULight) == 96 && alignof(GPULight) == 16 &&
+                      offsetof(GPULight, positionRange) == 0 && offsetof(GPULight, directionOuter) == 16 &&
+                      offsetof(GPULight, colorIntensity) == 32 && offsetof(GPULight, shapeInner) == 48 &&
+                      offsetof(GPULight, orientation) == 64 && offsetof(GPULight, metadata) == 80, "Invalid std430 GPULight layout");
+
+        namespace
+        {
+            enum : uint32_t { SUN_ID = 1, SKY_ID = 2, SECONDARY_ID = 1u << 30 };
+
+            struct LightBuffer
+            {
+                std::vector<GPULight> records;
+                std::vector<size_t> dirty;
+                GLuint name = 0;
+                size_t capacity = 0;
+                uint64_t submitted = 0;
+
+                void write(size_t slot, const GPULight &light)
+                {
+                    if(slot == records.size()) records.push_back(light);
+                    else
+                    {
+                        if(memcmp(&records[slot], &light, sizeof(light)) == 0) return;
+                        records[slot] = light;
+                    }
+                    dirty.push_back(slot);
+                }
+
+                void trim(size_t count)
+                {
+                    records.resize(count);
+                    dirty.erase(std::remove_if(dirty.begin(), dirty.end(), [count](size_t slot) { return slot >= count; }), dirty.end());
+                }
+
+                bool pending() const
+                {
+                    return !name || !dirty.empty();
+                }
+
+                void release()
+                {
+                    if(name) glDeleteBuffers_(1, &name);
+                    name = 0;
+                    capacity = 0;
+                    submitted = 0;
+                    records.clear();
+                    dirty.clear();
+                }
+            };
+
+            struct MapLight
+            {
+                uint32_t id = 0;
+                int first = -1, count = 0;
+                bool queued = false;
+            };
+
+            struct FrameStats
+            {
+                size_t modified = 0, uploaded = 0;
+                double collection = 0, sync = 0;
+            };
+
+            LightBuffer staticlights, dynamiclights;
+            FrameStats stats;
+            std::vector<MapLight> maplights;
+            std::vector<int> edited, animated;
+            size_t blockcapacity, staticlocals, dynamiccount;
+            bool rescan = true;
+            uint32_t mapid = SKY_ID, skyrevision;
+            GLuint environment, skyfaces[6];
+            int skyatmo;
+            float skyatmosphere[5];
+
+            double elapsedmillis(Uint64 start, Uint64 end)
+            {
+                return 1000.0*double(end - start)/SDL_GetPerformanceFrequency();
+            }
+
+            void setvalues(float (&values)[4], const vec &xyz, float w = 0)
+            {
+                values[0] = xyz.x;
+                values[1] = xyz.y;
+                values[2] = xyz.z;
+                values[3] = w;
+            }
+
+            uint32_t legacyflags(int flags)
+            {
+                uint32_t result = 0;
+                if(!(flags & L_NOSHADOW)) result |= SHADOW;
+                if((result & SHADOW) && !(flags & L_NODYNSHADOW)) result |= DYNAMIC_SHADOW;
+                if(flags & L_VOLUMETRIC) result |= VOLUMETRIC;
+                if(!(flags & L_NOSPEC)) result |= SPECULAR;
+                if((result & SHADOW) && (flags & L_SMALPHA)) result |= COLORED_SHADOW;
+                return result;
+            }
+
+            GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity)
+            {
+                GPULight light = {};
+                light.metadata[0] = id;
+                light.metadata[1] = type;
+                light.metadata[2] = flags;
+                setvalues(light.colorIntensity, color, intensity);
+                light.orientation[3] = 1;
+                return light;
+            }
+
+            void setcone(GPULight &light, const vec &axis, int degrees)
+            {
+                const vec direction = axis.squaredlen() > 1e-12f ? vec(axis).normalize() : vec(0, 0, 1);
+                const float cone = cosf(clamp(degrees, 1, 89)*RAD);
+                setvalues(light.directionOuter, direction, cone);
+                light.shapeInner[3] = cone; // Legacy spotlights expose one cone angle.
+                light.metadata[2] |= CONE;
+            }
+
+            bool animatedlight(const extentity &e)
+            {
+                const lightanimation &a = e.animation;
+                return (a.flickeramp > 0 && a.flickerfrequency > 0) || (a.offsetamp > 0 && a.offsetfrequency > 0) ||
+                       a.blinkfrequency > 0 || a.sineperiod > 0;
+            }
+
+            int maplightcount(const extentity &e)
+            {
+                if(e.type != ET_LIGHT) return 0;
+                return e.secondary.radius > 0 ? 2 : 1;
+            }
+
+            void writemaplight(LightBuffer &buffer, size_t slot, const extentity &e, uint32_t id, bool moving)
+            {
+                const animatedlightstate state = evaluatelight(e, lastmillis);
+                const bool spotlight = e.attached && e.attached->type == ET_SPOTLIGHT;
+                LightType type = spotlight ? SPOT : POINT;
+                switch(e.emitter.type)
+                {
+                    case LIGHT_SPHERE: type = SPHERE; break;
+                    case LIGHT_DISK: type = DISK; break;
+                    case LIGHT_RECTANGLE: type = RECTANGLE; break;
+                    case LIGHT_CAPSULE: type = CAPSULE; break;
+                }
+
+                int flags = e.attr5;
+                if(e.shadow.enabled == 0) flags |= L_NOSHADOW;
+                else if(e.shadow.enabled > 0) flags &= ~L_NOSHADOW;
+                uint32_t properties = legacyflags(flags);
+                if(moving) properties |= DYNAMIC;
+                if(!(e.flags & EF_NOVIS)) properties |= VISIBLE;
+                const float range = max(float(e.attr1), 0.0f);
+                const vec color = vec(e.attr2, e.attr3, e.attr4).max(0).div(255);
+                GPULight primary = makelight(id, type, properties, color, state.intensity);
+                setvalues(primary.positionRange, state.o, range);
+                if(range > 0 && state.intensity > 0 && !color.iszero()) primary.metadata[2] |= ENABLED;
+                if(spotlight) setcone(primary, vec(e.attached->o).sub(state.o), e.attached->attr1);
+                if(type == SPHERE || type == DISK || type == CAPSULE) primary.shapeInner[0] = e.emitter.radius;
+                if(type == RECTANGLE || type == CAPSULE)
+                {
+                    primary.shapeInner[0] = type == RECTANGLE ? e.emitter.width : e.emitter.radius;
+                    primary.shapeInner[1] = type == RECTANGLE ? e.emitter.height : e.emitter.width;
+                }
+                if(type == DISK || type == RECTANGLE || type == CAPSULE)
+                {
+                    const lightshape &shape = e.emitter;
+                    const quat rotation = quat(vec(0, 0, 1), shape.yaw*RAD).mul(quat(vec(0, 1, 0), shape.pitch*RAD))
+                                                                        .mul(quat(vec(1, 0, 0), shape.roll*RAD));
+                    setvalues(primary.orientation, vec(rotation), rotation.w);
+                }
+                buffer.write(slot, primary);
+                if(e.secondary.radius > 0)
+                {
+                    GPULight secondary = primary;
+                    const vec tint = bvec::hexcolor(e.secondary.color).tocolor();
+                    secondary.metadata[0] |= SECONDARY_ID;
+                    secondary.metadata[2] = (secondary.metadata[2] & ~ENABLED) | SECONDARY;
+                    secondary.positionRange[3] = min(e.secondary.radius, range);
+                    setvalues(secondary.colorIntensity, tint, state.intensity);
+                    if(secondary.positionRange[3] > 0 && state.intensity > 0 && !tint.iszero()) secondary.metadata[2] |= ENABLED;
+                    buffer.write(slot + 1, secondary);
+                }
+            }
+
+            void scanmaplights(const vector<extentity *> &entities)
+            {
+                maplights.resize(entities.length());
+                animated.clear();
+                staticlocals = 0;
+                loopv(entities)
+                {
+                    const extentity &e = *entities[i];
+                    MapLight &entry = maplights[i];
+                    entry.first = -1;
+                    entry.count = maplightcount(e);
+                    entry.queued = false;
+                    if(!entry.count) { entry.id = 0; continue; }
+                    if(!entry.id) entry.id = ++mapid;
+                    if(animatedlight(e)) animated.push_back(i);
+                    else
+                    {
+                        entry.first = int(staticlocals);
+                        writemaplight(staticlights, staticlocals, e, entry.id, false);
+                        staticlocals += entry.count;
+                    }
+                }
+                edited.clear();
+                rescan = false;
+            }
+
+            void updatemaplights(const vector<extentity *> &entities)
+            {
+                if(!rescan) for(int index : edited)
+                {
+                    const extentity &e = *entities[index];
+                    MapLight &entry = maplights[index];
+                    const int count = maplightcount(e);
+                    if(entry.count != count || (count && ((entry.first < 0) != animatedlight(e) || !entry.id)))
+                    {
+                        rescan = true;
+                        break;
+                    }
+                    if(entry.first >= 0) writemaplight(staticlights, entry.first, e, entry.id, false);
+                    entry.queued = false;
+                }
+                if(rescan) scanmaplights(entities);
+                edited.clear();
+            }
+
+            void updatesceneemitters()
+            {
+                size_t slot = staticlocals;
+                if(!getdirectionallightcolor().iszero())
+                {
+                    float intensity = getdirectionallightscale()*getdirectionallightvisibility();
+                    uint32_t flags = SHADOW | DYNAMIC_SHADOW | SPECULAR | VOLUMETRIC | VISIBLE;
+                    if(intensity > 0) flags |= ENABLED;
+                    GPULight sun = makelight(SUN_ID, SUN, flags, getdirectionallightcolor().tocolor(), intensity);
+                    setvalues(sun.directionOuter, getdirectionallightdir());
+                    sun.shapeInner[2] = 0.5f*(moonlight.iszero() ? atmosundisksize : atmomoonsize)*RAD;
+                    staticlights.write(slot++, sun);
+                }
+
+                const GLuint cube = lookupenvmap(EMID_SKY);
+                bool changed = cube != environment || skyatmo != atmo;
+                environment = cube;
+                skyatmo = atmo;
+                const float atmosphere[] = { atmobright, atmoalpha, atmohaze, atmodensity, atmoozone };
+                changed |= memcmp(atmosphere, skyatmosphere, sizeof(atmosphere)) != 0;
+                memcpy(skyatmosphere, atmosphere, sizeof(atmosphere));
+                Texture *const *faces = getskyboxfaces();
+                loopi(6)
+                {
+                    GLuint face = faces[i] && faces[i] != notexture ? faces[i]->id : 0;
+                    changed |= face != skyfaces[i];
+                    skyfaces[i] = face;
+                }
+                if(changed) ++skyrevision;
+                const vec ambient = skylight::ambientcolor();
+                if(hasskybox() || !ambient.iszero())
+                {
+                    GPULight sky = makelight(SKY_ID, SKY, VISIBLE | (cube ? uint32_t(ENABLED) : 0u), skyboxcolour.tocolor(), skyboxoverbright);
+                    setvalues(sky.directionOuter, ambient);
+                    sky.shapeInner[0] = skyboxoverbrightmin;
+                    sky.shapeInner[1] = skyboxoverbrightthreshold;
+                    sky.shapeInner[2] = yawsky*RAD;
+                    sky.shapeInner[3] = spinsky*RAD;
+                    sky.metadata[3] = skyrevision;
+                    staticlights.write(slot++, sky);
+                }
+                staticlights.trim(slot);
+            }
+
+            bool upload(LightBuffer &buffer)
+            {
+                if(!buffer.pending()) return true;
+                std::sort(buffer.dirty.begin(), buffer.dirty.end());
+                buffer.dirty.erase(std::unique(buffer.dirty.begin(), buffer.dirty.end()), buffer.dirty.end());
+                stats.modified += buffer.dirty.size();
+                if(!buffer.name)
+                {
+                    glGenBuffers_(1, &buffer.name);
+                    if(!buffer.name) return false;
+                }
+                glBindBuffer_(GL_SHADER_STORAGE_BUFFER, buffer.name);
+                const size_t count = buffer.records.size();
+                size_t submitted = 0;
+                if(!buffer.capacity || count > buffer.capacity)
+                {
+                    size_t capacity = max(size_t(1), buffer.capacity);
+                    while(capacity < count) capacity += min(capacity, blockcapacity - capacity);
+                    glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(capacity*sizeof(GPULight)), NULL, GL_DYNAMIC_DRAW);
+                    if(glGetError() != GL_NO_ERROR) return false;
+                    if(count) glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(count*sizeof(GPULight)), buffer.records.data());
+                    buffer.capacity = capacity;
+                    submitted = count*sizeof(GPULight);
+                }
+                else
+                {
+                    for(size_t i = 0; i < buffer.dirty.size();)
+                    {
+                        const size_t first = buffer.dirty[i++];
+                        size_t end = first + 1;
+                        while(i < buffer.dirty.size() && buffer.dirty[i] == end) { ++i; ++end; }
+                        const size_t bytes = (end - first)*sizeof(GPULight);
+                        glBufferSubData_(GL_SHADER_STORAGE_BUFFER, GLintptr(first*sizeof(GPULight)), GLsizeiptr(bytes),
+                                         buffer.records.data() + first);
+                        submitted += bytes;
+                    }
+                }
+                buffer.dirty.clear();
+                if(glGetError() != GL_NO_ERROR) return false;
+                buffer.submitted += submitted;
+                stats.uploaded += submitted;
+                return true;
+            }
+        }
+
+        bool lightstoragesupported()
+        {
+            if(blockcapacity) return true;
+            if(glcomputeversion < 430 || !hasSSBO || !glGetInteger64v_ || !glBindBufferBase_ || !glBufferSubData_ ||
+               !glBindBuffer_ || !glGenBuffers_ || !glDeleteBuffers_ || !glBufferData_) return false;
+            GLint bindings = 0, fragment = 0, compute = 0;
+            glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
+            glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &fragment);
+            glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &compute);
+            if(bindings <= DYNAMIC_LIGHT_BINDING || fragment < 2 || compute < 2) return false;
+            GLint64 bytes = 0;
+            glGetInteger64v_(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &bytes);
+            if(bytes < GLint64(sizeof(GPULight))) return false;
+            blockcapacity = size_t(min(bytes, GLint64(std::numeric_limits<GLsizeiptr>::max())))/sizeof(GPULight);
+            return true;
+        }
+
+        void adddynamiclight(uint32_t id, const vec &position, float range, const vec &color, const vec &direction, int spot, int flags)
+        {
+            const vec tint = vec(color).max(0);
+            GPULight light = makelight(id, spot > 0 ? SPOT : POINT, legacyflags(flags) | DYNAMIC | VISIBLE, tint, 1);
+            setvalues(light.positionRange, position, max(range, 0.0f));
+            if(range > 0 && !tint.iszero()) light.metadata[2] |= ENABLED;
+            if(spot > 0) setcone(light, direction, spot);
+            dynamiclights.write(dynamiccount++, light);
+        }
+
+        bool synclightstorage()
+        {
+            stats = {};
+            const Uint64 start = SDL_GetPerformanceCounter();
+            const vector<extentity *> &entities = entities::getents();
+            updatemaplights(entities);
+            updatesceneemitters();
+            dynamiccount = 0;
+            for(int index : animated)
+            {
+                const MapLight &entry = maplights[index];
+                writemaplight(dynamiclights, dynamiccount, *entities[index], entry.id, true);
+                dynamiccount += entry.count;
+            }
+            collectdynamiclights();
+            dynamiclights.trim(dynamiccount);
+            const Uint64 collected = SDL_GetPerformanceCounter();
+            stats.collection = elapsedmillis(start, collected);
+            profiling::record(profiling::track(profiling::LIGHT_COLLECTION_CPU), profiling::LIGHT_COLLECTION_CPU, stats.collection);
+
+            if(staticlights.records.size() > blockcapacity || dynamiclights.records.size() > blockcapacity)
+            {
+                conoutf(CON_WARN, "Physical light storage exceeds the GPU shader storage block limit. Using Legacy lighting.");
+                return false;
+            }
+            if(!staticlights.pending() && !dynamiclights.pending()) return true;
+            bool uploaded;
+            {
+                profiling::Scope timer(profiling::LIGHT_UPLOAD);
+                for(GLenum error; (error = glGetError()) != GL_NO_ERROR;) if(glerr) glerror(__FILE__, __LINE__, error);
+                GLint previous = 0;
+                glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previous);
+                uploaded = upload(staticlights) && upload(dynamiclights);
+                glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(previous));
+            }
+            stats.sync = elapsedmillis(collected, SDL_GetPerformanceCounter());
+            profiling::record(profiling::track(profiling::LIGHT_UPLOAD_CPU), profiling::LIGHT_UPLOAD_CPU, stats.sync);
+            if(uploaded) return true;
+            conoutf(CON_WARN, "Could not upload Physical light storage. Using Legacy lighting.");
+            return false;
+        }
+
+        LightStorage lightstorage()
+        {
+            if(!staticlights.name || !dynamiclights.name) return {};
+            return { staticlights.name, dynamiclights.name, environment, int(staticlights.records.size()), int(dynamiclights.records.size()) };
+        }
+
+        void releaselightstorage()
+        {
+            staticlights.release();
+            dynamiclights.release();
+            blockcapacity = 0;
+            stats = {};
+            rescan = true;
+        }
+
+        void clearmaplights()
+        {
+            edited.clear();
+            animated.clear();
+            maplights.clear();
+            mapid = SKY_ID;
+            environment = 0;
+            skyrevision = 0;
+            skyatmo = 0;
+            memset(skyfaces, 0, sizeof(skyfaces));
+            memset(skyatmosphere, 0, sizeof(skyatmosphere));
+            rescan = true;
+            resetdynamiclightcollection();
+        }
+
+        void maplightschanged()
+        {
+            rescan = true;
+        }
+
+        void maplightchanged(int entity, bool identitychanged)
+        {
+            if(entity < 0) return;
+            if(size_t(entity) >= maplights.size()) { rescan = true; return; }
+            MapLight &entry = maplights[entity];
+            if(identitychanged) entry.id = 0;
+            if(rescan || entry.queued) return;
+            edited.push_back(entity);
+            entry.queued = true;
+        }
+
+        void mapspotchanged(extentity *light)
+        {
+            if(physical() && !rescan && light && light->type == ET_LIGHT) maplightchanged(entities::getents().find(light));
+        }
+
+        static void lightingstats()
+        {
+            const char *names[] = { "sun", "point", "spot", "sphere", "disk", "rectangle", "sky", "capsule" };
+            static_assert(sizeof(names)/sizeof(names[0]) == LIGHT_TYPE_COUNT, "Missing light type name");
+            size_t counts[LIGHT_TYPE_COUNT] = {};
+            for(const GPULight &light : staticlights.records) ++counts[light.metadata[1]];
+            for(const GPULight &light : dynamiclights.records) ++counts[light.metadata[1]];
+            const uint64_t staticcount = staticlights.records.size(), dynamiccount = dynamiclights.records.size();
+            conoutf("Lighting: %" PRIu64 " registered (%" PRIu64 " static, %" PRIu64 " dynamic)",
+                    staticcount + dynamiccount, staticcount, dynamiccount);
+            loopi(LIGHT_TYPE_COUNT) conoutf("  %s: %" PRIu64, names[i], uint64_t(counts[i]));
+            const uint64_t staticcapacity = staticlights.capacity, dynamiccapacity = dynamiclights.capacity;
+            conoutf("Lighting SSBOs: %" PRIu64 " static + %" PRIu64 " dynamic slots, %" PRIu64 " bytes allocated",
+                    staticcapacity, dynamiccapacity, (staticcapacity + dynamiccapacity)*sizeof(GPULight));
+            conoutf("Lighting last frame: %" PRIu64 " modified records, %" PRIu64 " bytes uploaded, %.3f ms collection, %.3f ms upload submission",
+                    uint64_t(stats.modified), uint64_t(stats.uploaded), stats.collection, stats.sync);
+            conoutf("Lighting bytes uploaded since activation: %" PRIu64 " static, %" PRIu64 " dynamic",
+                    staticlights.submitted, dynamiclights.submitted);
+        }
+        COMMAND(lightingstats, "");
+    }
+}

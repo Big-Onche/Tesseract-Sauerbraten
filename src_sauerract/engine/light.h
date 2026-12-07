@@ -116,6 +116,7 @@ extern void check_calclight_canceled();
 struct animatedlightstate
 {
     vec o, color, secondarycolor;
+    float intensity;
 };
 extern animatedlightstate evaluatelight(const extentity &e, int millis);
 

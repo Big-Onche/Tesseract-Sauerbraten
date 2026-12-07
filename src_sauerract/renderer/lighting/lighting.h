@@ -1,6 +1,11 @@
 #ifndef SAUERRACT_LIGHTING_H
 #define SAUERRACT_LIGHTING_H
 
+#include <stdint.h>
+
+struct vec;
+struct extentity;
+
 namespace renderer
 {
     namespace lighting
@@ -12,10 +17,50 @@ namespace renderer
             bool depthattached, packedstencil;
         };
 
+        enum LightType : uint32_t { SUN, POINT, SPOT, SPHERE, DISK, RECTANGLE, SKY, CAPSULE, LIGHT_TYPE_COUNT };
+        enum LightFlags : uint32_t
+        {
+            ENABLED = 1u << 0, DYNAMIC = 1u << 1, SHADOW = 1u << 2, DYNAMIC_SHADOW = 1u << 3,
+            VOLUMETRIC = 1u << 4, SPECULAR = 1u << 5, COLORED_SHADOW = 1u << 6, CONE = 1u << 7,
+            SECONDARY = 1u << 8, VISIBLE = 1u << 9
+        };
+
+        // std430 ABI shared with config/glsl/lighting/lights.cfg.
+        struct alignas(16) GPULight
+        {
+            float positionRange[4];   // World position and influence radius.
+            float directionOuter[4];  // Toward the sun, or along the spot axis, and outer cone cosine.
+            float colorIntensity[4];  // Linear RGB weights and relative intensity.
+            float shapeInner[4];      // Emitter radius or width/height, sun angular radius, and inner cone cosine.
+            float orientation[4];     // Local-to-world emitter quaternion (x, y, z, w).
+            uint32_t metadata[4];     // Stable ID, light type, flags, and environment revision for sky.
+        };
+
+        enum { STATIC_LIGHT_BINDING = 0, DYNAMIC_LIGHT_BINDING = 1 };
+        struct LightStorage
+        {
+            unsigned int staticbuffer, dynamicbuffer, environment;
+            int staticcount, dynamiccount;
+        };
+
+        LightStorage lightstorage();
+        bool lightstoragesupported();
+        bool synclightstorage();
+        void releaselightstorage();
+        void clearmaplights();
+        void maplightschanged();
+        void maplightchanged(int entity, bool identitychanged = false);
+        void mapspotchanged(extentity *light);
+        void collectdynamiclights();
+        void resetdynamiclightcollection();
+        void adddynamiclight(uint32_t id, const vec &position, float range, const vec &color,
+                             const vec &direction, int spot, int flags);
+
         void maploaded();
         void mapunloaded();
         void beginview(int samples, bool preserve);
         bool physical();
+        void updatelights();
         void shadeopaque(const OpaqueInputs &inputs);
         void cleanup();
     }
