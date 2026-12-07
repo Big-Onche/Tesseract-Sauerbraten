@@ -461,6 +461,11 @@ namespace renderer
             return world.bytes != 0;
         }
 
+        bool scenepending()
+        {
+            return worldvalid && !uploadfailed && submitted != requested && supported();
+        }
+
         bool reflectionwideblases()
         {
             return published && published->layout == CWBVH;
@@ -511,6 +516,12 @@ namespace renderer
                 if(program) scenelocation = glGetUniformLocation_(GLuint(program), "rtSceneBase");
             }
             bind(world, scenelocation);
+        }
+
+        void scenebounds(vec &lo, vec &hi)
+        {
+            lo = world.lo;
+            hi = world.hi;
         }
     }
 }

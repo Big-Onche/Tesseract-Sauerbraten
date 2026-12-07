@@ -1,4 +1,6 @@
 #include "engine.h"
+#include "lighting/lighting.h"
+#include "profiler.h"
 #include "skylight.h"
 
 extern int atmo;
@@ -462,10 +464,16 @@ namespace renderer
 
         void setup()
         {
-            int resolution = visibilityresolution();
-            if(!visibilitytexture || visibilitywidth != resolution || visibilityheight != resolution || visibilitydepth != resolution ||
-               visibilityworldsize != worldsize) build();
+            const int resolution = visibilityresolution();
+            const bool rebuild = !visibilitytexture || visibilitywidth != resolution || visibilityheight != resolution ||
+                                 visibilitydepth != resolution || visibilityworldsize != worldsize;
+            if(!rebuild && !visibilitydirty) return;
+            const Uint64 start = profiling::recordingframe ? SDL_GetPerformanceCounter() : 0;
+            if(rebuild) build();
             else update();
+            if(start)
+                profiling::record(profiling::track(profiling::LEGACY_SKY_AO_CPU), profiling::LEGACY_SKY_AO_CPU,
+                                  1000.0*(SDL_GetPerformanceCounter() - start)/SDL_GetPerformanceFrequency());
         }
 
         static void reset()
@@ -485,6 +493,8 @@ namespace renderer
         static void bindtexture(int unit)
         {
             glActiveTexture_(GL_TEXTURE0 + unit);
+            // Physical opaque lighting never binds this texture. Build it on demand for remaining users.
+            if(lighting::lighting || !visibilitytexture) setup();
             glBindTexture(GL_TEXTURE_3D, visibilitytexture);
         }
 

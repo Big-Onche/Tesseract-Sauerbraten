@@ -30,21 +30,21 @@ namespace renderer
             }
 
             Shader *loadvisibilityshader(const DirectLayout &layout, int flavor, int mode, int sundebug, int localdebug,
-                                         bool hmmreceiver, int coverageSlots, bool &pending)
+                                         bool hmmreceiver, int coverageSlots, bool skydebug, bool &pending)
             {
                 if(!(failedlayout == layout))
                 {
                     failedlayout = layout;
                     memset(failedvariants, 0, sizeof(failedvariants));
                 }
-                const int variant = flavor + 5*mode;
+                const int variant = flavor + 5*mode + 20*int(skydebug);
                 unsigned int &failed = failedvariants[hmmreceiver][sundebug][localdebug + 10][coverageSlots];
                 if(failed & (1u << variant)) return nullptr;
                 defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat,
                                 int(layout.packednormal), variant, sundebug, coverageSlots, localdebug, hmmreceiver ? "_hmm" : "");
-                Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d", name, layout.mode,
+                Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d %d", name, layout.mode,
                                              int(layout.packednormal), flavor, mode <= 2 ? mode : 0, sundebug, int(mode != 0),
-                                             int(hmmreceiver), coverageSlots, localdebug);
+                                             int(hmmreceiver), coverageSlots, localdebug, int(skydebug));
                 if(!shader && !pending) failed |= 1u << variant;
                 return shader;
             }
@@ -98,7 +98,7 @@ namespace renderer
                         totals.localevaluated, totals.localrejected, totals.queries, totals.visible, totals.occluded);
         });
 
-        VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics)
+        VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug)
         {
             VisibilityShader selection;
             const int sundebug = diagnostics ? lightingsundebug : 0;
@@ -110,26 +110,30 @@ namespace renderer
             if(statistics && (!glGetBufferSubData_ || !glMemoryBarrier_)) return selection;
 
             GLint blocks, units, combined;
+            const int sky = int(!diagnostics);
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
-            if(blocks < 5 + int(statistics)) return selection;
+            if(blocks < 5 + int(statistics) + sky) return selection;
             glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
             glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
             hmmreceiver = hmmreceiver && !mode;
-            int coverage = blocks >= 6 + int(statistics) ? raytracing::preparevisibilitycoverage() : -1;
+            int coverage = blocks >= 6 + int(statistics) + sky ? raytracing::preparevisibilitycoverage() : -1;
             // Compile only the texture cases this scene can reach. Opaque-only scenes need no coverage samplers.
             const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
-            if(units < coverageSlots + 4 + int(hmmreceiver) || combined < int(coverageunit) + coverageSlots) coverage = -1;
+            if(units < coverageSlots + 4 + int(hmmreceiver) + sky || combined < int(coverageunit) + coverageSlots + sky) coverage = -1;
             const int shaderMode = min(mode, 3);
             Shader *shader = nullptr;
             bool pending = false;
             if(coverage >= 0)
-                shader = loadvisibilityshader(layout, statistics ? 4 : 2, shaderMode, sundebug, localdebug, hmmreceiver, coverageSlots, pending);
+                shader = loadvisibilityshader(layout, statistics || skydebug ? 4 : 2, shaderMode, sundebug, localdebug,
+                                              hmmreceiver, coverageSlots, skydebug, pending);
             if(!pending && !shader)
             {
                 coverage = -1;
-                shader = loadvisibilityshader(layout, statistics ? 3 : 1, shaderMode, sundebug, localdebug, hmmreceiver, 0, pending);
+                shader = loadvisibilityshader(layout, statistics || skydebug ? 3 : 1, shaderMode, sundebug, localdebug,
+                                              hmmreceiver, 0, skydebug, pending);
             }
-            return { shader, coverage, mode, sundebug, localdebug, statistics };
+            return { shader, coverage, mode, sundebug, localdebug, statistics, skydebug, pending,
+                     int(coverageunit) + (coverage >= 0 ? coverageSlots : 0) };
         }
 
         VisibilityBindings::VisibilityBindings(const VisibilityShader &selection)

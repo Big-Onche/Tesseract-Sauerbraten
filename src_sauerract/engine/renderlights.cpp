@@ -5695,7 +5695,7 @@ void setuplights()
 {
     GLERROR;
     setupgbuffer();
-    renderer::skylight::setup();
+    if(!renderer::lighting::lighting) renderer::skylight::setup();
     if(ao && (aow < 0 || aoh < 0)) setupao(gw, gh);
     if(!shadowatlasfbo) setupshadowatlas();
     if(useradiancehints() && !rhfbo) setupradiancehints();

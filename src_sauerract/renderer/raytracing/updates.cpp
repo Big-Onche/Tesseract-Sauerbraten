@@ -352,6 +352,29 @@ namespace renderer
                 allocations.swap(next);
                 toplevel = root;
                 descriptors = descriptor;
+                if(records[6])
+                {
+                    target.lo = update.staticworld->lo;
+                    target.hi = update.staticworld->hi;
+                }
+                if(records[1])
+                {
+                    // The binary TLAS header is followed by its root AABB and child/count words.
+                    const auto &words = tree.data.words;
+                    vec lo, hi;
+                    memcpy(&lo.x, words.data() + 4, 3*sizeof(float));
+                    memcpy(&hi.x, words.data() + 8, 3*sizeof(float));
+                    if(records[6])
+                    {
+                        target.lo.min(lo);
+                        target.hi.max(hi);
+                    }
+                    else
+                    {
+                        target.lo = lo;
+                        target.hi = hi;
+                    }
+                }
                 target.scenebase = uint(descriptor.offset/sizeof(uint));
                 target.bytes = descriptor.bytes ? arenas[0].capacity + arenas[1].capacity : 0;
                 target.packedbytes = 0;

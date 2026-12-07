@@ -1,5 +1,6 @@
 #include "../../engine/engine.h"
 #include "../hdr.h"
+#include "../raytracing/raytracing.h"
 #include "lighting.h"
 
 extern int tqaaframe;
@@ -49,6 +50,7 @@ namespace renderer
             {
                 selectphysical(false);
                 cleanupvisibility();
+                cleanupsky();
                 releaselightstorage();
                 visibilityshader = {};
             }
@@ -99,14 +101,16 @@ namespace renderer
                 return;
             }
             const bool shadows = needsvisibility();
-            if(shadows) visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
+            const bool skyvisibility = skyvisibilityrequested() && (raytracing::ready() || raytracing::scenepending());
+            visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
             // Choose the backend before G-buffer and atlas work. Legacy keeps its shadows while RT is queued.
-            if(shadows && !visibilityshader.shader)
+            if(((shadows || skyvisibility) && !visibilityshader.shader) || visibilityshader.pending)
             {
                 selectphysical(false);
                 return;
             }
-            const VisibilityShader diagnostic = preparevisibilityshader(layout, hmmreceiver, true);
+            const VisibilityShader diagnostic = skytracedebug() ? preparevisibilityshader(layout, hmmreceiver, false, true) :
+                                                preparevisibilityshader(layout, hmmreceiver, true);
             if(diagnostic.shader) visibilityshader = diagnostic;
             selectphysical(true);
             if(initializationstart)

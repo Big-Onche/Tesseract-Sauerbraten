@@ -37,7 +37,8 @@ namespace renderer
                 "Physical Sun + opaque direct", "Legacy CSM", "Physical Point Lights + opaque direct",
                 "Legacy Point Shadows (cubemaps)", "Legacy local shadows (points and spots)",
                 "Physical Spotlights + opaque direct", "Physical Points and Spotlights + opaque direct", "Legacy Spot Shadows",
-                "Physical Area Lights + opaque direct", "Physical Area and other Lights + opaque direct"
+                "Physical Area Lights + opaque direct", "Physical Area and other Lights + opaque direct",
+                "Physical Sky Lighting + opaque direct", "Sky Distribution Build (CPU)", "Sky Resource Updates (CPU)", "Legacy Sky AO Update (CPU)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;

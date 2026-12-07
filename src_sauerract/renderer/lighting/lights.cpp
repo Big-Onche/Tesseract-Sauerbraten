@@ -1,6 +1,5 @@
 #include "../../engine/engine.h"
 #include "../profiler.h"
-#include "../skylight.h"
 #include "lighting.h"
 
 #include <algorithm>
@@ -8,11 +7,6 @@
 #include <inttypes.h>
 #include <limits>
 #include <vector>
-
-extern bvec skyboxcolour;
-extern float skyboxoverbright, skyboxoverbrightmin, skyboxoverbrightthreshold, spinsky;
-extern float atmobright, atmoalpha, atmohaze, atmodensity, atmoozone;
-extern int yawsky, atmo;
 
 namespace renderer
 {
@@ -25,7 +19,7 @@ namespace renderer
 
         namespace
         {
-            enum : uint32_t { SKY_ID = 2, SECONDARY_ID = 1u << 30 };
+            enum : uint32_t { SECONDARY_ID = 1u << 30 };
 
             struct LightBuffer
             {
@@ -90,10 +84,7 @@ namespace renderer
             int sunslot = -1;
             bool sunactive;
             bool rescan = true;
-            uint32_t mapid = SKY_ID, skyrevision;
-            GLuint environment, skyfaces[6];
-            int skyatmo;
-            float skyatmosphere[5];
+            uint32_t mapid = SKY_LIGHT_ID;
 
             double elapsedmillis(Uint64 start, Uint64 end)
             {
@@ -266,34 +257,8 @@ namespace renderer
                     staticlights.write(slot++, sun);
                 }
 
-                const GLuint cube = lookupenvmap(EMID_SKY);
-                bool changed = cube != environment || skyatmo != atmo;
-                environment = cube;
-                skyatmo = atmo;
-                const float atmosphere[] = { atmobright, atmoalpha, atmohaze, atmodensity, atmoozone };
-                changed |= memcmp(atmosphere, skyatmosphere, sizeof(atmosphere)) != 0;
-                memcpy(skyatmosphere, atmosphere, sizeof(atmosphere));
-                Texture *const *faces = getskyboxfaces();
-                loopi(6)
-                {
-                    GLuint face = faces[i] && faces[i] != notexture ? faces[i]->id : 0;
-                    changed |= face != skyfaces[i];
-                    skyfaces[i] = face;
-                }
-                if(changed) ++skyrevision;
-                const vec ambient = skylight::ambientcolor();
-                if(hasskybox() || !ambient.iszero())
-                {
-                    const uint32_t flags = VISIBLE | SHADOW | DYNAMIC_SHADOW | (cube ? uint32_t(ENABLED) : 0u);
-                    GPULight sky = makelight(SKY_ID, SKY, flags, skyboxcolour.tocolor(), skyboxoverbright);
-                    setvalues(sky.directionOuter, ambient);
-                    sky.shapeInner[0] = skyboxoverbrightmin;
-                    sky.shapeInner[1] = skyboxoverbrightthreshold;
-                    sky.shapeInner[2] = yawsky*RAD;
-                    sky.shapeInner[3] = spinsky*RAD;
-                    sky.metadata[3] = skyrevision;
-                    staticlights.write(slot++, sky);
-                }
+                GPULight sky;
+                if(updatesky(sunactive, sky)) staticlights.write(slot++, sky);
                 staticlights.trim(slot);
             }
 
@@ -415,7 +380,7 @@ namespace renderer
                 uploaded = upload(staticlights) && upload(dynamiclights);
                 if(uploaded)
                 {
-                    storage = { staticlights.name, dynamiclights.name, environment, 0, int(staticlights.records.size()),
+                    storage = { staticlights.name, dynamiclights.name, skytexture(), 0, int(staticlights.records.size()),
                                 int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false, false };
                     uploaded = buildlocalgrid(staticlights.records.data(), storage.staticcount, dynamiclights.records.data(),
                                               storage.dynamiccount, storage);
@@ -450,12 +415,7 @@ namespace renderer
             edited.clear();
             animated.clear();
             maplights.clear();
-            mapid = SKY_ID;
-            environment = 0;
-            skyrevision = 0;
-            skyatmo = 0;
-            memset(skyfaces, 0, sizeof(skyfaces));
-            memset(skyatmosphere, 0, sizeof(skyatmosphere));
+            mapid = SKY_LIGHT_ID;
             rescan = true;
             resetdynamiclightcollection();
         }

@@ -12,6 +12,8 @@ namespace renderer
 {
     namespace lighting
     {
+        struct GPULight;
+        constexpr unsigned int SKY_LIGHT_ID = 2;
         // Borrowed G-buffer inputs. The renderer binds the shared HDR target and viewport.
         struct OpaqueInputs
         {
@@ -37,17 +39,40 @@ namespace renderer
         {
             Shader *shader = nullptr;
             int coverage = -1, mode = 0, sundebug = 0, localdebug = 0;
-            bool statistics = false;
+            bool statistics = false, skydebug = false, pending = false;
+            int skyunit = 5;
         };
 
         Shader *loaddirectshader(const DirectLayout &layout);
-        VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics);
+        VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug = false);
         void shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
                          const VisibilityShader &visibilityshader);
         extern int lightingsamplingdebug;
         void bindsamplingparams();
         void updatevisibility(bool enabled);
         void cleanupvisibility();
+        extern int lightingskydebug;
+        bool skyvisibilityrequested();
+        bool skytracedebug();
+        Shader *loadskydebugshader(const DirectLayout &layout);
+        void cleanupsky();
+        bool updatesky(bool sunactive, GPULight &light);
+        unsigned int skytexture();
+        bool skyactive();
+
+        struct SkyBindings
+        {
+            explicit SkyBindings(bool enabled, int textureunit, bool diagnostics);
+            ~SkyBindings();
+            void bind() const;
+            SkyBindings(const SkyBindings &) = delete;
+            SkyBindings &operator=(const SkyBindings &) = delete;
+
+        private:
+            int unit, texture = 0, sampler = 0, buffer = 0, generic = 0;
+            int64_t offset = 0, size = 0;
+            bool seamless = false;
+        };
 
         struct VisibilityBindings
         {

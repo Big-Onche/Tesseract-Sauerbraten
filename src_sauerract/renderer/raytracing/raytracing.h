@@ -64,10 +64,12 @@ namespace renderer
         // Call prepare before binding or dispatching a world query.
         bool prepare();
         bool ready();
+        bool scenepending();
         unsigned int generation();
         unsigned long long bytes();
         // The caller supplies the compute program and manages bindings and synchronization.
         void bindscene(int scenelocation = -1);
+        void scenebounds(vec &lo, vec &hi);
         void dispatchindirect(unsigned int offset = 0, int scenelocation = -1);
 
         enum MaterialTextures { ALL_MATERIAL_TEXTURES, REFLECTION_MATERIAL_TEXTURES };

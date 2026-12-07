@@ -178,6 +178,7 @@ namespace renderer
         struct Storage
         {
             GLuint buffers[BUFFER_COUNT] = {};
+            vec lo = vec(0), hi = vec(0);
             uint scenebase = 0;
             size_t bytes = 0, packedbytes = 0, staticbytes = 0, trianglebytes = 0;
             uint stackwords = 0;

@@ -60,7 +60,11 @@ namespace renderer
                 conoutf(CON_WARN, "Physical lighting requires OpenGL 4.3 shader storage. Using Legacy lighting.");
                 return NULL;
             }
-            if(hwtexunits < 5 || (layout.mode != SINGLE && !hasTMS) || (layout.mode == MASKED_SAMPLES && !glSampleMaski_))
+            GLint blocks, units;
+            glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
+            glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
+            if(hwtexunits < 5 || units < 6 || blocks < 4 || (layout.mode != SINGLE && !hasTMS) ||
+               (layout.mode == MASKED_SAMPLES && !glSampleMaski_))
             {
                 conoutf(CON_WARN, "Physical lighting is unavailable for this GPU or MSAA layout. Using Legacy lighting.");
                 return NULL;
@@ -91,12 +95,20 @@ namespace renderer
             const bool samplepoint = pointactive && normallighting;
             const bool samplespot = storage.spotactive && !fullbrightview && normallighting;
             const bool samplearea = storage.areaactive && !fullbrightview && normallighting;
+            Shader *debugsky = lightingskydebug && (!skytracedebug() || !visibility.shader) ? loadskydebugshader(layout) : nullptr;
+            if(debugsky == nullshader) debugsky = nullptr;
+            const int localmode = abs(visibility.localdebug)%20;
+            const bool samplingview = lightingsamplingdebug && !visibility.mode && !visibilityshader.skydebug && localmode != 1 && localmode != 2;
+            const bool usevisibility = visibility.shader && !samplingview && !debugsky;
+            const bool evaluatesky = skyactive() && (debugsky || (normallighting && !samplingview));
+            const SkyBindings sky(evaluatesky, usevisibility ? visibilityshader.skyunit : 5, debugsky || visibilityshader.skydebug);
             profiling::Pass pass = profiling::PHYSICAL_LIGHTING;
             if(samplearea) pass = samplepoint || samplespot || samplesun ? profiling::PHYSICAL_AREA_LOCAL_DIRECT : profiling::PHYSICAL_AREA_DIRECT;
             else if(samplespot) pass = samplepoint ? profiling::PHYSICAL_LOCAL_DIRECT : profiling::PHYSICAL_SPOT_DIRECT;
             else if(samplepoint) pass = profiling::PHYSICAL_POINT_DIRECT;
             else if(samplesun) pass = profiling::PHYSICAL_SUN_DIRECT;
             profiling::Scope timer(pass);
+            profiling::Scope skytimer(profiling::PHYSICAL_SKY_OPAQUE, evaluatesky);
 
             // A depth texture cannot be sampled while attached to the draw framebuffer.
             if(inputs.depthattached)
@@ -126,23 +138,29 @@ namespace renderer
             glDisable(GL_DEPTH_TEST);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glEnable(GL_BLEND);
-            // The untraced program already contains the sampling diagnostic. Preserve the earlier volume and visibility views.
-            const int localmode = abs(visibility.localdebug)%20;
-            const bool samplingview = lightingsamplingdebug && !visibility.mode && localmode != 1 && localmode != 2;
-            Shader &program = visibility.shader && !samplingview ? *visibility.shader : shader;
+            Shader &program = debugsky ? *debugsky : usevisibility ? *visibility.shader : shader;
             const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
             program.set();
             LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
             LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE);
-            if(visibility.shader && !samplingview) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
+            if(usevisibility) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
             LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
             LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
+            LOCALPARAMI(physicalFullbright, fullbrightview);
             bindsamplingparams();
-            if(!samplingview) visibility.bind();
+            if(usevisibility) visibility.bind();
+            if(usevisibility && evaluatesky)
+            {
+                vec lo, hi;
+                raytracing::scenebounds(lo, hi);
+                LOCALPARAM(physicalSceneMin, lo);
+                LOCALPARAM(physicalSceneMax, hi);
+            }
+            if(debugsky || normallighting) sky.bind();
             if(layout.mode == RESOLVE) LOCALPARAMI(physicalSamples, samplecount);
             {
-                profiling::Scope anyhittimer(profiling::PHYSICAL_VISIBILITY_ANY, visibility.shader && visibility.mode == 1);
-                profiling::Scope closesttimer(profiling::PHYSICAL_VISIBILITY_CLOSEST, visibility.shader && visibility.mode == 2);
+                profiling::Scope anyhittimer(profiling::PHYSICAL_VISIBILITY_ANY, usevisibility && visibility.mode == 1);
+                profiling::Scope closesttimer(profiling::PHYSICAL_VISIBILITY_CLOSEST, usevisibility && visibility.mode == 2);
                 if(layout.mode == MASKED_SAMPLES)
                 {
                     glEnable(GL_SAMPLE_MASK);
