@@ -135,15 +135,6 @@ namespace renderer
                 light.shapeInner[2] = range > 0 ? 1.0f/max(range*range, 1e-8f) : 0.0f;
             }
 
-            void setcone(GPULight &light, const vec &axis, int degrees)
-            {
-                const vec direction = axis.squaredlen() > 1e-12f ? vec(axis).normalize() : vec(0, 0, 1);
-                const float angle = clamp(degrees, 1, 89)*RAD;
-                setvalues(light.directionOuter, direction, cosf(angle));
-                light.shapeInner[3] = cosf(0.8f*angle); // Derive an inner angle from the single authored cone.
-                light.metadata[2] |= CONE;
-            }
-
             bool animatedlight(const extentity &e)
             {
                 const lightanimation &a = e.animation;
@@ -160,9 +151,9 @@ namespace renderer
             void writemaplight(LightBuffer &buffer, size_t slot, const extentity &e, uint32_t id, bool moving)
             {
                 const animatedlightstate state = evaluatelight(e, lastmillis);
-                const bool spotlight = e.attached && e.attached->type == ET_SPOTLIGHT;
+                const bool spotlight = mapspot(e);
                 LightType type = spotlight ? SPOT : POINT;
-                switch(e.emitter.type)
+                if(!spotlight) switch(e.emitter.type)
                 {
                     case LIGHT_SPHERE: type = SPHERE; break;
                     case LIGHT_DISK: type = DISK; break;
@@ -179,18 +170,19 @@ namespace renderer
                 const float range = max(float(e.attr1), 0.0f);
                 const vec color = vec(e.attr2, e.attr3, e.attr4).max(0).div(255);
                 const bool point = mappoint(e);
-                const float pointradius = point ? pointemissionradius(e) : 0;
+                const float emissionradius = spotlight ? spotemissionradius(e) : point ? pointemissionradius(e) : 0;
+                if(spotlight) properties |= SPOT_RT;
                 if(point) properties |= POINT_RT;
-                const bool sized = point ? pointradius > 0 : type == RECTANGLE ? e.emitter.width > 0 && e.emitter.height > 0 :
+                const bool sized = point || spotlight ? emissionradius > 0 : type == RECTANGLE ? e.emitter.width > 0 && e.emitter.height > 0 :
                                    (type == SPHERE || type == DISK || type == CAPSULE) && e.emitter.radius > 0;
                 GPULight primary = makelight(id, type, properties | (sized ? 0u : uint32_t(DELTA)), color, state.intensity);
                 setlocalrange(primary, state.o, range);
                 const bool hassecondary = e.secondary.radius > 0;
                 if(hassecondary) primary.metadata[2] |= HAS_SECONDARY;
                 if(range > 0 && state.intensity > 0 && (!color.iszero() || hassecondary)) primary.metadata[2] |= ENABLED;
-                if(spotlight) setcone(primary, vec(e.attached->o).sub(state.o), e.attached->attr1);
+                if(spotlight) setspotcone(primary, vec(e.attached->o).sub(state.o), e.attached->attr1);
                 if(type == SPHERE || type == DISK || type == CAPSULE) primary.shapeInner[0] = e.emitter.radius;
-                if(point) primary.shapeInner[0] = pointradius;
+                if(point || spotlight) primary.shapeInner[0] = emissionradius;
                 if(type == RECTANGLE || type == CAPSULE)
                 {
                     primary.shapeInner[0] = type == RECTANGLE ? e.emitter.width : e.emitter.radius;
@@ -386,7 +378,7 @@ namespace renderer
             GPULight light = makelight(id, spot > 0 ? SPOT : POINT, legacyflags(flags) | DYNAMIC | VISIBLE | DELTA, tint, 1);
             setlocalrange(light, position, max(range, 0.0f));
             if(range > 0 && !tint.iszero()) light.metadata[2] |= ENABLED;
-            if(spot > 0) setcone(light, direction, spot);
+            if(spot > 0) setspotcone(light, direction, spot);
             dynamiclights.write(dynamiccount++, light);
         }
 
@@ -425,7 +417,7 @@ namespace renderer
                 if(uploaded)
                 {
                     storage = { staticlights.name, dynamiclights.name, environment, 0, int(staticlights.records.size()),
-                                int(dynamiclights.records.size()), sunslot, 0, sunactive, false };
+                                int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false };
                     uploaded = buildlocalgrid(staticlights.records.data(), storage.staticcount, dynamiclights.records.data(),
                                               storage.dynamiccount, storage);
                 }
@@ -495,17 +487,19 @@ namespace renderer
             const char *names[] = { "sun", "point", "spot", "sphere", "disk", "rectangle", "sky", "capsule" };
             static_assert(sizeof(names)/sizeof(names[0]) == LIGHT_TYPE_COUNT, "Missing light type name");
             size_t counts[LIGHT_TYPE_COUNT] = {};
-            uint64_t points = 0;
+            uint64_t points = 0, spots = 0;
             for(const LightBuffer *buffer : { &staticlights, &dynamiclights }) for(const GPULight &light : buffer->records)
             {
                 ++counts[light.metadata[1]];
                 if((light.metadata[2] & (POINT_RT | SECONDARY)) == POINT_RT) ++points;
+                if((light.metadata[2] & (SPOT_RT | SECONDARY)) == SPOT_RT) ++spots;
             }
             const uint64_t staticcount = staticlights.records.size(), dynamiccount = dynamiclights.records.size();
             conoutf("Lighting: %" PRIu64 " registered (%" PRIu64 " static, %" PRIu64 " dynamic)",
                     staticcount + dynamiccount, staticcount, dynamiccount);
             loopi(LIGHT_TYPE_COUNT) conoutf("  %s: %" PRIu64, names[i], uint64_t(counts[i]));
             conoutf("Registered Point Lights: %" PRIu64, points);
+            conoutf("Registered Spotlights: %" PRIu64, spots);
             const uint64_t staticcapacity = staticlights.capacity, dynamiccapacity = dynamiclights.capacity;
             conoutf("Lighting SSBOs: %" PRIu64 " static + %" PRIu64 " dynamic slots, %" PRIu64 " bytes allocated",
                     staticcapacity, dynamiccapacity, (staticcapacity + dynamiccapacity)*sizeof(GPULight));

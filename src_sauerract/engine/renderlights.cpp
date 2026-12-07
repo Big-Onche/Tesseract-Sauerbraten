@@ -3523,10 +3523,12 @@ void viewlightscissor()
 
 VARR(keeplargelights, 0 , 0, 1);
 
-static bool deferpointshadows(const lightinfo &light)
+static bool deferlocalshadows(const lightinfo &light)
 {
-    return light.ent >= 0 && !light.spot && !(volumetric && (light.flags & L_VOLUMETRIC)) &&
-           renderer::lighting::mappoint(*entities::getents()[light.ent]);
+    if(light.ent < 0 || (volumetric && (light.flags & L_VOLUMETRIC))) return false;
+    using namespace renderer::lighting;
+    const extentity &entity = *entities::getents()[light.ent];
+    return light.spot ? mapspot(entity) : lightingpoint && mappoint(entity);
 }
 
 void collectlights()
@@ -3627,12 +3629,12 @@ void collectlights()
 
     smused = 0;
 
-    const bool deferpoints = renderer::lighting::lightingpoint && renderer::lighting::physical() && !debugshadowatlas;
+    const bool deferlocals = renderer::lighting::physical() && !debugshadowatlas;
     if(smcache && !smnoshadow && shadowcache.numelems) loop(mismatched, 2) loopv(lightorder)
     {
         int idx = lightorder[i];
         lightinfo &l = lights[idx];
-        if(l.noshadow() || (deferpoints && deferpointshadows(l))) continue;
+        if(l.noshadow() || (deferlocals && deferlocalshadows(l))) continue;
 
         shadowcacheval *cached = shadowcache.access(l);
         if(!cached) continue;
@@ -3812,7 +3814,7 @@ void packlights()
     lightpassesused = 0;
     batchrects.setsize(0);
 
-    const bool deferpoints = renderer::lighting::lightingpoint && renderer::lighting::physical() && !debugshadowatlas && !smnoshadow;
+    const bool deferlocals = renderer::lighting::physical() && !debugshadowatlas && !smnoshadow;
     // Opaque model lists and particle submissions are complete by the time the atlas is packed.
     bool checkedconsumers = false, particles = false;
     float sx1 = 1, sy1 = 1, sx2 = -1, sy2 = -1;
@@ -3842,7 +3844,7 @@ void packlights()
         }
 
         bool needsmap = !l.noshadow() && !smnoshadow && l.shadowmap < 0;
-        if(needsmap && deferpoints && deferpointshadows(l))
+        if(needsmap && deferlocals && deferlocalshadows(l))
         {
             if(!checkedconsumers)
             {
@@ -4592,7 +4594,7 @@ void rendershadowmaps(int offset = 0)
         else pointmaps = true;
         if(spotmaps && pointmaps) break;
     }
-    Scope localtimer(spotmaps ? LEGACY_LOCAL_SHADOWS : LEGACY_POINT_SHADOWS, pointmaps || spotmaps);
+    Scope localtimer(spotmaps ? (pointmaps ? LEGACY_LOCAL_SHADOWS : LEGACY_SPOT_SHADOWS) : LEGACY_POINT_SHADOWS, pointmaps || spotmaps);
 
     if(inoq)
     {

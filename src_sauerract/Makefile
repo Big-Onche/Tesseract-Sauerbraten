@@ -130,6 +130,7 @@ CLIENT_OBJS= \
 	renderer/lighting/shadows.o \
 	renderer/lighting/sun.o \
 	renderer/lighting/point.o \
+	renderer/lighting/spot.o \
 	renderer/raytracing/raytracing.o \
 	renderer/raytracing/bvh.o \
 	renderer/raytracing/blas.o \
@@ -567,7 +568,7 @@ engine/main.o engine/octarender.o engine/world.o engine/rendergl.o engine/render
 $(filter renderer/raytracing/% renderer/particles/%,$(CLIENT_OBJS)): renderer/raytracing/raytracing.h
 engine/main.o engine/rendergl.o engine/renderlights.o engine/shader.o engine/world.o engine/dynlight.o engine/light.o \
 renderer/lighting/lighting.o renderer/lighting/lights.o renderer/lighting/direct.o renderer/lighting/sampling.o \
-renderer/lighting/shadows.o renderer/lighting/sun.o renderer/lighting/point.o: renderer/lighting/lighting.h
+renderer/lighting/shadows.o renderer/lighting/sun.o renderer/lighting/point.o renderer/lighting/spot.o: renderer/lighting/lighting.h
 renderer/lighting/lighting.o: renderer/hdr.h
 renderer/lighting/direct.o: renderer/profiler.h renderer/raytracing/raytracing.h renderer/renderer.h
 renderer/lighting/sampling.o renderer/lighting/shadows.o: renderer/raytracing/raytracing.h

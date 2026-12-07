@@ -35,7 +35,7 @@ namespace renderer
             std::vector<LightRect> bounds;
             std::vector<int> grid, cursors;
 
-            void appendbounds(const GPULight *lights, int count, int first, bool &pointactive)
+            void appendbounds(const GPULight *lights, int count, int first, LightStorage &storage)
             {
                 loopi(count)
                 {
@@ -44,11 +44,13 @@ namespace renderer
                     const uint32_t type = light.metadata[1];
                     if(!(flags & ENABLED) || (flags & SECONDARY) || type == SUN || type == SKY) continue;
                     const bool point = (flags & POINT_RT) != 0;
-                    if(point && !lightingpoint) continue;
-                    const bool emitterbounds = point && lightingpointdebug == 2;
-                    const float radius = emitterbounds ? max(light.shapeInner[0], light.positionRange[3]) : light.positionRange[3];
+                    const bool spot = (flags & SPOT_RT) != 0;
+                    if((point && !lightingpoint) || (spot && !lightingspot)) continue;
+                    const bool emitterbounds = (point && lightingpointdebug == 2) || (spot && lightingspotdebug == 2);
+                    float radius = emitterbounds ? max(light.shapeInner[0], light.positionRange[3]) : light.positionRange[3];
                     if(radius <= 0) continue;
-                    const vec center(light.positionRange[0], light.positionRange[1], light.positionRange[2]);
+                    vec center(light.positionRange[0], light.positionRange[1], light.positionRange[2]);
+                    if(spot && lightingspotdebug != 1 && lightingspotdebug != 2) tightenspotbounds(light, center, radius);
                     float sx1, sy1, sx2, sy2, sz1, sz2;
                     if(!calcspherescissor(center, radius, sx1, sy1, sx2, sy2, sz1, sz2)) continue;
 
@@ -60,7 +62,8 @@ namespace renderer
                     if(x1 > x2 || y1 > y2) continue;
                     bounds.push_back({ x1/LOCAL_LIGHT_TILE_SIZE, y1/LOCAL_LIGHT_TILE_SIZE, x2/LOCAL_LIGHT_TILE_SIZE,
                                        y2/LOCAL_LIGHT_TILE_SIZE, first + i });
-                    pointactive |= point;
+                    storage.pointactive |= point;
+                    storage.spotactive |= spot;
                 }
             }
         }
@@ -79,9 +82,9 @@ namespace renderer
             if(cells <= 0 || size_t(cells) >= gridcapacity) return false;
 
             bounds.clear();
-            bool pointactive = false;
-            appendbounds(statics, staticcount, 0, pointactive);
-            appendbounds(dynamics, dynamiccount, staticcount, pointactive);
+            storage.pointactive = storage.spotactive = false;
+            appendbounds(statics, staticcount, 0, storage);
+            appendbounds(dynamics, dynamiccount, staticcount, storage);
 
             // Each tile stores one interval in the packed index list. Depth stays a per-receiver test.
             grid.assign(cells + 1, 0);
@@ -108,7 +111,6 @@ namespace renderer
             if(glGetError() != GL_NO_ERROR) return false;
             storage.localgrid = gridbuffer;
             storage.gridwidth = width;
-            storage.pointactive = pointactive;
             return true;
         }
 

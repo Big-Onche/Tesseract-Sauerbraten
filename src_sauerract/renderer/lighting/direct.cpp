@@ -87,8 +87,11 @@ namespace renderer
             const bool pointactive = storage.pointactive && !fullbrightview;
             const VisibilityBindings visibility(visibilityshader);
             const bool samplesun = sunactive && visibility.shader && !visibility.mode && !visibility.sundebug;
-            const bool samplepoint = pointactive && !visibility.mode && !visibility.sundebug && !visibility.pointdebug;
-            profiling::Scope timer(samplepoint ? profiling::PHYSICAL_POINT_DIRECT :
+            const bool normallighting = !visibility.mode && !visibility.sundebug && !visibility.localdebug;
+            const bool samplepoint = pointactive && normallighting;
+            const bool samplespot = storage.spotactive && !fullbrightview && normallighting;
+            profiling::Scope timer(samplespot ? (samplepoint ? profiling::PHYSICAL_LOCAL_DIRECT : profiling::PHYSICAL_SPOT_DIRECT) :
+                                   samplepoint ? profiling::PHYSICAL_POINT_DIRECT :
                                    samplesun ? profiling::PHYSICAL_SUN_DIRECT : profiling::PHYSICAL_LIGHTING);
 
             // A depth texture cannot be sampled while attached to the draw framebuffer.

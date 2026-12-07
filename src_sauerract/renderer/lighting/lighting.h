@@ -35,7 +35,7 @@ namespace renderer
         struct VisibilityShader
         {
             Shader *shader = nullptr;
-            int coverage = -1, mode = 0, sundebug = 0, pointdebug = 0;
+            int coverage = -1, mode = 0, sundebug = 0, localdebug = 0;
             bool statistics = false;
         };
 
@@ -50,7 +50,7 @@ namespace renderer
         struct VisibilityBindings
         {
             Shader *shader = nullptr;
-            int mode = 0, sundebug = 0, pointdebug = 0;
+            int mode = 0, sundebug = 0, localdebug = 0;
             explicit VisibilityBindings(const VisibilityShader &selection);
             ~VisibilityBindings();
             void bind() const;
@@ -75,7 +75,7 @@ namespace renderer
         {
             ENABLED = 1u << 0, DYNAMIC = 1u << 1, SHADOW = 1u << 2, DYNAMIC_SHADOW = 1u << 3,
             VOLUMETRIC = 1u << 4, SPECULAR = 1u << 5, COLORED_SHADOW = 1u << 6, CONE = 1u << 7,
-            SECONDARY = 1u << 8, VISIBLE = 1u << 9, HAS_SECONDARY = 1u << 10, DELTA = 1u << 11, POINT_RT = 1u << 12
+            SECONDARY = 1u << 8, VISIBLE = 1u << 9, HAS_SECONDARY = 1u << 10, DELTA = 1u << 11, POINT_RT = 1u << 12, SPOT_RT = 1u << 13
         };
 
         // std430 ABI shared with config/glsl/lighting/lights.cfg.
@@ -94,14 +94,19 @@ namespace renderer
         {
             unsigned int staticbuffer, dynamicbuffer, environment, localgrid;
             int staticcount, dynamiccount, sunslot, gridwidth;
-            bool sunactive, pointactive;
+            bool sunactive, pointactive, spotactive;
         };
 
         extern int lighting, lightingsundebug, lightingpoint, lightingpointdebug;
+        extern int lightingspot, lightingspotdebug;
         GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity);
         bool mapsun(GPULight &sun);
         bool mappoint(const extentity &light);
         float pointemissionradius(const extentity &light);
+        bool mapspot(const extentity &light);
+        float spotemissionradius(const extentity &light);
+        void setspotcone(GPULight &light, const vec &axis, int degrees);
+        void tightenspotbounds(const GPULight &light, vec &center, float &range);
         bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage);
         void releaselocalgrid();
         LightStorage lightstorage();

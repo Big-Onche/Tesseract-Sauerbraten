@@ -21,13 +21,14 @@ namespace renderer
                 if(editmode && fullbright) return false;
                 GPULight sun;
                 if(mapsun(sun) && (sun.metadata[2] & ENABLED)) return true;
-                if(!lightingpoint) return false;
+                if(!lightingpoint && !lightingspot) return false;
 
                 const vector<extentity *> &lights = entities::getents();
                 loopv(lights)
                 {
                     const extentity &light = *lights[i];
-                    if(!mappoint(light) || light.attr1 <= 0 || !(light.attr2 || light.attr3 || light.attr4 || light.secondary.radius > 0))
+                    if(!(lightingpoint && mappoint(light)) && !(lightingspot && mapspot(light))) continue;
+                    if(light.attr1 <= 0 || !(light.attr2 || light.attr3 || light.attr4 || light.secondary.radius > 0))
                         continue;
                     if(light.shadow.enabled > 0 || (light.shadow.enabled < 0 && !(light.attr5 & L_NOSHADOW))) return true;
                 }

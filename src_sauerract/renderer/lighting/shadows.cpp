@@ -15,12 +15,12 @@ namespace renderer
             struct VisibilityCounters
             {
                 uint generated, rejected, queries, occluded, visible, statics, dynamics, nodes, triangles, mismatches;
-                uint pointevaluated, pointrejected;
+                uint localevaluated, localrejected, spotdistancerejected, spotconerejected;
             };
 
             GLuint counters;
             DirectLayout failedlayout;
-            unsigned int failedvariants[2][10][10][raytracing::MATERIAL_TEXTURE_UNITS + 1];
+            unsigned int failedvariants[2][10][21][raytracing::MATERIAL_TEXTURE_UNITS + 1];
             bool reportedopaque;
 
             void releasecounters()
@@ -29,7 +29,7 @@ namespace renderer
                 counters = 0;
             }
 
-            Shader *loadvisibilityshader(const DirectLayout &layout, int flavor, int mode, int sundebug, int pointdebug,
+            Shader *loadvisibilityshader(const DirectLayout &layout, int flavor, int mode, int sundebug, int localdebug,
                                          bool hmmreceiver, int coverageSlots, bool &pending)
             {
                 if(!(failedlayout == layout))
@@ -38,13 +38,13 @@ namespace renderer
                     memset(failedvariants, 0, sizeof(failedvariants));
                 }
                 const int variant = flavor + 5*mode;
-                unsigned int &failed = failedvariants[hmmreceiver][sundebug][pointdebug][coverageSlots];
+                unsigned int &failed = failedvariants[hmmreceiver][sundebug][localdebug + 10][coverageSlots];
                 if(failed & (1u << variant)) return nullptr;
                 defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat,
-                                int(layout.packednormal), variant, sundebug, coverageSlots, pointdebug, hmmreceiver ? "_hmm" : "");
+                                int(layout.packednormal), variant, sundebug, coverageSlots, localdebug, hmmreceiver ? "_hmm" : "");
                 Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d", name, layout.mode,
                                              int(layout.packednormal), flavor, mode <= 2 ? mode : 0, sundebug, int(mode != 0),
-                                             int(hmmreceiver), coverageSlots, pointdebug);
+                                             int(hmmreceiver), coverageSlots, localdebug);
                 if(!shader && !pending) failed |= 1u << variant;
                 return shader;
             }
@@ -69,7 +69,7 @@ namespace renderer
         {
             if(!counters)
             {
-                conoutf("Use lightingpointdebug 9, lightingsundebug 6 or 9, or lightingvisibilitydebug 4 or 7 to collect counters.");
+                conoutf("Use lightingspotdebug 9, lightingpointdebug 9, lightingsundebug 6 or 9, or lightingvisibilitydebug 4 or 7.");
                 return;
             }
             GLint previous;
@@ -84,9 +84,13 @@ namespace renderer
                     totals.generated, totals.rejected, totals.queries, totals.occluded, totals.visible, totals.statics, totals.dynamics);
             conoutf("Lighting visibility: %.2f nodes/ray, %.2f triangles/ray, %.2f%% early termination, %u reference mismatches",
                     totals.nodes/n, totals.triangles/n, 100.0*totals.occluded/n, totals.mismatches);
-            if(lightingpointdebug == 9)
+            if(lightingspotdebug == 9 && !lightingsundebug && !lightingvisibilitydebug)
+                conoutf("Spotlights: %u evaluated, %u rejected (%u distance, %u cone), %u rays, %u visible, %u occluded",
+                        totals.localevaluated, totals.localrejected, totals.spotdistancerejected, totals.spotconerejected,
+                        totals.queries, totals.visible, totals.occluded);
+            else if(lightingpointdebug == 9)
                 conoutf("Point Lights: %u evaluated, %u rejected, %u rays, %u visible, %u occluded",
-                        totals.pointevaluated, totals.pointrejected, totals.queries, totals.visible, totals.occluded);
+                        totals.localevaluated, totals.localrejected, totals.queries, totals.visible, totals.occluded);
         });
 
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics)
@@ -94,9 +98,9 @@ namespace renderer
             VisibilityShader selection;
             const int sundebug = diagnostics ? lightingsundebug : 0;
             const int mode = diagnostics && !sundebug ? lightingvisibilitydebug : 0;
-            const int pointdebug = diagnostics && !sundebug && !mode ? lightingpointdebug : 0;
-            if((diagnostics && !mode && !sundebug && !pointdebug) || !raytracing::prepare()) return selection;
-            const bool statistics = mode == 4 || mode == 7 || sundebug == 6 || sundebug == 9 || pointdebug == 9;
+            const int localdebug = diagnostics && !sundebug && !mode ? (lightingspotdebug ? -lightingspotdebug : lightingpointdebug) : 0;
+            if((diagnostics && !mode && !sundebug && !localdebug) || !raytracing::prepare()) return selection;
+            const bool statistics = mode == 4 || mode == 7 || sundebug == 6 || sundebug == 9 || abs(localdebug) == 9;
             if(statistics && (!glGetBufferSubData_ || !glMemoryBarrier_)) return selection;
 
             GLint blocks, units, combined;
@@ -113,17 +117,17 @@ namespace renderer
             Shader *shader = nullptr;
             bool pending = false;
             if(coverage >= 0)
-                shader = loadvisibilityshader(layout, statistics ? 4 : 2, shaderMode, sundebug, pointdebug, hmmreceiver, coverageSlots, pending);
+                shader = loadvisibilityshader(layout, statistics ? 4 : 2, shaderMode, sundebug, localdebug, hmmreceiver, coverageSlots, pending);
             if(!pending && !shader)
             {
                 coverage = -1;
-                shader = loadvisibilityshader(layout, statistics ? 3 : 1, shaderMode, sundebug, pointdebug, hmmreceiver, 0, pending);
+                shader = loadvisibilityshader(layout, statistics ? 3 : 1, shaderMode, sundebug, localdebug, hmmreceiver, 0, pending);
             }
-            return { shader, coverage, mode, sundebug, pointdebug, statistics };
+            return { shader, coverage, mode, sundebug, localdebug, statistics };
         }
 
         VisibilityBindings::VisibilityBindings(const VisibilityShader &selection)
-            : shader(selection.shader), mode(selection.mode), sundebug(selection.sundebug), pointdebug(selection.pointdebug),
+            : shader(selection.shader), mode(selection.mode), sundebug(selection.sundebug), localdebug(selection.localdebug),
               coveragecount(selection.coverage), statistics(selection.statistics)
         {
             if(!shader) return;
