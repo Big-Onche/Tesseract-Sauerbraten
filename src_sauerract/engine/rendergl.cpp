@@ -6,6 +6,7 @@
 #include "../renderer/particles/particles.h"
 #include "../renderer/profiler.h"
 #include "../renderer/raytracing/raytracing.h"
+#include "../renderer/renderer.h"
 #include "../renderer/volumetrics.h"
 
 #include <deque>
@@ -3081,6 +3082,25 @@ void gl_setupframe(bool force)
     hudh = screenh;
     if(!force) return;
     setuplights();
+}
+
+void gl_preloadreflections()
+{
+    using namespace renderer::raytracing;
+    if(!inbetweenframes || drawtex || !reflectionsupported() || renderer::pbrspecularscale <= 0.0f) return;
+
+    renderprogress(0, "building reflection scene...");
+    if(!preloadreflectionscene()) return;
+
+    gl_setupframe(true);
+    renderprogress(0, "preparing reflection shaders and textures...");
+    const int oldvieww = vieww, oldviewh = viewh;
+    const bool scaled = shouldscale() != 0;
+    vieww = scaled ? gw : hudw;
+    viewh = scaled ? gh : hudh;
+    preloadreflectionresources();
+    vieww = oldvieww;
+    viewh = oldviewh;
 }
 
 void gl_drawframe()

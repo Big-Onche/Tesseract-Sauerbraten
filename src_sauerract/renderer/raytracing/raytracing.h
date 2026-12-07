@@ -59,6 +59,7 @@ namespace renderer
         void worldready(bool authoredchanged);
         void mapchanged();
         void update();
+        bool preloadreflectionscene();
         void cleanup();
 
         // Call prepare before binding or dispatching a world query.
@@ -87,6 +88,7 @@ namespace renderer
         enum ReflectionSurface { REFLECTION_OPAQUE, REFLECTION_WATER, REFLECTION_GLASS, REFLECTION_SURFACES };
         constexpr unsigned int reflectionreceiverunit = 22;
         bool preparereflections(ReflectionSurface surface = REFLECTION_OPAQUE);
+        void preloadreflectionresources();
         bool transparentreflectionenabled(ReflectionSurface surface);
         void skiptransparentreflection(ReflectionSurface surface);
         bool tracereflections(ReflectionSurface surface = REFLECTION_OPAQUE, unsigned int receiver = 0);
@@ -102,6 +104,7 @@ namespace renderer
         const char *reflectionresolutionprofile(ReflectionSurface surface = REFLECTION_OPAQUE, bool details = false);
         const char *reflectionworkprofile();
         const char *reflectionmaterialprofile();
+        void resetreflections();
         void cleanupreflections();
         bool preparereflectiontemporal(ReflectionSurface surface, int w, int h, bool debug);
         void resetreflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);

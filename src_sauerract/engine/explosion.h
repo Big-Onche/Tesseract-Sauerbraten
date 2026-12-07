@@ -12,8 +12,9 @@ namespace sphere
     int numverts = 0, numindices = 0;
     GLuint vbuf = 0, ebuf = 0;
 
-    void init(int slices, int stacks)
+    void init()
     {
+        const int slices = 12, stacks = 6;
         numverts = (stacks+1)*(slices+1);
         verts = new vert[numverts];
         float ds = 1.0f/slices, dt = 1.0f/stacks, t = 1.0f;
@@ -74,7 +75,7 @@ namespace sphere
 
     void enable()
     {
-        if(!vbuf) init(12, 6);
+        if(!vbuf) init();
 
         gle::bindvbo(vbuf);
         gle::bindebo(ebuf);
@@ -109,6 +110,15 @@ struct fireballrenderer : listrenderer
     fireballrenderer(const char *texname)
         : listrenderer(texname, 0, PT_FIREBALL|PT_SHADER)
     {}
+
+    void preload() override
+    {
+        listrenderer::preload();
+        if(sphere::vbuf) return;
+        sphere::init();
+        gle::clearvbo();
+        gle::clearebo();
+    }
 
     void startrender()
     {

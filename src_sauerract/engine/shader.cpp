@@ -52,6 +52,7 @@ void loadshaders()
 
     loadedshaders = true;
     godrays::crepuscular::init();
+    renderprogress(0, renderer::particles::gpuparticles ? "initializing GPU particles..." : "loading particle definitions...");
     renderer::particles::onshadersloaded();
 }
 
@@ -150,23 +151,31 @@ static GLuint linkrawprogram(const char *name, GLuint first, GLuint second = 0)
     return program;
 }
 
+static void reportslowshader(const char *name, Uint32 started)
+{
+    const Uint32 elapsed = SDL_GetTicks() - started;
+    if(elapsed >= 100) logoutf("shader %s compilation and link took %u ms", name, elapsed);
+}
+
 GLuint compilecomputeprogram(const char *name, const char **sources, int numsources)
 {
+    const Uint32 started = SDL_GetTicks();
     GLuint shader = compilerawstage(GL_COMPUTE_SHADER, name, sources, numsources);
-    if(!shader) return 0;
-    GLuint program = linkrawprogram(name, shader);
-    glDeleteShader_(shader);
+    GLuint program = shader ? linkrawprogram(name, shader) : 0;
+    if(shader) glDeleteShader_(shader);
+    reportslowshader(name, started);
     return program;
 }
 
 GLuint compilerawgraphicsprogram(const char *name, const char **vertex, int numvertex, const char **fragment, int numfragment)
 {
+    const Uint32 started = SDL_GetTicks();
     GLuint vs = compilerawstage(GL_VERTEX_SHADER, name, vertex, numvertex);
-    if(!vs) return 0;
-    GLuint fs = compilerawstage(GL_FRAGMENT_SHADER, name, fragment, numfragment);
+    GLuint fs = vs ? compilerawstage(GL_FRAGMENT_SHADER, name, fragment, numfragment) : 0;
     GLuint program = fs ? linkrawprogram(name, vs, fs) : 0;
-    glDeleteShader_(vs);
+    if(vs) glDeleteShader_(vs);
     if(fs) glDeleteShader_(fs);
+    reportslowshader(name, started);
     return program;
 }
 
@@ -777,11 +786,13 @@ void Shader::bindprograms()
 
 bool Shader::compile()
 {
+    const Uint32 started = SDL_GetTicks();
     if(!vsstr) vsobj = !reusevs || reusevs->invalid() ? 0 : reusevs->vsobj;
     else compileglslshader(*this, GL_VERTEX_SHADER,   vsobj, vsstr, name, dbgshader || !variantshader);
     if(!psstr) psobj = !reuseps || reuseps->invalid() ? 0 : reuseps->psobj;
     else compileglslshader(*this, GL_FRAGMENT_SHADER, psobj, psstr, name, dbgshader || !variantshader);
     linkglslprogram(*this, !variantshader);
+    reportslowshader(name, started);
     return program!=0;
 }
 

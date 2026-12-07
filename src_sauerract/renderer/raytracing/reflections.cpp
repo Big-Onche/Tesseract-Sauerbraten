@@ -44,7 +44,8 @@ namespace renderer
                 STACK_PEAK = COUNTER_COUNT + WORK_COUNTER_COUNT
             };
             enum StatsMode { TRAVERSAL_STATS = 1, MATERIAL_STATS = 2, STATS_MODES = 4 };
-            constexpr uint stackcapacity[] = { 16, 24, 40, 64 };
+            // Scene updates can change the TLAS depth during a frame. Keep the shader independent of that depth.
+            constexpr uint stackcapacity = 64;
             constexpr int skyunit = MATERIAL_TEXTURE_UNITS + 3, shadowunit = skyunit + 1, noiseunit = shadowunit + 1;
             constexpr int noisesize = 1024;
             enum SpatialDebug { SPATIAL_INPUT = 31, SPATIAL_OUTPUT, SPATIAL_DEPTH, SPATIAL_NORMAL, SPATIAL_ROUGHNESS, SPATIAL_COMPOSITION };
@@ -69,7 +70,7 @@ namespace renderer
                 Program regular[2][TRACE_PROGRAMS][2][2][2][2][STATS_MODES];
                 Program profile[2][5][2][2][2][STATS_MODES];
             };
-            TracePrograms traceprograms[sizeof(stackcapacity)/sizeof(stackcapacity[0])];
+            TracePrograms traceprograms;
             Program checkerboardprograms[2][2][2];
             GLuint hitimages[3], fallbackmask, bluenoisetexture;
             int scratchwidth, scratchheight, receivermaxsamples;
@@ -81,7 +82,7 @@ namespace renderer
                 int width, height, tracewidth, viewportwidth, viewportheight, frameparity, nextsample, debugmode;
                 uint batches, presentedbatches, pendingkey, sampledkey, presentedkey, historykey, statsepoch, statsframe;
                 uint64_t statsmode;
-                uint traversalvariant, presentedvariant, preparedmaterials;
+                uint preparedmaterials;
                 TraceProgram tracemode, worldmode, presentedmode;
                 int profilestage, presentedstage;
                 bool hybrid, presentedwide, statsavailable, presentedrough, presentedblue;
@@ -102,14 +103,6 @@ namespace renderer
             bool tracedebug(const TraceState &state)
             {
                 return state.debugmode > 0 && state.debugmode <= 16;
-            }
-
-            uint selecttraversalvariant()
-            {
-                const uint required = traversalstackwords(), largest = sizeof(stackcapacity)/sizeof(stackcapacity[0]) - 1;
-                uint index = 0;
-                while(index < largest && stackcapacity[index] < required) ++index;
-                return index;
             }
 
             bool checkerboarddebug(const TraceState &state)
@@ -173,20 +166,18 @@ namespace renderer
                 scratchwidth = scratchheight = 0;
             }
 
-            Program &traceprogram(const TraceState &state, TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise,
-                                  int stats, int stage, bool receiver = false)
+            Program &traceprogram(TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise, int stats, int stage,
+                                  bool receiver = false)
             {
-                const bool stackless = kind == SSR_CLASSIFY || kind == BATCH_SHADE || kind == FALLBACK_SHADE;
-                TracePrograms &programs = traceprograms[stackless ? 0 : state.traversalvariant];
                 if(stage > 0 && stage < 6)
-                    return programs.profile[kind == BINDLESS_FALLBACK][stage - 1][multisampled][rectangle][bluenoise][stats];
-                return programs.regular[receiver][kind][multisampled][rectangle][debug][bluenoise][stats];
+                    return traceprograms.profile[kind == BINDLESS_FALLBACK][stage - 1][multisampled][rectangle][bluenoise][stats];
+                return traceprograms.regular[receiver][kind][multisampled][rectangle][debug][bluenoise][stats];
             }
 
-            bool load(const TraceState &state, TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise,
-                      int stats = 0, int stage = 0, bool receiver = false)
+            bool load(TraceProgram kind, bool multisampled, bool rectangle, bool debug, bool bluenoise, int stats = 0, int stage = 0,
+                      bool receiver = false)
             {
-                Program &program = traceprogram(state, kind, multisampled, rectangle, debug, bluenoise, stats, stage, receiver);
+                Program &program = traceprogram(kind, multisampled, rectangle, debug, bluenoise, stats, stage, receiver);
                 if(program.attempted) return program.name != 0;
                 program.attempted = true;
                 if(!execfile("sauerract/config/glsl/raytracing/reflections.cfg")) return false;
@@ -196,7 +187,7 @@ namespace renderer
                 if(stage > 0 && stage < 6) formatstring(profiledefine, "#define RT_REFLECTION_PROFILE_STAGE %d\n", stage);
                 string traversaldefine = "";
                 if(kind != SSR_CLASSIFY && kind != BATCH_SHADE && kind != FALLBACK_SHADE)
-                    formatstring(traversaldefine, "#define RT_TRAVERSAL_STACK_WORDS %u\n", stackcapacity[state.traversalvariant]);
+                    formatstring(traversaldefine, "#define RT_TRAVERSAL_STACK_WORDS %u\n", stackcapacity);
                 const bool bindless = kind == BINDLESS_TRACE || kind == BINDLESS_FALLBACK;
                 const bool shade = kind == BATCH_SHADE || kind == FALLBACK_SHADE;
                 const char *sources[] =
@@ -641,7 +632,6 @@ namespace renderer
             if(!(receiver ? transparentreflectionenabled(surface) : reflectionsupported()) ||
                pbrspecularscale <= 0.0f || vieww <= 0 || viewh <= 0) return fail();
             const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
-            state.traversalvariant = selecttraversalvariant();
             state.debugmode = receiver ? 0 : rtreflectiondebug;
             if(!receiver && state.debugmode != SPATIAL_COMPOSITION) resetreflectioncompositiondebug();
             const bool debug = tracedebug(state);
@@ -653,16 +643,16 @@ namespace renderer
             const bool worldmsaa = multisampled && (!state.hybrid || debug);
             if(state.hybrid)
             {
-                state.usebluenoise = requestblue && load(state, SSR_CLASSIFY, multisampled, rectangle, debug, true, false, 0, receiver);
-                if(!state.usebluenoise && !load(state, SSR_CLASSIFY, multisampled, rectangle, debug, false, false, 0, receiver)) return fail();
+                state.usebluenoise = requestblue && load(SSR_CLASSIFY, multisampled, rectangle, debug, true, false, 0, receiver);
+                if(!state.usebluenoise && !load(SSR_CLASSIFY, multisampled, rectangle, debug, false, false, 0, receiver)) return fail();
             }
             auto loadtrace = [&](TraceProgram kind)
             {
                 static const TraceProgram fallback[] = { BINDLESS_FALLBACK, COVERAGE_FALLBACK, BATCHED_FALLBACK };
                 state.worldmode = state.hybrid ? fallback[kind] : kind;
-                if(state.hybrid) return load(state, state.worldmode, worldmsaa, rectangle, debug, false);
-                state.usebluenoise = requestblue && load(state, state.worldmode, worldmsaa, rectangle, debug, true, false, 0, receiver);
-                return state.usebluenoise || load(state, state.worldmode, worldmsaa, rectangle, debug, false, false, 0, receiver);
+                if(state.hybrid) return load(state.worldmode, worldmsaa, rectangle, debug, false);
+                state.usebluenoise = requestblue && load(state.worldmode, worldmsaa, rectangle, debug, true, false, 0, receiver);
+                return state.usebluenoise || load(state.worldmode, worldmsaa, rectangle, debug, false, false, 0, receiver);
             };
 
             uint count = 1;
@@ -678,7 +668,7 @@ namespace renderer
                     state.tracemode = BATCHED_TRACE;
                 }
                 if(!count || (state.tracemode == BATCHED_TRACE && !loadtrace(state.tracemode)) ||
-                   !load(state, state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled && debug, rectangle, debug, false))
+                   !load(state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled && debug, rectangle, debug, false))
                     return fail();
             }
 
@@ -695,7 +685,7 @@ namespace renderer
             state.profilestage = 0;
             if(!receiver && !state.debugmode && rtreflectionprofilestage &&
                ((state.hybrid && rtreflectionprofilestage == 6) ||
-                (!split && load(state, state.worldmode, worldmsaa, rectangle, false, !state.hybrid && state.usebluenoise, false,
+                (!split && load(state.worldmode, worldmsaa, rectangle, false, !state.hybrid && state.usebluenoise, false,
                                 rtreflectionprofilestage))))
                 state.profilestage = rtreflectionprofilestage;
             state.temporal = (!state.debugmode || temporaldebug(state) || state.debugmode >= SPATIAL_INPUT) &&
@@ -719,6 +709,12 @@ namespace renderer
             return states[REFLECTION_OPAQUE].batches != 0;
         }
 
+        void preloadreflectionresources()
+        {
+            preparereflections();
+            states[REFLECTION_OPAQUE].batches = 0;
+        }
+
         void invalidatereflectionhistory()
         {
             for(TraceState &state : states) state.historyvalid = false;
@@ -731,8 +727,7 @@ namespace renderer
             const bool receiver = surface != REFLECTION_OPAQUE;
             if(!state.batches || (receiver && !receivertexture)) return false;
             // Particle updates can publish a scene between G-buffer preparation and reflection tracing.
-            if((state.preparedmaterials != materialgeneration() || !ready() || state.traversalvariant != selecttraversalvariant()) &&
-               !preparereflections(surface)) return false;
+            if((state.preparedmaterials != materialgeneration() || !ready()) && !preparereflections(surface)) return false;
             const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
             const bool split = state.tracemode != BINDLESS_TRACE;
             const GLuint inputs[] = { msaasamples ? msdepthtex : gdepthtex, msaasamples ? msnormaltex : gnormaltex,
@@ -754,8 +749,7 @@ namespace renderer
             const uint settings = sampling | (uint(state.temporal) << 8) | (uint(msaasamples) << 9) | (uint(gdepthformat) << 17);
             using namespace profiling;
             const bool hasstatic = staticgeometrybytes() != 0, hasinstances = instancetraversalactive();
-            const uint64_t profilesettings = settings | (uint64_t(reflectionwideblases()) << 31) |
-                                              (uint64_t(state.traversalvariant) << 32) | (uint64_t(hasstatic) << 35) |
+            const uint64_t profilesettings = settings | (uint64_t(reflectionwideblases()) << 31) | (uint64_t(hasstatic) << 35) |
                                               (uint64_t(hasinstances) << 36);
             if(!receiver)
             {
@@ -773,12 +767,11 @@ namespace renderer
             const bool debug = tracedebug(state), worldmsaa = multisampled && (!state.hybrid || debug);
             const bool worldblue = !state.hybrid && state.usebluenoise, worldreceiver = receiver && !state.hybrid;
             state.statsavailable = statsmode && bufferstorage && glMapBufferRange_ && fencesync && pollsync && deletesync &&
-                                   load(state, state.worldmode, worldmsaa, rectangle, debug, worldblue, statsmode, state.profilestage,
-                                        worldreceiver) &&
+                                   load(state.worldmode, worldmsaa, rectangle, debug, worldblue, statsmode, state.profilestage, worldreceiver) &&
                                    (!state.hybrid ||
-                                    load(state, SSR_CLASSIFY, multisampled, rectangle, debug, state.usebluenoise, TRAVERSAL_STATS, 0, receiver));
+                                    load(SSR_CLASSIFY, multisampled, rectangle, debug, state.usebluenoise, TRAVERSAL_STATS, 0, receiver));
             const bool collect = samplestats(state, surface, state.statsavailable);
-            const Program &world = traceprogram(state, state.worldmode, worldmsaa, rectangle, debug, worldblue, collect ? statsmode : 0,
+            const Program &world = traceprogram(state.worldmode, worldmsaa, rectangle, debug, worldblue, collect ? statsmode : 0,
                                                 state.profilestage, worldreceiver);
             static const Pass totalpasses[2][2] =
             {
@@ -910,7 +903,7 @@ namespace renderer
                         profiling::Scope ssrtimer(RT_REFLECTION_SSR, timed);
                         loopi(2) glBindImageTexture_(1 + i, hitimages[i], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32UI);
                         glBindImageTexture_(fallbackmaskunit, fallbackmask, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8UI);
-                        bindprogram(traceprogram(state, SSR_CLASSIFY, multisampled, rectangle, debug, state.usebluenoise,
+                        bindprogram(traceprogram(SSR_CLASSIFY, multisampled, rectangle, debug, state.usebluenoise,
                                                  collect ? TRAVERSAL_STATS : 0, 0, receiver));
                         dispatch();
                     }
@@ -950,7 +943,7 @@ namespace renderer
             if(split)
             {
                 profiling::Scope timer(RT_REFLECTION_SHADE, timed);
-                const Program &shade = traceprogram(state, state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled && debug, rectangle,
+                const Program &shade = traceprogram(state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled && debug, rectangle,
                                                     debug, false, false, 0);
                 bindprogram(shade);
                 if(state.tracemode == COVERAGE_TRACE) bindreflectionmaterials();
@@ -1020,7 +1013,6 @@ namespace renderer
             state.presentedkey = settings;
             state.presentedmode = state.tracemode;
             state.presentedstage = state.profilestage;
-            state.presentedvariant = state.traversalvariant;
             state.presentedwide = reflectionwideblases();
             state.presentedrough = rough;
             state.presentedblue = state.usebluenoise;
@@ -1169,7 +1161,7 @@ namespace renderer
                          "  Triangle tests in sample %llu  Stack %u/%u words  Overflows %llu", perquery(STATIC_NODES), perquery(TLAS_NODES),
                          perquery(BLAS_NODES), perquery(BLAS_ENTRIES), perquery(BLAS_TRANSFORMS), perquery(BOUNDS_TESTS), perquery(TRIANGLE_TESTS),
                          static_cast<unsigned long long>(worktotal(state, TRIANGLE_TESTS)),
-                         state.counts[STACK_PEAK], stackcapacity[state.presentedvariant],
+                         state.counts[STACK_PEAK], stackcapacity,
                          static_cast<unsigned long long>(worktotal(state, STACK_OVERFLOWS)));
             return summary;
         }
@@ -1195,7 +1187,7 @@ namespace renderer
             if(!work && !material) conoutf("No reflection traversal statistics sample available");
         });
 
-        void cleanupreflections()
+        void resetreflections()
         {
             for(TraceState &state : states)
             {
@@ -1204,11 +1196,19 @@ namespace renderer
                 state = {};
             }
             releasescratch();
+            releasereflectionmaterials();
+            resetreflectiontemporal();
+            resetreflectionupscale();
+            resetreflectioncompositiondebug();
+        }
+
+        void cleanupreflections()
+        {
+            resetreflections();
             cleanupreflectiontemporal();
             cleanupreflectionspatial();
             releasebluenoise();
-            releasereflectionmaterials();
-            for(auto &traversal : traceprograms) for(auto &receiver : traversal.regular) for(auto &kind : receiver)
+            for(auto &receiver : traceprograms.regular) for(auto &kind : receiver)
             for(auto &multisampled : kind) for(auto &rectangle : multisampled)
             for(auto &debug : rectangle) for(auto &noise : debug) for(Program &program : noise)
             {
@@ -1220,7 +1220,7 @@ namespace renderer
                 if(program.name) glDeleteProgram_(program.name);
                 program = {};
             }
-            for(auto &traversal : traceprograms) for(auto &mode : traversal.profile) for(auto &stage : mode)
+            for(auto &mode : traceprograms.profile) for(auto &stage : mode)
             for(auto &multisampled : stage) for(auto &rectangle : multisampled)
             for(auto &noise : rectangle) for(Program &program : noise)
             {
