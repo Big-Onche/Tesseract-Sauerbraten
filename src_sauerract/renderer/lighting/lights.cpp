@@ -117,13 +117,29 @@ namespace renderer
                 return result;
             }
 
+            float legacyintensity(LightType type, float scale)
+            {
+                // Match half-strength Legacy diffuse at half the editor's default light range (128 units).
+                constexpr float referenceDistance = 64.0f;
+                if(type == POINT || type == SPOT) return max(scale, 0.0f)*(0.5f*PI*referenceDistance*referenceDistance);
+                if(type == SUN) return max(scale, 0.0f)*PI;
+                // Sky and finite sources carry radiance multipliers.
+                return max(scale, 0.0f);
+            }
+
+            void setlocalrange(GPULight &light, const vec &position, float range)
+            {
+                setvalues(light.positionRange, position, range);
+                if(light.metadata[1] == POINT || light.metadata[1] == SPOT) light.shapeInner[2] = range > 0 ? 1.0f/max(range*range, 1e-8f) : 0.0f;
+            }
+
             GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity)
             {
                 GPULight light = {};
                 light.metadata[0] = id;
                 light.metadata[1] = type;
                 light.metadata[2] = flags;
-                setvalues(light.colorIntensity, color, intensity);
+                setvalues(light.colorIntensity, color, legacyintensity(type, intensity));
                 light.orientation[3] = 1;
                 return light;
             }
@@ -131,9 +147,9 @@ namespace renderer
             void setcone(GPULight &light, const vec &axis, int degrees)
             {
                 const vec direction = axis.squaredlen() > 1e-12f ? vec(axis).normalize() : vec(0, 0, 1);
-                const float cone = cosf(clamp(degrees, 1, 89)*RAD);
-                setvalues(light.directionOuter, direction, cone);
-                light.shapeInner[3] = cone; // Legacy spotlights expose one cone angle.
+                const float angle = clamp(degrees, 1, 89)*RAD;
+                setvalues(light.directionOuter, direction, cosf(angle));
+                light.shapeInner[3] = cosf(0.8f*angle); // Derive an inner angle from the single authored cone.
                 light.metadata[2] |= CONE;
             }
 
@@ -172,8 +188,10 @@ namespace renderer
                 const float range = max(float(e.attr1), 0.0f);
                 const vec color = vec(e.attr2, e.attr3, e.attr4).max(0).div(255);
                 GPULight primary = makelight(id, type, properties, color, state.intensity);
-                setvalues(primary.positionRange, state.o, range);
-                if(range > 0 && state.intensity > 0 && !color.iszero()) primary.metadata[2] |= ENABLED;
+                setlocalrange(primary, state.o, range);
+                const bool hassecondary = e.secondary.radius > 0;
+                if(hassecondary) primary.metadata[2] |= HAS_SECONDARY;
+                if(range > 0 && state.intensity > 0 && (!color.iszero() || hassecondary)) primary.metadata[2] |= ENABLED;
                 if(spotlight) setcone(primary, vec(e.attached->o).sub(state.o), e.attached->attr1);
                 if(type == SPHERE || type == DISK || type == CAPSULE) primary.shapeInner[0] = e.emitter.radius;
                 if(type == RECTANGLE || type == CAPSULE)
@@ -189,14 +207,14 @@ namespace renderer
                     setvalues(primary.orientation, vec(rotation), rotation.w);
                 }
                 buffer.write(slot, primary);
-                if(e.secondary.radius > 0)
+                if(hassecondary)
                 {
                     GPULight secondary = primary;
                     const vec tint = bvec::hexcolor(e.secondary.color).tocolor();
                     secondary.metadata[0] |= SECONDARY_ID;
-                    secondary.metadata[2] = (secondary.metadata[2] & ~ENABLED) | SECONDARY;
-                    secondary.positionRange[3] = min(e.secondary.radius, range);
-                    setvalues(secondary.colorIntensity, tint, state.intensity);
+                    secondary.metadata[2] = (secondary.metadata[2] & ~(ENABLED | HAS_SECONDARY)) | SECONDARY;
+                    setlocalrange(secondary, state.o, min(e.secondary.radius, range));
+                    setvalues(secondary.colorIntensity, tint, primary.colorIntensity[3]);
                     if(secondary.positionRange[3] > 0 && state.intensity > 0 && !tint.iszero()) secondary.metadata[2] |= ENABLED;
                     buffer.write(slot + 1, secondary);
                 }
@@ -357,7 +375,7 @@ namespace renderer
         {
             const vec tint = vec(color).max(0);
             GPULight light = makelight(id, spot > 0 ? SPOT : POINT, legacyflags(flags) | DYNAMIC | VISIBLE, tint, 1);
-            setvalues(light.positionRange, position, max(range, 0.0f));
+            setlocalrange(light, position, max(range, 0.0f));
             if(range > 0 && !tint.iszero()) light.metadata[2] |= ENABLED;
             if(spot > 0) setcone(light, direction, spot);
             dynamiclights.write(dynamiccount++, light);

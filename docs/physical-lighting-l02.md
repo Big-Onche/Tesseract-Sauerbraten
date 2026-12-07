@@ -11,13 +11,13 @@ The static and dynamic lists use two readonly `std430` arrays. Both store the sa
 | 0 | `vec4 positionRange` | World position and influence radius |
 | 16 | `vec4 directionOuter` | Spot axis or direction toward the sun, plus the outer spot cosine |
 | 32 | `vec4 colorIntensity` | Linear RGB channel weights and relative intensity |
-| 48 | `vec4 shapeInner` | Emitter dimensions, solar angular radius in radians, and inner spot cosine |
+| 48 | `vec4 shapeInner` | Emitter dimensions, solar angular radius or punctual inverse range squared, and inner spot cosine |
 | 64 | `vec4 orientation` | Local-to-world emitter quaternion |
 | 80 | `uvec4 metadata` | Stable ID, light type, flags, and sky environment revision |
 
-Sphere and disk use the radius in `shapeInner.x`. Rectangle uses full width and height in `xy`. Capsule uses radius and axial length in `xy`. An area emitter can also retain an attached spot cone. Legacy provides a single spot angle, so both cone cosines have the same value. The direction, dimensions, and influence radius remain independent.
+Sphere and disk use the radius in `shapeInner.x`. Rectangle uses full width and height in `xy`. Capsule uses radius and axial length in `xy`. An area emitter can also retain an attached spot cone. L03 derives a smooth angular profile from the single authored spot angle. The direction, dimensions, and influence radius remain independent.
 
-The entity's base color and the engine's animation multiplier are stored separately. Runtime lights use their existing faded RGB weights. Sun intensity uses the existing directional scale and eclipse visibility. These values are relative renderer data for L03 calibration. A Legacy secondary lobe has its own record and an ID derived from its parent.
+The entity's base color and the engine-relative intensity are stored separately. Runtime lights use their existing faded RGB weights. Sun intensity uses the existing directional scale and eclipse visibility. L03 converts these intensity values when it fills the records. A Legacy secondary tint has its own record immediately after the parent and an ID derived from it.
 
 Sky records reference the engine's current sky cubemap through `LightStorage::environment`. The sky record also carries authored skybox tint and overbright settings, ambient tint in `directionOuter.xyz`, and sky yaw and spin in `shapeInner.zw`. An environment revision changes with the source faces, capture texture, or tracked atmosphere settings. The existing captured cubemap uses RGB5 or RGB565. Runtime edits refresh the descriptor immediately, while cubemap pixels still follow the engine's capture lifecycle. HDR sky radiance and capture refresh policy remain for the environment lighting milestone.
 
@@ -31,6 +31,6 @@ Enable `renderprofiler 1` or run `rtprofiler` for collection and upload-submissi
 
 ## L03 integration
 
-The `physicallightstorage` GLSL block provides bounds-checked indexed access over static and dynamic records. A consuming pass supplies `physicalLightCounts` and binds the two buffers returned by `lightstorage()` to bindings 0 and 1 for that pass, restoring previous bindings afterward. L02 has no shader consumer of the buffers. The buffers contain no visibility results and share no bindings with other renderer passes during L02 uploads.
+The `physicallightstorage` GLSL block provides bounds-checked indexed access over static and dynamic records. The L03 opaque pass supplies `physicalLightCounts` and binds the two buffers returned by `lightstorage()` to bindings 0 and 1 for that pass, restoring previous bindings afterward. See [L03](physical-lighting-l03.md) for material and intensity conventions.
 
 For an in-engine check, enable `lighting 1` and run `lightingstats` before and after moving the camera. In a steady scene the cumulative static total should stay flat. Move a single static point light without a secondary lobe in edit mode and check for a 96-byte static upload. Then test creation, removal, firing a weapon, editing sunlight and sky, and switching to `lighting 0`. Keep `glerr 1` and `rtreflections 1` enabled during the runtime check.

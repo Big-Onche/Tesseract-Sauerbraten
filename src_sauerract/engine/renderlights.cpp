@@ -5584,6 +5584,7 @@ void shadegbuffer()
     if(renderer::lighting::physical())
     {
         const bool shareddepth = !gdepthformat && (!msaasamples || msaalight);
+        setambientlightglobals();
         renderer::lighting::shadeopaque({ msaasamples ? mscolortex : gcolortex, msaasamples ? msnormaltex : gnormaltex,
                                           msaasamples ? msdepthtex : gdepthtex, shareddepth, ghasstencil > 1 });
     }

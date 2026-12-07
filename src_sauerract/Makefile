@@ -125,6 +125,7 @@ CLIENT_OBJS= \
 	renderer/impactfx.o \
 	renderer/lighting/lighting.o \
 	renderer/lighting/lights.o \
+	renderer/lighting/direct.o \
 	renderer/raytracing/raytracing.o \
 	renderer/raytracing/bvh.o \
 	renderer/raytracing/blas.o \
@@ -561,8 +562,9 @@ renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): renderer/p
 engine/main.o engine/octarender.o engine/world.o engine/rendergl.o engine/rendermodel.o \
 $(filter renderer/raytracing/% renderer/particles/%,$(CLIENT_OBJS)): renderer/raytracing/raytracing.h
 engine/main.o engine/rendergl.o engine/renderlights.o engine/shader.o engine/world.o engine/dynlight.o \
-renderer/lighting/lighting.o renderer/lighting/lights.o: renderer/lighting/lighting.h
-renderer/lighting/lighting.o: renderer/hdr.h renderer/profiler.h renderer/raytracing/raytracing.h renderer/renderer.h
+renderer/lighting/lighting.o renderer/lighting/lights.o renderer/lighting/direct.o: renderer/lighting/lighting.h
+renderer/lighting/lighting.o: renderer/hdr.h
+renderer/lighting/direct.o: renderer/profiler.h renderer/raytracing/raytracing.h renderer/renderer.h
 renderer/lighting/lights.o: renderer/profiler.h renderer/skylight.h
 $(filter renderer/raytracing/%,$(CLIENT_OBJS)): renderer/raytracing/internal.h
 renderer/raytracing/bvh.o: $(wildcard ../tinybvh/tiny_bvh*.h thirdparty/tinybvh/tiny_bvh*.h)
