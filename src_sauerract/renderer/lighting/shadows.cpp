@@ -40,11 +40,13 @@ namespace renderer
                 const int variant = flavor + 5*mode + 20*int(skydebug);
                 unsigned int &failed = failedvariants[hmmreceiver][sundebug][localdebug + 10][coverageSlots];
                 if(failed & (1u << variant)) return nullptr;
-                defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat,
-                                int(layout.packednormal), variant, sundebug, coverageSlots, localdebug, hmmreceiver ? "_hmm" : "");
-                Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d %d", name, layout.mode,
+                const int pass = layout.signals || skydebug || mode || sundebug || localdebug ? 0 : 6;
+                defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat,
+                                int(layout.packednormal), variant, sundebug, coverageSlots, localdebug, pass, int(layout.bluenoise),
+                                hmmreceiver ? "_hmm" : "");
+                Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d %d %d %d", name, layout.mode,
                                              int(layout.packednormal), flavor, mode <= 2 ? mode : 0, sundebug, int(mode != 0),
-                                             int(hmmreceiver), coverageSlots, localdebug, int(skydebug));
+                                             int(hmmreceiver), coverageSlots, localdebug, int(skydebug), pass, int(layout.bluenoise));
                 if(!shader && !pending) failed |= 1u << variant;
                 return shader;
             }
@@ -119,7 +121,10 @@ namespace renderer
             int coverage = blocks >= 6 + int(statistics) + sky ? raytracing::preparevisibilitycoverage() : -1;
             // Compile only the texture cases this scene can reach. Opaque-only scenes need no coverage samplers.
             const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
-            if(units < coverageSlots + 4 + int(hmmreceiver) + sky || combined < int(coverageunit) + coverageSlots + sky) coverage = -1;
+            const int extra = int(layout.bluenoise);
+            if(units < coverageSlots + 4 + int(hmmreceiver) + sky + extra ||
+               combined < int(coverageunit) + coverageSlots + (layout.bluenoise ? 2 : sky))
+                coverage = -1;
             const int shaderMode = min(mode, 3);
             Shader *shader = nullptr;
             bool pending = false;

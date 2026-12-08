@@ -270,39 +270,34 @@ namespace renderer
             {
                 if(bluenoiseattempted) return bluenoisetexture != 0;
                 bluenoiseattempted = true;
-                if(!bluenoisesupported)
-                {
-                    conoutf(CON_WARN, "Reflection Blue Noise needs one more compute texture unit. Using hash sampling.");
-                    return false;
-                }
                 ImageData image;
                 if(!loadimage(noisepath, image) || image.w != noisesize || image.h != noisesize || image.bpp != 4 ||
                    image.pitch != noisesize*4)
                 {
-                    conoutf(CON_WARN, "Could not load Candela's reflection Blue Noise (%s). Using hash sampling.", noisepath);
+                    conoutf(CON_WARN, "Could not load Candela Blue Noise (%s). Using hash sampling.", noisepath);
                     return false;
                 }
 
                 glGenTextures(1, &bluenoisetexture);
                 if(!bluenoisetexture)
                 {
-                    conoutf(CON_WARN, "Could not allocate Candela's reflection Blue Noise. Using hash sampling.");
+                    conoutf(CON_WARN, "Could not allocate Candela Blue Noise. Using hash sampling.");
                     return false;
                 }
-                glActiveTexture_(GL_TEXTURE0 + noiseunit);
+                GLint previous;
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
                 glBindTexture(GL_TEXTURE_2D, bluenoisetexture);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                // Candela reads only the red channel, with no row flip, mipmaps, or sRGB conversion.
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, noisesize, noisesize, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.data);
+                // Reflections use red. Lighting also uses the other ranks for 2D jitter and sky alias sampling.
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, noisesize, noisesize, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.data);
                 GLint uploadedwidth = 0;
                 glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &uploadedwidth);
-                glBindTexture(GL_TEXTURE_2D, 0);
-                glActiveTexture_(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, previous);
                 if(uploadedwidth == noisesize) return true;
                 releasebluenoise();
                 bluenoiseattempted = true;
-                conoutf(CON_WARN, "Could not upload Candela's reflection Blue Noise. Using hash sampling.");
+                conoutf(CON_WARN, "Could not upload Candela Blue Noise. Using hash sampling.");
                 return false;
             }
 
@@ -571,10 +566,7 @@ namespace renderer
                 }
             }
         });
-        VARFP(rtreflectionbluenoise, 0, 0, 1,
-        {
-            if(!rtreflectionbluenoise) releasebluenoise();
-        });
+        VARP(rtreflectionbluenoise, 0, 0, 1);
         VAR(rtreflectiondebug, 0, 0, SPATIAL_COMPOSITION);
         VAR(rtreflectiondebugbvh, 0, 0, 1);
 
@@ -664,7 +656,7 @@ namespace renderer
             const bool canscreenonly = state.hybrid && !receiver && !debug;
             // The opaque G-buffer is dielectric. SSR only requests world hits for FullRT or explicit diagnostics.
             const bool wantworld = !canscreenonly || rtreflectionfullrt;
-            const bool requestblue = rtreflectionbluenoise && preparebluenoise();
+            const bool requestblue = rtreflectionbluenoise && bluenoisesupported && candelabluenoisetexture();
             const bool worldmsaa = multisampled && (!state.hybrid || debug);
             const int w = max(1, int(ceilf(vieww * rtreflectionresolution))), h = max(1, int(ceilf(viewh * rtreflectionresolution)));
             shaderpending = false;
@@ -1195,7 +1187,7 @@ namespace renderer
                 const double tracepixels = double(state.tracewidth) * state.height;
                 const int scratchbytes = (hitimages[0] ? rayimagebytes : 0) + (hitimages[2] ? 16 : 0) + (fallbackmask ? maskbytes : 0);
                 const double bytes = 8.0 * pixels + (checkerboard ? 16.0 * tracepixels : 0.0) + scratchbytes * tracepixels +
-                                     (state.statsbuffer ? sizeof(state.counts) : 0) + (bluenoisetexture ? noisesize * noisesize : 0) +
+                                     (state.statsbuffer ? sizeof(state.counts) : 0) + (bluenoisetexture ? 4 * noisesize * noisesize : 0) +
                                      reflectiontemporalbytes(REFLECTION_OPAQUE) + upscalebytes;
                 defformatstring(total, "  %llu candidate rays  %.1f KiB total VRAM  AS flags +0 B", candidates, bytes/1024.0);
                 concatstring(summary, total);
@@ -1267,12 +1259,21 @@ namespace renderer
             resetreflectioncompositiondebug();
         }
 
+        unsigned int candelabluenoisetexture()
+        {
+            return preparebluenoise() ? bluenoisetexture : 0;
+        }
+
+        void cleanupcandelabluenoise()
+        {
+            releasebluenoise();
+        }
+
         void cleanupreflections()
         {
             resetreflections();
             cleanupreflectiontemporal();
             cleanupreflectionspatial();
-            releasebluenoise();
             for(auto &receiver : traceprograms.regular) for(auto &kind : receiver)
             for(auto &multisampled : kind) for(auto &rectangle : multisampled)
             for(auto &debug : rectangle) for(auto &noise : debug) for(Program &program : noise)

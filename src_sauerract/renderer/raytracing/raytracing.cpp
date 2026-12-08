@@ -440,6 +440,7 @@ namespace renderer
         {
             mapchanged();
             cleanupreflections();
+            cleanupcandelabluenoise();
             if(worker)
             {
                 SDL_WaitThread(worker, NULL);

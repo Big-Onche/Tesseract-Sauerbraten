@@ -16,6 +16,12 @@ namespace renderer
         VARP(lightingskymask, 1, 3, 3); // Static, dynamic, both. Visibility zero selects the unoccluded reference.
         FVARP(lightingskyintensity, 0, 1, 1024);
         VARP(lightingskysamples, 1, 1, 64);
+        ICOMMAND(skylightingsamples, "iN", (int *samples, int *numargs),
+        {
+            if(*numargs > 0) setvar("lightingskysamples", *samples);
+            if(!*numargs) conoutf("skylightingsamples = %d", lightingskysamples);
+            intret(lightingskysamples);
+        });
         VARP(lightingskyimportance, 0, 1, 2); // Uniform hemisphere, cubemap alias table, cosine hemisphere.
         VARP(lightingskydistributionres, 8, 64, 256);
         VAR(lightingskydebug, 0, 0, 20);
@@ -403,8 +409,11 @@ namespace renderer
 
         Shader *loadskydebugshader(const DirectLayout &layout)
         {
-            defformatstring(name, "physicallighting_skydebug_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal));
-            return generateshader(name, "physicallightshader %s %d %d 0 0 0 0 0 0 0 1", name, layout.mode, int(layout.packednormal));
+            defformatstring(name, "physicallighting_skydebug_%d_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal),
+                            int(layout.bluenoise));
+            Shader *shader = generateshader(name, "physicallightshader %s %d %d 0 0 0 0 0 0 0 1 0 %d", name, layout.mode,
+                                            int(layout.packednormal), int(layout.bluenoise));
+            return shader != nullshader ? shader : nullptr;
         }
 
         SkyBindings::SkyBindings(bool enabled, int textureunit, bool diagnostics)

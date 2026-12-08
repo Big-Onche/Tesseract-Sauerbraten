@@ -12,9 +12,9 @@ namespace renderer
         namespace
         {
             bool mapready, requested, active;
-            DirectLayout layout;
-            VisibilityShader visibilityshader;
-            Shader *directshader;
+            DirectLayout layout, shadinglayout;
+            VisibilityShader visibilityshader, diagnosticshader;
+            Shader *directshader, *signaldisplay;
             int samplecount;
             Uint64 initializationstart;
 
@@ -51,12 +51,16 @@ namespace renderer
                 selectphysical(false);
                 cleanupvisibility();
                 cleanupsky();
+                cleanupsignals();
                 releaselightstorage();
                 visibilityshader = {};
+                diagnosticshader = {};
+                signaldisplay = nullptr;
             }
         }
 
         VARFP(lighting, 0, 0, 1, { if(!lighting) { requested = false; resetphysical(); } });
+        VARF(lightingdebug, 0, 0, 3, if(!lightingdebug) cleanupsignals());
 
         void maploaded()
         {
@@ -83,35 +87,42 @@ namespace renderer
                 return;
             }
 
-            const DirectLayout next = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
-                                        gdepthformat, usepacknorm() };
-            if(!requested || !(layout == next))
+            layout = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
+                       gdepthformat, usepacknorm(), false, glslversion >= 430 && samplingtexture() != 0 };
+            signaldisplay = lightingdebug && glslversion >= 430 && maxdrawbufs >= 3 ? loadsignalcompositor(layout, lightingdebug) : nullptr;
+            const bool capture = signaldisplay && setupsignals(samples);
+            DirectLayout shading = layout;
+            shading.signals = capture;
+            if(capture && shading.mode == RESOLVE) shading.mode = hasMSS ? RESOLVE_PER_SAMPLE_SIGNALS : RESOLVE_MASKED_SIGNALS;
+            if(!requested || !(shadinglayout == shading))
             {
                 initializationstart = shadercompileprofile ? SDL_GetPerformanceCounter() : 0;
-                layout = next;
-                directshader = loaddirectshader(layout);
+                shadinglayout = shading;
+                directshader = loaddirectshader(shadinglayout);
             }
             requested = true;
             samplecount = samples;
-            updatevisibility(directshader != NULL);
+            const bool resources = directshader != nullptr;
+            updatevisibility(resources);
             visibilityshader = {};
-            if(!directshader)
+            diagnosticshader = {};
+            if(!resources)
             {
                 selectphysical(false);
                 return;
             }
             const bool shadows = needsvisibility();
             const bool skyvisibility = skyvisibilityrequested() && (raytracing::ready() || raytracing::scenepending());
-            visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
+            visibilityshader = preparevisibilityshader(shadinglayout, hmmreceiver, false);
             // Choose the backend before G-buffer and atlas work. Legacy keeps its shadows while RT is queued.
             if(((shadows || skyvisibility) && !visibilityshader.shader) || visibilityshader.pending)
             {
                 selectphysical(false);
                 return;
             }
-            const VisibilityShader diagnostic = skytracedebug() ? preparevisibilityshader(layout, hmmreceiver, false, true) :
-                                                preparevisibilityshader(layout, hmmreceiver, true);
-            if(diagnostic.shader) visibilityshader = diagnostic;
+            if(!lightingdebug)
+                diagnosticshader = skytracedebug() ? preparevisibilityshader(layout, hmmreceiver, false, true) :
+                                   preparevisibilityshader(layout, hmmreceiver, true);
             selectphysical(true);
             if(initializationstart)
             {
@@ -135,7 +146,30 @@ namespace renderer
 
         void shadeopaque(const OpaqueInputs &inputs)
         {
-            shadedirect(inputs, *directshader, layout, samplecount, visibilityshader);
+            if(!lightingdebug)
+            {
+                if(lightingskydebug && (!skytracedebug() || !visibilityshader.shader))
+                {
+                    if(Shader *debug = loadskydebugshader(layout))
+                    {
+                        shadedirect(inputs, *debug, layout, samplecount, {}, nullptr, true, true);
+                        return;
+                    }
+                }
+                const int localmode = abs(diagnosticshader.localdebug)%20;
+                if(lightingsamplingdebug && !diagnosticshader.mode && !diagnosticshader.skydebug && localmode != 1 && localmode != 2)
+                {
+                    if(Shader *debug = loadsamplingdebugshader(layout))
+                    {
+                        shadedirect(inputs, *debug, layout, samplecount, {}, nullptr, false, true);
+                        return;
+                    }
+                }
+                if(diagnosticshader.shader &&
+                   shadedirect(inputs, *diagnosticshader.shader, layout, samplecount, diagnosticshader, nullptr, diagnosticshader.skydebug, true))
+                    return;
+            }
+            shadedirect(inputs, *directshader, shadinglayout, samplecount, visibilityshader, signaldisplay);
         }
 
         void cleanup()

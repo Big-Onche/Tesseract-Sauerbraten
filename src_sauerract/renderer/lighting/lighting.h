@@ -21,17 +21,19 @@ namespace renderer
             bool depthattached, packedstencil;
         };
 
-        enum SampleMode { SINGLE, RESOLVE, MASKED_SAMPLES, PER_SAMPLE };
+        enum SampleMode { SINGLE, RESOLVE, MASKED_SAMPLES, PER_SAMPLE, RESOLVE_MASKED_SIGNALS, RESOLVE_PER_SAMPLE_SIGNALS };
 
         struct DirectLayout
         {
             SampleMode mode;
             int depthformat;
             bool packednormal;
+            bool signals = false, bluenoise = false;
 
             bool operator==(const DirectLayout &other) const
             {
-                return mode == other.mode && depthformat == other.depthformat && packednormal == other.packednormal;
+                return mode == other.mode && depthformat == other.depthformat && packednormal == other.packednormal &&
+                       signals == other.signals && bluenoise == other.bluenoise;
             }
         };
 
@@ -44,11 +46,26 @@ namespace renderer
         };
 
         Shader *loaddirectshader(const DirectLayout &layout);
+        Shader *loadsamplingdebugshader(const DirectLayout &layout);
+        Shader *loadsignalcompositor(const DirectLayout &layout, int debug);
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug = false);
-        void shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
-                         const VisibilityShader &visibilityshader);
+        bool setupsignals(int samples);
+        void cleanupsignals();
+        bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
+                         const VisibilityShader &visibilityshader, Shader *compositor = nullptr, bool skydebug = false, bool diagnostic = false);
         extern int lightingsamplingdebug;
-        void bindsamplingparams();
+        unsigned int samplingtexture();
+        struct SamplingBindings
+        {
+            SamplingBindings(unsigned int noise, int textureunit);
+            ~SamplingBindings();
+            void bind() const;
+            SamplingBindings(const SamplingBindings &) = delete;
+            SamplingBindings &operator=(const SamplingBindings &) = delete;
+
+        private:
+            int unit, texture = 0, sampler = 0;
+        };
         void updatevisibility(bool enabled);
         void cleanupvisibility();
         extern int lightingskydebug;
