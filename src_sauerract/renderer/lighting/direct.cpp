@@ -10,7 +10,7 @@ namespace renderer
     {
         namespace
         {
-            enum { DIRECT_DIFFUSE, DIRECT_SPECULAR, SKY_DIFFUSE, SIGNAL_COUNT };
+            enum { SIGNAL_COUNT = 3, CURRENT_DIRECT_TAIL = 2 };
             const GLenum signalattachments[SIGNAL_COUNT] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
             GLuint signalfbo, signaltextures[SIGNAL_COUNT];
             int signalwidth, signalheight, signalsamples;
@@ -162,25 +162,23 @@ namespace renderer
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, signalfbo);
             loopi(SIGNAL_COUNT)
             {
-                if(!split && i == DIRECT_SPECULAR) continue;
                 glGenTextures(1, &signaltextures[i]);
                 glBindTexture(target, signaltextures[i]);
                 // Raw, unscaled HDR can exceed the range of half floats before fog and the final HDR clamp.
-                const bool skytail = !split && i == SKY_DIFFUSE;
-                const GLenum format = skytail ? GL_RG32F : GL_RGBA32F;
+                const bool tail = !split && i == CURRENT_DIRECT_TAIL;
+                const GLenum format = tail ? GL_RG32F : GL_RGBA32F;
                 if(samples) glTexImage2DMultisample_(target, samples, format, signalwidth, signalheight, GL_TRUE);
                 else
                 {
-                    glTexImage2D(target, 0, format, signalwidth, signalheight, 0, skytail ? GL_RG : GL_RGBA, GL_FLOAT, nullptr);
+                    glTexImage2D(target, 0, format, signalwidth, signalheight, 0, tail ? GL_RG : GL_RGBA, GL_FLOAT, nullptr);
                     glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
                     glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
                     glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                     glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 }
-                const GLenum attachment = skytail ? GL_COLOR_ATTACHMENT1 : signalattachments[i];
-                glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, attachment, target, signaltextures[i], 0);
+                glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, signalattachments[i], target, signaltextures[i], 0);
             }
-            glDrawBuffers_(split ? SIGNAL_COUNT : 2, signalattachments);
+            glDrawBuffers_(SIGNAL_COUNT, signalattachments);
             GLint allocatedsamples = 0;
             if(samples) glGetTexLevelParameteriv(target, 0, GL_TEXTURE_SAMPLES, &allocatedsamples);
             const bool complete = allocatedsamples == samples && glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
