@@ -269,7 +269,7 @@ namespace renderer
             for(size_t i = 0; i < residentinstances.size(); ++i)
             {
                 const Instance &instance = residentinstances[i];
-                visit(instance.id, instance.mask, instance.mesh->posetime, toplevel.bounds[i].data(), instance.forward, instance.mesh, context);
+                visit(instance.id, instance.mask, instance.mesh->visibilitysignature, toplevel.bounds[i].data(), instance.forward, context);
             }
         }
 

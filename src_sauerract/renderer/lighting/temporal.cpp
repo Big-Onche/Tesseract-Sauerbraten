@@ -19,10 +19,19 @@ namespace renderer
             const GLenum attachments[HISTORY_COUNT] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
             GLuint history[HISTORY_COUNT][2], historyfbos[2];
             int width, height, side, valid, configured, failed;
-            bool extendedgeometry;
-            vec previouscamera;
-            vec2 previousjitter;
-            matrix4 previousprojection, previousworld;
+            GLenum geometryformat;
+            struct TemporalView
+            {
+                matrix4 projection, unjittered, rotation, viewprojection, world;
+                vec camera;
+                vec2 jitter;
+                vec4 ray;
+            } currentview, previousview;
+
+            bool samematrix(const matrix4 &a, const matrix4 &b)
+            {
+                return a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d;
+            }
             GLuint changebuffer;
             size_t changecapacity;
             static_assert(sizeof(vec4) == 16, "Invalid physical history buffer layout");
@@ -32,15 +41,15 @@ namespace renderer
 
             struct Caster
             {
-                uint id, mask, revision;
+                uint id, mask;
+                uint64_t revision;
                 vec lo, hi;
-                const void *mesh = nullptr;
                 float transform[12] = {};
 
                 bool operator==(const Caster &other) const
                 {
                     return mask == other.mask && revision == other.revision && lo == other.lo && hi == other.hi &&
-                           mesh == other.mesh && !memcmp(transform, other.transform, sizeof(transform));
+                           !memcmp(transform, other.transform, sizeof(transform));
                 }
             };
             std::vector<Caster> previouscasters, previousstaticcasters, currentcasters;
@@ -103,10 +112,10 @@ namespace renderer
                 const uint generation = raytracing::generation(), staticgeneration = raytracing::staticgeneration();
                 if(!compare || generation != previousscenegeneration)
                 {
-                    raytracing::visitresidentinstances([](uint id, uint mask, int posetime, const float *bounds, const float *transform,
-                                                           const void *mesh, void *)
+                    raytracing::visitresidentinstances([](uint id, uint mask, unsigned long long signature, const float *bounds,
+                                                           const float *transform, void *)
                     {
-                        Caster caster = { id, mask, uint(posetime), vec(bounds), vec(bounds + 3), mesh };
+                        Caster caster = { id, mask, signature, vec(bounds), vec(bounds + 3) };
                         memcpy(caster.transform, transform, sizeof(caster.transform));
                         currentcasters.push_back(caster);
                     }, nullptr);
@@ -239,7 +248,11 @@ namespace renderer
                     buffers[i] = attachments[i];
                     if(!history[i][0])
                     {
-                        if(i == GEOMETRY_HISTORY) allocatetextures(i, extendedgeometry ? GL_RG32F : GL_R32F, extendedgeometry ? GL_RG : GL_RED);
+                        if(i == GEOMETRY_HISTORY)
+                        {
+                            const GLenum channels = geometryformat == GL_RGBA32F ? GL_RGBA : geometryformat == GL_RG32F ? GL_RG : GL_RED;
+                            allocatetextures(i, geometryformat, channels);
+                        }
                         else allocatetextures(i, GL_RGBA32F, GL_RGBA);
                     }
                     complete &= history[i][0] && history[i][1];
@@ -314,7 +327,7 @@ namespace renderer
                 history[i][0] = history[i][1] = 0;
             }
             width = height = side = valid = failed = 0;
-            extendedgeometry = false;
+            geometryformat = 0;
             if(changebuffer) glDeleteBuffers_(1, &changebuffer);
             changebuffer = 0;
             changecapacity = 0;
@@ -336,8 +349,9 @@ namespace renderer
         VARFP(lightingtemporalframes, 1, 32, 255, invalidatelightinghistory(TEMPORAL_DIRECT));
         VARFP(skylightingtemporalframes, 1, 64, 255, invalidatelightinghistory(TEMPORAL_SKY));
         VARFP(lightingtemporalvalidation, 0, 1, 1, invalidatelightinghistory());
-        VAR(lightingtemporaldebug, 0, 0, 5);
+        VAR(lightingtemporaldebug, 0, 0, 9);
         VAR(lightingtemporalsignal, 0, 0, 1);
+        VAR(lightingtemporalreason, 0, 0, 15);
         extern int lightingsky;
 
         void invalidatelegacyhistory(int signals)
@@ -395,6 +409,21 @@ namespace renderer
             return shader != nullshader ? shader : nullptr;
         }
 
+        void capturetemporalview()
+        {
+            currentview.projection = projmatrix;
+            currentview.unjittered = nojittermatrix;
+            currentview.rotation = cammatrix;
+            currentview.rotation.d = vec4(0, 0, 0, 1);
+            currentview.viewprojection = camprojmatrix;
+            currentview.world = linearworldmatrix;
+            currentview.camera = camera1->o;
+            currentview.jitter = vec2(0.5f*(nojittermatrix.c.x - projmatrix.c.x), 0.5f*(nojittermatrix.c.y - projmatrix.c.y));
+            // Cube's perspective projection has clip.w = -eye.z.
+            currentview.ray = vec4(2.0f/(vieww*projmatrix.a.x), 2.0f/(viewh*projmatrix.b.y),
+                                   (projmatrix.c.x - 1.0f)/projmatrix.a.x, (projmatrix.c.y - 1.0f)/projmatrix.b.y);
+        }
+
         TemporalOutput reconstructlighting(Shader &program, int samples, int signals, const Shader *visibility, bool offsetreceiver)
         {
             if(width != vieww || height != viewh)
@@ -403,11 +432,11 @@ namespace renderer
                 width = vieww;
                 height = viewh;
             }
-            const bool geometrymetadata = lightingtemporalvalidation || lightingtemporaldebug;
-            if(extendedgeometry != geometrymetadata)
+            const GLenum format = lightingtemporaldebug ? GL_RGBA32F : lightingtemporalvalidation ? GL_RG32F : GL_R32F;
+            if(geometryformat != format)
             {
                 if(history[GEOMETRY_HISTORY][0]) releasehistorytextures(GEOMETRY_HISTORY);
-                extendedgeometry = geometrymetadata;
+                geometryformat = format;
                 failed = 0;
                 invalidatelightinghistory();
             }
@@ -418,7 +447,7 @@ namespace renderer
             }
             const HistoryLayout current = { samples, gdepthformat, tqaa, visibility, offsetreceiver,
                                             nearplane, float(farplane), pbrroughnessscale, pbrspecularscale };
-            if(!(current == previouslayout) || (valid && camera1->o.dist(previouscamera) > 64.0f)) invalidatelightinghistory();
+            if(!(current == previouslayout) || (valid && currentview.camera.dist(previousview.camera) > 64.0f)) invalidatelightinghistory();
             valid &= signals;
 
             GLint previousfbo;
@@ -428,7 +457,7 @@ namespace renderer
                 cleanuptemporal();
                 width = vieww;
                 height = viewh;
-                extendedgeometry = geometrymetadata;
+                geometryformat = format;
                 failed = signals;
                 conoutf(CON_WARN, "Physical lighting could not allocate temporal history. Using raw signals.");
                 return {};
@@ -436,7 +465,6 @@ namespace renderer
 
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, historyfbos[side]);
             const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
-            const vec2 jitter(0.5f*(nojittermatrix.c.x - projmatrix.c.x), 0.5f*(nojittermatrix.c.y - projmatrix.c.y));
             {
                 profiling::Scope timer(profiling::PHYSICAL_TEMPORAL);
                 ChangeBinding changed;
@@ -464,7 +492,7 @@ namespace renderer
                 program.set();
                 LOCALPARAMI(physicalTemporalSettings, signals, valid, lightingtemporalframes, skylightingtemporalframes);
                 LOCALPARAMI(physicalTemporalSamples, samples);
-                LOCALPARAM(physicalCurrentWorld, linearworldmatrix);
+                LOCALPARAM(physicalCurrentWorld, currentview.world);
                 if(lightingtemporalvalidation)
                 {
                     const LightStorage storage = lightstorage();
@@ -474,12 +502,37 @@ namespace renderer
                     LOCALPARAMI(physicalTemporalSun, visibility && storage.sunactive ? storage.sunslot : -1);
                     LOCALPARAMI(physicalTemporalTrace, visibility != nullptr);
                     LOCALPARAMF(physicalTemporalSkyFrames, temporalskyframes());
-                    LOCALPARAM(physicalTemporalJitterDelta, vec2(previousjitter).sub(jitter));
+                    LOCALPARAM(physicalCurrentRay, currentview.ray);
                 }
                 if(valid)
                 {
-                    LOCALPARAM(physicalPreviousProjection, previousprojection);
-                    LOCALPARAM(physicalPreviousWorld, previousworld);
+                    LOCALPARAM(physicalTemporalJitterDelta, vec2(previousview.jitter).sub(currentview.jitter));
+                    if(lightingtemporalvalidation)
+                    {
+                        const bool samerotation = samematrix(currentview.rotation, previousview.rotation);
+                        // Relative translation avoids projecting a large world origin back out of a nearby receiver.
+                        const vec offset = vec(currentview.camera).sub(previousview.camera);
+                        matrix4 topreviouseye;
+                        if(samerotation) topreviouseye.identity();
+                        else
+                        {
+                            matrix4 fromcurrenteye;
+                            fromcurrenteye.transpose(currentview.rotation);
+                            topreviouseye.muld(previousview.rotation, fromcurrenteye);
+                        }
+                        topreviouseye.d = vec4(previousview.rotation.transform<vec>(offset), 1.0f);
+                        LOCALPARAM(physicalToPreviousEye, topreviouseye);
+                        LOCALPARAM(physicalPreviousRotation, previousview.rotation);
+                        LOCALPARAM(physicalPreviousRay, previousview.ray);
+                        LOCALPARAM(physicalPreviousProjection, previousview.projection);
+                        LOCALPARAMI(physicalStationaryView, samerotation && offset.iszero() &&
+                                                           samematrix(currentview.unjittered, previousview.unjittered));
+                    }
+                    else
+                    {
+                        LOCALPARAM(physicalPreviousProjection, previousview.viewprojection);
+                        LOCALPARAM(physicalPreviousWorld, previousview.world);
+                    }
                 }
                 screenquad();
             }
@@ -487,10 +540,7 @@ namespace renderer
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previousfbo);
             const TemporalOutput output = { signals & TEMPORAL_DIRECT ? history[DIRECT_HISTORY][side] : 0,
                                             signals & TEMPORAL_SKY ? history[SKY_HISTORY][side] : 0, history[GEOMETRY_HISTORY][side] };
-            previouscamera = camera1->o;
-            previousjitter = jitter;
-            previousprojection = camprojmatrix;
-            previousworld = linearworldmatrix;
+            previousview = currentview;
             previouslayout = current;
             valid = signals;
             side ^= 1;

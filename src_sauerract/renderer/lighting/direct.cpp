@@ -126,7 +126,7 @@ namespace renderer
                         LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
                         LOCALPARAMI(physicalFullbright, editmode && fullbright);
                         if(lightingtemporaldebug)
-                            LOCALPARAMI(physicalTemporalDebug, lightingtemporaldebug, lightingtemporalsignal);
+                            LOCALPARAMI(physicalTemporalDebug, lightingtemporaldebug, lightingtemporalsignal, lightingtemporalreason);
                     }
                     if(temporal && lightingtemporaldebug) screenquad();
                     else drawopaquesamples(layout, samplecount);

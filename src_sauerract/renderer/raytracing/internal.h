@@ -133,6 +133,7 @@ namespace renderer
             Scene geometry;
             vec lo, hi;
             int posetime = 0;
+            uint64_t visibilitysignature = 0;
             double quality = 0;
             uint owneroffset = 0, mask = 0;
         };

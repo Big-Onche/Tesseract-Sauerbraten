@@ -71,8 +71,8 @@ namespace renderer
         void bindscene(int scenelocation = -1);
         void scenebounds(vec &lo, vec &hi);
         // World-space bounds and identity of the instances in the published GPU scene.
-        using ResidentInstanceVisitor = void (*)(unsigned int id, unsigned int mask, int posetime, const float *bounds,
-                                                 const float *transform, const void *mesh, void *context);
+        using ResidentInstanceVisitor = void (*)(unsigned int id, unsigned int mask, unsigned long long signature, const float *bounds,
+                                                 const float *transform, void *context);
         void visitresidentinstances(ResidentInstanceVisitor visit, void *context);
         unsigned int staticgeneration();
         using StaticCasterVisitor = void (*)(unsigned int id, unsigned int mask, unsigned int revision,

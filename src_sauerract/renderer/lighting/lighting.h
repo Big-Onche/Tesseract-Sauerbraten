@@ -71,7 +71,9 @@ namespace renderer
         bool setupsignals(int samples, bool split);
         void cleanupsignals();
         int temporalrequests();
+        void capturetemporalview();
         extern int lightingtemporalvalidation, lightingtemporaldebug, lightingtemporalsignal;
+        extern int lightingtemporalreason;
         void snapshottemporallights();
         void collecttemporallights(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount);
         float temporalskyframes();

@@ -51,10 +51,43 @@ namespace renderer
             if(!scene.source.empty()) extractmesh(scene);
             if(scene.triangles.empty()) return;
             mesh.lo = mesh.hi = scene.triangles.front().a;
+            // A new pose publication can contain exactly the same shadow geometry.
+            uint64_t signature = 14695981039346656037ull;
+            const auto appendword = [&](uint word)
+            {
+                signature = (signature ^ word)*1099511628211ull;
+            };
+            const auto appendcoordinate = [&](float coordinate)
+            {
+                uint bits = 0;
+                if(coordinate != 0.0f) memcpy(&bits, &coordinate, sizeof(bits));
+                appendword(bits);
+            };
             for(const Triangle &t : scene.triangles)
             {
                 mesh.lo.min(t.a).min(t.b).min(t.c);
                 mesh.hi.max(t.a).max(t.b).max(t.c);
+            }
+            // Static world changes already have chunk revisions. Only resident instance meshes need a signature.
+            if(!(mesh.mask & (WORLD | STATIC_MODEL)))
+            {
+                for(const Triangle &t : scene.triangles)
+                {
+                    for(const vec *point : { &t.a, &t.b, &t.c })
+                        for(float coordinate : point->v) appendcoordinate(coordinate);
+                    appendword(t.surface);
+                    appendword(t.surfacedata);
+                }
+                for(const Shading &shading : scene.shading)
+                {
+                    appendword(shading.material);
+                    for(const vec2 &uv : shading.uv)
+                    {
+                        appendcoordinate(uv.x);
+                        appendcoordinate(uv.y);
+                    }
+                }
+                mesh.visibilitysignature = signature;
             }
             update.extractionms += milliseconds(start);
 

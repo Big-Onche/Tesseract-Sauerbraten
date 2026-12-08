@@ -5522,6 +5522,8 @@ void preparegbuffer(bool depthclear)
     screenmatrix.setscale(0.5f*vieww, 0.5f*viewh, 0.5f);
     screenmatrix.muld(camprojmatrix);
 
+    if(renderer::lighting::physical()) renderer::lighting::capturetemporalview();
+
     GLOBALPARAMF(viewsize, vieww, viewh, 1.0f/vieww, 1.0f/viewh);
     GLOBALPARAM(radialfogscale, curradialfog);
     GLOBALPARAMF(gdepthscale, eyematrix.d.z, eyematrix.c.w, eyematrix.d.w);
