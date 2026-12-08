@@ -131,6 +131,9 @@ namespace renderer
                 {
                     Scene &fragment = part.mesh->geometry;
                     extractmesh(fragment);
+                    part.lo = vec(FLT_MAX);
+                    part.hi = vec(-FLT_MAX);
+                    part.revision = update.generation;
                     for(Triangle &t : fragment.triangles)
                     {
                         if(mask == STATIC_MODEL)
@@ -139,6 +142,8 @@ namespace renderer
                             t.b.rotate_around_z(part.cosine, part.sine).add(part.origin);
                             t.c.rotate_around_z(part.cosine, part.sine).add(part.origin);
                         }
+                        part.lo.min(t.a).min(t.b).min(t.c);
+                        part.hi.max(t.a).max(t.b).max(t.c);
                         t.owner = owner;
                         scene.triangles.push_back(t);
                     }

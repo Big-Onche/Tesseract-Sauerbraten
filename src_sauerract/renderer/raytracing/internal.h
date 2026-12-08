@@ -144,6 +144,8 @@ namespace renderer
             uint id = 0, first = 0, count = 0;
             std::string modelname;
             vec origin = vec(0, 0, 0);
+            vec lo = vec(0), hi = vec(0);
+            uint revision = 0;
             float cosine = 1, sine = 0;
         };
 

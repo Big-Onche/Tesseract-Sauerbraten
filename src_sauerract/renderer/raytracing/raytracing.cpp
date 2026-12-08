@@ -16,7 +16,7 @@ namespace renderer
 
         static Storage world;
         static int consumers;
-        static uint revision, requested = 1, submitted;
+        static uint revision, staticrevision, requested = 1, submitted;
         static uint geometryrevision, surfacerevision, modelrevision, mapmodelrevision;
         static int editmillis, retrymillis;
         static bool uploadfailed;
@@ -264,6 +264,31 @@ namespace renderer
             return a.mesh == b.mesh && a.id == b.id && a.mask == b.mask && !memcmp(a.forward, b.forward, sizeof(a.forward));
         }
 
+        void visitresidentinstances(ResidentInstanceVisitor visit, void *context)
+        {
+            for(size_t i = 0; i < residentinstances.size(); ++i)
+            {
+                const Instance &instance = residentinstances[i];
+                visit(instance.id, instance.mask, instance.mesh->posetime, toplevel.bounds[i].data(), instance.forward, instance.mesh, context);
+            }
+        }
+
+        unsigned int staticgeneration()
+        {
+            return staticrevision;
+        }
+
+        void visitstaticcasters(StaticCasterVisitor visit, void *context)
+        {
+            if(!published || !published->staticworld) return;
+            const auto emit = [&](const Chunk &part, uint mask)
+            {
+                if(part.count) visit(part.id, mask, part.revision, part.lo, part.hi, context);
+            };
+            for(const auto &entry : published->chunks) emit(entry.second, WORLD);
+            for(const auto &entry : published->staticmodels) emit(entry.second, STATIC_MODEL);
+        }
+
         static bool publish(Update &scene, bool built)
         {
             snapshotinstances(scene, false);
@@ -307,8 +332,9 @@ namespace renderer
             if(built) setsurfacematerials(scene.materials);
             if(staticchanged)
             {
+                ++staticrevision;
                 invalidatereflectionhistory();
-                lighting::invalidatelightinghistory();
+                lighting::invalidatelegacyhistory();
             }
             if(!++revision) ++revision;
             double uploadms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();

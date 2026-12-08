@@ -70,6 +70,14 @@ namespace renderer
         // The caller supplies the compute program and manages bindings and synchronization.
         void bindscene(int scenelocation = -1);
         void scenebounds(vec &lo, vec &hi);
+        // World-space bounds and identity of the instances in the published GPU scene.
+        using ResidentInstanceVisitor = void (*)(unsigned int id, unsigned int mask, int posetime, const float *bounds,
+                                                 const float *transform, const void *mesh, void *context);
+        void visitresidentinstances(ResidentInstanceVisitor visit, void *context);
+        unsigned int staticgeneration();
+        using StaticCasterVisitor = void (*)(unsigned int id, unsigned int mask, unsigned int revision,
+                                             const vec &lo, const vec &hi, void *context);
+        void visitstaticcasters(StaticCasterVisitor visit, void *context);
         void dispatchindirect(unsigned int offset = 0, int scenelocation = -1);
 
         enum MaterialTextures { ALL_MATERIAL_TEXTURES, REFLECTION_MATERIAL_TEXTURES };

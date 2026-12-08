@@ -1,5 +1,6 @@
 #include "../../engine/engine.h"
 #include "../profiler.h"
+#include "../raytracing/raytracing.h"
 #include "lighting.h"
 
 #include <memory>
@@ -57,12 +58,14 @@ namespace renderer
                 std::vector<Alias> aliases;
                 size_t capacity = 0;
                 int resolution = 0;
-                uint32_t revision = 0, updates = 0;
+                uint32_t revision = 0, updates = 0, atmosphererevision = 0;
                 bool enabled = false, sourcechecked = false, explicitHDR = false, backdrop = false;
                 string hdr = {};
                 bvec tintbytes = bvec(0, 0, 0);
                 vec tint = vec(0), chroma = vec(0), solar = vec(0), radiancepeak = vec(0);
                 float intensity = 0, solarcos = 1, constant = 0;
+                vec atmospheredirection = vec(0);
+                float temporalrotation = 0, temporalframes = 255;
             } sky;
 
             float linear(float s)
@@ -379,6 +382,26 @@ namespace renderer
             const bool atmosphere = !lightingskyconstant && !sky.explicitHDR && hasatmospherelighting();
             const bool directionalchange = sourcechanged || sky.chroma != chroma || sky.constant != lightingskyconstant ||
                                            (sky.atmosphere != 0) != atmosphere;
+            if(lightingtemporalvalidation)
+            {
+                const uint revision = atmosphere ? atmospherelightingrevision() : 0;
+                if(revision != sky.atmosphererevision) invalidatelightinghistory(TEMPORAL_SKY);
+                sky.atmosphererevision = revision;
+                const float rotation = getskyboxrotation();
+                const vec direction = atmosphere ? getdirectionallightdir() : vec(0);
+                float angularchange = peak > 0 && !lightingskyconstant && !vec(sky.radiancepeak).iszero() ?
+                                      fabsf(remainderf(rotation - sky.temporalrotation, 2.0f*PI)) : 0;
+                if(atmosphere)
+                {
+                    // Chord length is well conditioned for small frame-to-frame rotations.
+                    const float chord = direction.dist(sky.atmospheredirection);
+                    angularchange = max(angularchange, 2.0f*asinf(min(1.0f, chord*0.5f)));
+                }
+                // Allow samples spanning about one degree under continuous rotation.
+                sky.temporalframes = clamp(RAD/max(angularchange, 1e-8f), 1.0f, 255.0f);
+                sky.temporalrotation = rotation;
+                sky.atmospheredirection = direction;
+            }
             sky.atmosphere = atmosphere ? prepareatmospherelighting() : 0;
             sky.constant = lightingskyconstant;
             if(directionalchange)
@@ -407,6 +430,19 @@ namespace renderer
                               sky.tint, sky.intensity);
             light.metadata[3] = sky.revision;
             return true;
+        }
+
+        float temporalskyframes()
+        {
+            return sky.temporalframes;
+        }
+
+        unsigned int temporalskyoccluders()
+        {
+            if(!lightingskyvisibility) return 0;
+            const uint statics = raytracing::WORLD | raytracing::STATIC_MODEL;
+            const uint dynamics = raytracing::DYNAMIC | raytracing::CHARACTER | raytracing::RAGDOLL | raytracing::BOUNCER;
+            return (lightingskymask & 1 ? statics : 0) | (lightingskymask & 2 ? dynamics : 0);
         }
 
         unsigned int skytexture()

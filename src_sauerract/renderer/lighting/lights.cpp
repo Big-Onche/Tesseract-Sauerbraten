@@ -399,6 +399,12 @@ namespace renderer
             return storage;
         }
 
+        void snapshottemporallights()
+        {
+            collecttemporallights(staticlights.records.data(), int(staticlights.records.size()),
+                                  dynamiclights.records.data(), int(dynamiclights.records.size()));
+        }
+
         void releaselightstorage()
         {
             staticlights.release();
@@ -423,13 +429,13 @@ namespace renderer
         void maplightschanged()
         {
             rescan = true;
-            invalidatelightinghistory(TEMPORAL_DIRECT);
+            invalidatelegacyhistory(TEMPORAL_DIRECT);
         }
 
         void maplightchanged(int entity, bool identitychanged)
         {
             if(entity < 0) return;
-            invalidatelightinghistory(TEMPORAL_DIRECT);
+            invalidatelegacyhistory(TEMPORAL_DIRECT);
             if(size_t(entity) >= maplights.size()) { rescan = true; return; }
             MapLight &entry = maplights[entity];
             if(identitychanged) entry.id = 0;

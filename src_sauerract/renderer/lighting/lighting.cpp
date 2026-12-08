@@ -11,11 +11,12 @@ namespace renderer
     {
         namespace
         {
-            bool mapready, requested, active, temporalprepared;
+            bool mapready, requested, active;
             DirectLayout layout, shadinglayout, capturelayout;
             VisibilityShader visibilityshader, diagnosticshader;
             Shader *baseshader, *captureshader, *directshader, *signaldisplay, *temporalshader;
-            Shader *temporalcompose, *temporalreconstruction;
+            Shader *temporalcompose, *temporalreconstruction, *temporaldiagnostic;
+            int temporalvariant = -1;
             int samplecount, temporalsignals;
             Uint64 initializationstart;
 
@@ -58,8 +59,8 @@ namespace renderer
                 visibilityshader = {};
                 diagnosticshader = {};
                 baseshader = captureshader = nullptr;
-                temporalcompose = temporalreconstruction = nullptr;
-                temporalprepared = false;
+                temporalcompose = temporalreconstruction = temporaldiagnostic = nullptr;
+                temporalvariant = -1;
                 signaldisplay = nullptr;
                 temporalshader = nullptr;
             }
@@ -102,7 +103,7 @@ namespace renderer
                 baseshader = loaddirectshader(current);
                 captureshader = nullptr;
                 capturelayout = {};
-                temporalprepared = false;
+                temporalvariant = -1;
             }
             layout = shadinglayout = current;
             requested = true;
@@ -131,13 +132,16 @@ namespace renderer
             const int signals = lightingdebug ? 0 : temporalrequests();
             if(maxdrawbufs >= 3 && (lightingdebug || signals))
             {
-                if(signals && !temporalprepared)
+                const int variant = lightingtemporalvalidation + 2*int(lightingtemporaldebug != 0);
+                if(signals && temporalvariant != variant)
                 {
                     temporalcompose = loadsignalcompositor(layout, 0);
-                    temporalreconstruction = loadtemporalshader(layout);
-                    temporalprepared = true;
+                    temporalreconstruction = loadtemporalshader(layout, lightingtemporaldebug != 0);
+                    temporaldiagnostic = lightingtemporaldebug ? loadtemporaldebugshader() : nullptr;
+                    temporalvariant = variant;
                 }
-                Shader *compositor = lightingdebug ? loadsignalcompositor(layout, lightingdebug) : temporalcompose;
+                Shader *compositor = lightingdebug ? loadsignalcompositor(layout, lightingdebug) :
+                                     lightingtemporaldebug ? temporaldiagnostic : temporalcompose;
                 Shader *reconstruction = signals ? temporalreconstruction : nullptr;
                 if(compositor && (lightingdebug || reconstruction))
                 {

@@ -114,8 +114,9 @@ namespace renderer
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
                 {
-                    const GLuint results[] = { history.direct, history.sky };
-                    const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, temporal ? 2 : 0, results);
+                    const bool debug = temporal && lightingtemporaldebug;
+                    const GLuint results[] = { history.direct, history.sky, history.geometry };
+                    const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, debug ? 3 : temporal ? 2 : 0, results);
                     profiling::Scope timer(temporal ? profiling::PHYSICAL_TEMPORAL_COMPOSITE : profiling::PHYSICAL_SIGNAL_DEBUG);
                     program.set();
                     if(temporal)
@@ -124,8 +125,11 @@ namespace renderer
                         LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
                         LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
                         LOCALPARAMI(physicalFullbright, editmode && fullbright);
+                        if(lightingtemporaldebug)
+                            LOCALPARAMI(physicalTemporalDebug, lightingtemporaldebug, lightingtemporalsignal);
                     }
-                    drawopaquesamples(layout, samplecount);
+                    if(temporal && lightingtemporaldebug) screenquad();
+                    else drawopaquesamples(layout, samplecount);
                 }
                 if(firstdraw) endshaderfirstdraw(program, firstdraw);
             }

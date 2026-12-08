@@ -1734,6 +1734,29 @@ bool hasatmospherelighting()
     return atmo && atmoalpha > 0.0f && (!haveskyfaces() || atmoalpha < 1.0f);
 }
 
+unsigned int atmospherelightingrevision()
+{
+    extern float hdrgamma;
+    const AtmosphereScattering air = getAtmosphereScattering();
+    const vec sun = getAtmosphereSunColor();
+    const float state[] = {
+        air.ground, air.top, air.inverseRayleigh, air.inverseMie, air.ozone, air.inverseOzone,
+        air.rayleigh.x, air.rayleigh.y, air.rayleigh.z, air.mie.x, air.mieExtinction.x,
+        air.ozoneExtinction.x, air.ozoneExtinction.y, air.ozoneExtinction.z,
+        atmomultiscatter, atmomieanisotropy, atmotwilightmie, atmotwilightrayleigh, atmotwilightantisolar, atmotwilightgrazing,
+        atmotwilightambient, atmobright, atmoalpha, float(atmoviewsteps), sun.x, sun.y, sun.z,
+        getdirectionallightvisibility(), hdrgamma, ldrscale
+    };
+    static float previous[sizeof(state)/sizeof(*state)];
+    static unsigned int revision = 0;
+    if(memcmp(previous, state, sizeof(state)))
+    {
+        memcpy(previous, state, sizeof(state));
+        ++revision;
+    }
+    return revision;
+}
+
 GLuint prepareatmospherelighting()
 {
     GLint active, texture, readFBO;

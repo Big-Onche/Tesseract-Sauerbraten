@@ -26,7 +26,7 @@ namespace renderer
         enum TemporalSignal { TEMPORAL_DIRECT = 1, TEMPORAL_SKY = 2, TEMPORAL_ALL = TEMPORAL_DIRECT | TEMPORAL_SKY };
         struct TemporalOutput
         {
-            unsigned int direct = 0, sky = 0;
+            unsigned int direct = 0, sky = 0, geometry = 0;
         };
 
         struct DirectLayout
@@ -65,12 +65,19 @@ namespace renderer
         Shader *loaddirectshader(const DirectLayout &layout);
         Shader *loadsamplingdebugshader(const DirectLayout &layout);
         Shader *loadsignalcompositor(const DirectLayout &layout, int debug);
-        Shader *loadtemporalshader(const DirectLayout &layout);
+        Shader *loadtemporalshader(const DirectLayout &layout, bool debug);
+        Shader *loadtemporaldebugshader();
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug = false);
         bool setupsignals(int samples, bool split);
         void cleanupsignals();
         int temporalrequests();
+        extern int lightingtemporalvalidation, lightingtemporaldebug, lightingtemporalsignal;
+        void snapshottemporallights();
+        void collecttemporallights(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount);
+        float temporalskyframes();
+        unsigned int temporalskyoccluders();
         void invalidatelightinghistory(int signals = TEMPORAL_ALL);
+        void invalidatelegacyhistory(int signals = TEMPORAL_ALL);
         void cleanuptemporal();
         TemporalOutput reconstructlighting(Shader &program, int samples, int signals, const Shader *visibility, bool offsetreceiver);
         bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
