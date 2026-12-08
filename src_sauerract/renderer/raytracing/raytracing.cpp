@@ -1,5 +1,6 @@
 #include "../../engine/engine.h"
 #include "internal.h"
+#include "../lighting/lighting.h"
 #include "../profiler.h"
 
 #include <algorithm>
@@ -304,7 +305,11 @@ namespace renderer
             toplevel = std::move(next);
             residentinstances = scene.instances;
             if(built) setsurfacematerials(scene.materials);
-            if(staticchanged) invalidatereflectionhistory();
+            if(staticchanged)
+            {
+                invalidatereflectionhistory();
+                lighting::invalidatelightinghistory();
+            }
             if(!++revision) ++revision;
             double uploadms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
             profileupdates(scene, built ? &scene : NULL, newroot, refit, tlasms, uploaded, uploadms);

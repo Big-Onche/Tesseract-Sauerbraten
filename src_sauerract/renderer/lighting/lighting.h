@@ -22,18 +22,35 @@ namespace renderer
         };
 
         enum SampleMode { SINGLE, RESOLVE, MASKED_SAMPLES, PER_SAMPLE, RESOLVE_MASKED_SIGNALS, RESOLVE_PER_SAMPLE_SIGNALS };
+        enum SignalCapture { NO_CAPTURE, DEBUG_CAPTURE, TEMPORAL_CAPTURE, CAPTURE_COUNT };
+        enum TemporalSignal { TEMPORAL_DIRECT = 1, TEMPORAL_SKY = 2, TEMPORAL_ALL = TEMPORAL_DIRECT | TEMPORAL_SKY };
+        struct TemporalOutput
+        {
+            unsigned int direct = 0, sky = 0;
+        };
 
         struct DirectLayout
         {
             SampleMode mode;
             int depthformat;
             bool packednormal;
-            bool signals = false, bluenoise = false;
+            SignalCapture capture = NO_CAPTURE;
+            bool bluenoise = false;
+
+            int traceshaderpass() const
+            {
+                return capture == TEMPORAL_CAPTURE ? 8 : capture == DEBUG_CAPTURE ? 0 : 6;
+            }
+
+            int capturesamples(int samples) const
+            {
+                return capture == TEMPORAL_CAPTURE && mode == RESOLVE ? 0 : samples;
+            }
 
             bool operator==(const DirectLayout &other) const
             {
                 return mode == other.mode && depthformat == other.depthformat && packednormal == other.packednormal &&
-                       signals == other.signals && bluenoise == other.bluenoise;
+                       capture == other.capture && bluenoise == other.bluenoise;
             }
         };
 
@@ -48,18 +65,24 @@ namespace renderer
         Shader *loaddirectshader(const DirectLayout &layout);
         Shader *loadsamplingdebugshader(const DirectLayout &layout);
         Shader *loadsignalcompositor(const DirectLayout &layout, int debug);
+        Shader *loadtemporalshader(const DirectLayout &layout);
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug = false);
-        bool setupsignals(int samples);
+        bool setupsignals(int samples, bool split);
         void cleanupsignals();
+        int temporalrequests();
+        void invalidatelightinghistory(int signals = TEMPORAL_ALL);
+        void cleanuptemporal();
+        TemporalOutput reconstructlighting(Shader &program, int samples, int signals, const Shader *visibility, bool offsetreceiver);
         bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
-                         const VisibilityShader &visibilityshader, Shader *compositor = nullptr, bool skydebug = false, bool diagnostic = false);
+                         const VisibilityShader &visibilityshader, Shader *compositor = nullptr, bool skydebug = false, bool diagnostic = false,
+                         Shader *temporal = nullptr, int temporalsignals = 0);
         extern int lightingsamplingdebug;
         unsigned int samplingtexture();
         struct SamplingBindings
         {
             SamplingBindings(unsigned int noise, int textureunit);
             ~SamplingBindings();
-            void bind() const;
+            void bind(int temporalsignals = 0) const;
             SamplingBindings(const SamplingBindings &) = delete;
             SamplingBindings &operator=(const SamplingBindings &) = delete;
 

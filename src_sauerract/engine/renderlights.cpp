@@ -972,6 +972,8 @@ static void cleanupreflectionreceivers();
 
 void cleanupgbuffer()
 {
+    renderer::lighting::cleanuptemporal();
+    renderer::lighting::cleanupsignals();
     cleanupreflectionreceivers();
     renderer::raytracing::cleanupreflections();
     renderer::particles::cleanuptransparency();

@@ -1114,6 +1114,7 @@ void entautoview(int *dir)
     entfocus(entgroup[s],
         v.add(e.o);
         renderer::raytracing::invalidatereflectionhistory();
+        renderer::lighting::invalidatelightinghistory();
         player->o = v;
         player->resetinterp();
     );

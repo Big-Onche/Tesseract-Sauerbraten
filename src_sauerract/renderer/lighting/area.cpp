@@ -5,7 +5,7 @@ namespace renderer
 {
     namespace lighting
     {
-        VARP(lightingarea, 0, 1, 1);
+        VARFP(lightingarea, 0, 1, 1, invalidatelightinghistory(TEMPORAL_DIRECT));
         VAR(lightingareadebug, 0, 0, 11);
 
         bool maparea(const extentity &light)

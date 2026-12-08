@@ -5,8 +5,8 @@ namespace renderer
 {
     namespace lighting
     {
-        VARP(lightingsun, 0, 1, 1);
-        FVARP(lightingsunangularradius, 0, 0.266f, 90);
+        VARFP(lightingsun, 0, 1, 1, invalidatelightinghistory(TEMPORAL_DIRECT));
+        FVARFP(lightingsunangularradius, 0, 0.266f, 90, invalidatelightinghistory(TEMPORAL_DIRECT));
         VAR(lightingsundebug, 0, 0, 9);
 
         bool mapsun(GPULight &sun)

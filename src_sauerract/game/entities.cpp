@@ -1,5 +1,6 @@
 #include "game.h"
 #ifndef STANDALONE
+#include "../renderer/lighting/lighting.h"
 #include "../renderer/raytracing/raytracing.h"
 #endif
 
@@ -220,7 +221,11 @@ namespace entities
     void teleporteffects(fpsent *d, int tp, int td, bool local)
     {
         fpsent *h = followingplayer(player1);
-        if(d == h) renderer::raytracing::invalidatereflectionhistory();
+        if(d == h)
+        {
+            renderer::raytracing::invalidatereflectionhistory();
+            renderer::lighting::invalidatelightinghistory();
+        }
         if(ents.inrange(tp) && ents[tp]->type == TELEPORT)
         {
             extentity &e = *ents[tp];

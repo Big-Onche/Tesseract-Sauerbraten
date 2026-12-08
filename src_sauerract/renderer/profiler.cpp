@@ -36,7 +36,8 @@ namespace renderer
                 "Lighting visibility AnyHit diagnostic", "Lighting visibility ClosestHit diagnostic",
                 "Legacy CSM", "Legacy Point Shadows (cubemaps)", "Legacy local shadows (points and spots)", "Legacy Spot Shadows",
                 "Physical signal capture", "Physical signal debug display", "Physical lighting diagnostic",
-                "Sky Distribution Build (CPU)", "Sky Resource Updates (CPU)", "Legacy Sky AO Update (CPU)"
+                "Sky Distribution Build (CPU)", "Sky Resource Updates (CPU)", "Legacy Sky AO Update (CPU)",
+                "Physical lighting trace + shading", "Physical lighting temporal reconstruction", "Physical lighting composition"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;

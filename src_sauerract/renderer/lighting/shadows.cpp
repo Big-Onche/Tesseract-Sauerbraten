@@ -19,8 +19,11 @@ namespace renderer
             };
 
             GLuint counters;
-            DirectLayout failedlayout;
-            unsigned int failedvariants[2][10][42][raytracing::MATERIAL_TEXTURE_UNITS + 1];
+            struct FailedShaders
+            {
+                DirectLayout layout;
+                unsigned int variants[2][10][42][raytracing::MATERIAL_TEXTURE_UNITS + 1];
+            } failedshaders[CAPTURE_COUNT];
             bool reportedopaque;
 
             void releasecounters()
@@ -32,15 +35,16 @@ namespace renderer
             Shader *loadvisibilityshader(const DirectLayout &layout, int flavor, int mode, int sundebug, int localdebug,
                                          bool hmmreceiver, int coverageSlots, bool skydebug, bool &pending)
             {
-                if(!(failedlayout == layout))
+                FailedShaders &failures = failedshaders[layout.capture];
+                if(!(failures.layout == layout))
                 {
-                    failedlayout = layout;
-                    memset(failedvariants, 0, sizeof(failedvariants));
+                    failures.layout = layout;
+                    memset(failures.variants, 0, sizeof(failures.variants));
                 }
                 const int variant = flavor + 5*mode + 20*int(skydebug);
-                unsigned int &failed = failedvariants[hmmreceiver][sundebug][localdebug + 10][coverageSlots];
+                unsigned int &failed = failures.variants[hmmreceiver][sundebug][localdebug + 10][coverageSlots];
                 if(failed & (1u << variant)) return nullptr;
-                const int pass = layout.signals || skydebug || mode || sundebug || localdebug ? 0 : 6;
+                const int pass = skydebug || mode || sundebug || localdebug ? 0 : layout.traceshaderpass();
                 defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat,
                                 int(layout.packednormal), variant, sundebug, coverageSlots, localdebug, pass, int(layout.bluenoise),
                                 hmmreceiver ? "_hmm" : "");
@@ -63,7 +67,7 @@ namespace renderer
         {
             updatevisibility(false);
             releasecounters();
-            memset(failedvariants, 0, sizeof(failedvariants));
+            for(FailedShaders &failures : failedshaders) memset(failures.variants, 0, sizeof(failures.variants));
             reportedopaque = false;
         }
 

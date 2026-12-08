@@ -1,4 +1,5 @@
 #include "game.h"
+#include "../renderer/lighting/lighting.h"
 #include "../renderer/raytracing/raytracing.h"
 
 namespace sound { extern int soundairattenuation; }
@@ -141,7 +142,11 @@ namespace game
         fpsent *target = followingplayer();
         static int previousfollow = -1;
         const int currentfollow = target ? target->clientnum : -1;
-        if(currentfollow != previousfollow) renderer::raytracing::invalidatereflectionhistory();
+        if(currentfollow != previousfollow)
+        {
+            renderer::raytracing::invalidatereflectionhistory();
+            renderer::lighting::invalidatelightinghistory();
+        }
         previousfollow = currentfollow;
         if(target)
         {
@@ -337,7 +342,11 @@ namespace game
 
     void spawnplayer(fpsent *d)   // place at random spawn
     {
-        if(d == followingplayer(player1)) renderer::raytracing::invalidatereflectionhistory();
+        if(d == followingplayer(player1))
+        {
+            renderer::raytracing::invalidatereflectionhistory();
+            renderer::lighting::invalidatelightinghistory();
+        }
         pickgamespawn(d);
         spawnstate(d);
         if(d==player1)

@@ -858,6 +858,9 @@
     <ClCompile Include="..\renderer\lighting\direct.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="..\renderer\lighting\temporal.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="..\renderer\lighting\sampling.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

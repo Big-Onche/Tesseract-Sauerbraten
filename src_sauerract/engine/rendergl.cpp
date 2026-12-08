@@ -1695,7 +1695,11 @@ void recomputecamera()
         }
     }
 
-    if(camera1 != previouscamera || detachedcamera != previouslydetached) renderer::raytracing::invalidatereflectionhistory();
+    if(camera1 != previouscamera || detachedcamera != previouslydetached)
+    {
+        renderer::raytracing::invalidatereflectionhistory();
+        renderer::lighting::invalidatelightinghistory();
+    }
     setviewcell(camera1->o);
 }
 
@@ -3102,6 +3106,7 @@ void gl_drawframe()
     if(mainmenu)
     {
         renderer::raytracing::invalidatereflectionhistory();
+        renderer::lighting::invalidatelightinghistory();
         gl_drawmainmenu();
     }
     else gl_drawview();

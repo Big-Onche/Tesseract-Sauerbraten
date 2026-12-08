@@ -423,11 +423,13 @@ namespace renderer
         void maplightschanged()
         {
             rescan = true;
+            invalidatelightinghistory(TEMPORAL_DIRECT);
         }
 
         void maplightchanged(int entity, bool identitychanged)
         {
             if(entity < 0) return;
+            invalidatelightinghistory(TEMPORAL_DIRECT);
             if(size_t(entity) >= maplights.size()) { rescan = true; return; }
             MapLight &entry = maplights[entity];
             if(identitychanged) entry.id = 0;

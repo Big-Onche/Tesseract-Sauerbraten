@@ -1,4 +1,5 @@
 #include "game.h"
+#include "../renderer/lighting/lighting.h"
 #include "../renderer/raytracing/raytracing.h"
 
 namespace game
@@ -2149,6 +2150,7 @@ namespace game
             fpsent *d = getclient(i);
             if(!d || d==player1) return;
             renderer::raytracing::invalidatereflectionhistory();
+            renderer::lighting::invalidatelightinghistory();
             player1->o = d->o;
             vec dir;
             vecfromyawpitch(player1->yaw, player1->pitch, 1, 0, dir);
@@ -2162,6 +2164,7 @@ namespace game
     {
         if(player1->state!=CS_EDITING) return;
         renderer::raytracing::invalidatereflectionhistory();
+        renderer::lighting::invalidatelightinghistory();
         player1->o = getselpos();
         vec dir;
         vecfromyawpitch(player1->yaw, player1->pitch, 1, 0, dir);

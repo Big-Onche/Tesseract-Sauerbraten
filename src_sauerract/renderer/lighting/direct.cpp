@@ -14,6 +14,7 @@ namespace renderer
             const GLenum signalattachments[SIGNAL_COUNT] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
             GLuint signalfbo, signaltextures[SIGNAL_COUNT];
             int signalwidth, signalheight, signalsamples;
+            bool signalsplit;
 
             struct ScopedLightBindings
             {
@@ -75,32 +76,56 @@ namespace renderer
                 else screenquad();
             }
 
-            void displaysignals(Shader &program, DirectLayout layout, int samplecount, GLenum target)
+            struct ScopedSignalTextures
+            {
+                GLenum target;
+                int first, count;
+                GLint textures[SIGNAL_COUNT], samplers[SIGNAL_COUNT];
+
+                ScopedSignalTextures(GLenum target, int first, int count, const GLuint *signals) : target(target), first(first), count(count)
+                {
+                    const GLenum binding = target == GL_TEXTURE_RECTANGLE ? GL_TEXTURE_BINDING_RECTANGLE : GL_TEXTURE_BINDING_2D_MULTISAMPLE;
+                    loopi(count)
+                    {
+                        glActiveTexture_(GL_TEXTURE0 + first + i);
+                        glGetIntegerv(binding, &textures[i]);
+                        glGetIntegeri_v_(GL_SAMPLER_BINDING, first + i, &samplers[i]);
+                        glBindSampler_(first + i, 0);
+                        glBindTexture(target, signals[i]);
+                    }
+                    glActiveTexture_(GL_TEXTURE0);
+                }
+
+                ~ScopedSignalTextures()
+                {
+                    loopi(count)
+                    {
+                        glActiveTexture_(GL_TEXTURE0 + first + i);
+                        glBindTexture(target, textures[i]);
+                        glBindSampler_(first + i, samplers[i]);
+                    }
+                    glActiveTexture_(GL_TEXTURE0);
+                }
+            };
+
+            void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, const TemporalOutput &history,
+                                GLuint reflections)
             {
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
                 {
-                    profiling::Scope timer(profiling::PHYSICAL_SIGNAL_DEBUG);
-                    const GLenum binding = samplecount ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE;
-                    GLint textures[SIGNAL_COUNT], samplers[SIGNAL_COUNT];
-                    loopi(SIGNAL_COUNT)
-                    {
-                        glActiveTexture_(GL_TEXTURE5 + i);
-                        glGetIntegerv(binding, &textures[i]);
-                        glGetIntegeri_v_(GL_SAMPLER_BINDING, 5 + i, &samplers[i]);
-                        glBindSampler_(5 + i, 0);
-                        glBindTexture(target, signaltextures[i]);
-                    }
-                    glActiveTexture_(GL_TEXTURE0);
+                    const GLuint results[] = { history.direct, history.sky };
+                    const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, temporal ? 2 : 0, results);
+                    profiling::Scope timer(temporal ? profiling::PHYSICAL_TEMPORAL_COMPOSITE : profiling::PHYSICAL_SIGNAL_DEBUG);
                     program.set();
-                    drawopaquesamples(layout, samplecount);
-                    loopi(SIGNAL_COUNT)
+                    if(temporal)
                     {
-                        glActiveTexture_(GL_TEXTURE5 + i);
-                        glBindTexture(target, textures[i]);
-                        glBindSampler_(5 + i, samplers[i]);
+                        LOCALPARAMI(physicalTemporalSignals, (history.direct ? TEMPORAL_DIRECT : 0) | (history.sky ? TEMPORAL_SKY : 0));
+                        LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
+                        LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
+                        LOCALPARAMI(physicalFullbright, editmode && fullbright);
                     }
-                    glActiveTexture_(GL_TEXTURE0);
+                    drawopaquesamples(layout, samplecount);
                 }
                 if(firstdraw) endshaderfirstdraw(program, firstdraw);
             }
@@ -108,21 +133,25 @@ namespace renderer
 
         void cleanupsignals()
         {
-            if(signalfbo) glDeleteFramebuffers_(1, &signalfbo);
-            glDeleteTextures(SIGNAL_COUNT, signaltextures);
+            if(signalfbo)
+            {
+                glDeleteFramebuffers_(1, &signalfbo);
+                glDeleteTextures(SIGNAL_COUNT, signaltextures);
+            }
             signalfbo = 0;
             memset(signaltextures, 0, sizeof(signaltextures));
             signalwidth = signalheight = signalsamples = 0;
         }
 
-        bool setupsignals(int samples)
+        bool setupsignals(int samples, bool split)
         {
             if(!glDrawBuffers_ || (samples && !glTexImage2DMultisample_)) return false;
-            if(signalwidth == vieww && signalheight == viewh && signalsamples == samples) return signalfbo != 0;
+            if(signalwidth == vieww && signalheight == viewh && signalsamples == samples && signalsplit == split) return signalfbo != 0;
             cleanupsignals();
             signalwidth = vieww;
             signalheight = viewh;
             signalsamples = samples;
+            signalsplit = split;
 
             const GLenum target = samples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
             GLint previousfbo, previoustexture;
@@ -131,23 +160,27 @@ namespace renderer
             glGenFramebuffers_(1, &signalfbo);
             if(!signalfbo) return false;
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, signalfbo);
-            glGenTextures(SIGNAL_COUNT, signaltextures);
             loopi(SIGNAL_COUNT)
             {
+                if(!split && i == DIRECT_SPECULAR) continue;
+                glGenTextures(1, &signaltextures[i]);
                 glBindTexture(target, signaltextures[i]);
                 // Raw, unscaled HDR can exceed the range of half floats before fog and the final HDR clamp.
-                if(samples) glTexImage2DMultisample_(target, samples, GL_RGBA32F, signalwidth, signalheight, GL_TRUE);
+                const bool skytail = !split && i == SKY_DIFFUSE;
+                const GLenum format = skytail ? GL_RG32F : GL_RGBA32F;
+                if(samples) glTexImage2DMultisample_(target, samples, format, signalwidth, signalheight, GL_TRUE);
                 else
                 {
-                    glTexImage2D(target, 0, GL_RGBA32F, signalwidth, signalheight, 0, GL_RGBA, GL_FLOAT, nullptr);
+                    glTexImage2D(target, 0, format, signalwidth, signalheight, 0, skytail ? GL_RG : GL_RGBA, GL_FLOAT, nullptr);
                     glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
                     glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
                     glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                     glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 }
-                glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, signalattachments[i], target, signaltextures[i], 0);
+                const GLenum attachment = skytail ? GL_COLOR_ATTACHMENT1 : signalattachments[i];
+                glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, attachment, target, signaltextures[i], 0);
             }
-            glDrawBuffers_(SIGNAL_COUNT, signalattachments);
+            glDrawBuffers_(split ? SIGNAL_COUNT : 2, signalattachments);
             GLint allocatedsamples = 0;
             if(samples) glGetTexLevelParameteriv(target, 0, GL_TEXTURE_SAMPLES, &allocatedsamples);
             const bool complete = allocatedsamples == samples && glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
@@ -159,7 +192,7 @@ namespace renderer
             glDeleteTextures(SIGNAL_COUNT, signaltextures);
             signalfbo = 0;
             memset(signaltextures, 0, sizeof(signaltextures));
-            conoutf(CON_WARN, "Physical lighting could not allocate its debug signals. Using the fused lighting pass.");
+            conoutf(CON_WARN, "Physical lighting could not allocate its lighting signals. Using the fused lighting pass.");
             return false;
         }
 
@@ -174,7 +207,7 @@ namespace renderer
             GLint blocks, units;
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
             glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
-            if(hwtexunits < (layout.signals ? 8 : 5 + int(layout.bluenoise)) || units < (layout.signals ? 8 : 6 + int(layout.bluenoise)) ||
+            if(hwtexunits < (layout.capture ? 8 : 5 + int(layout.bluenoise)) || units < (layout.capture ? 8 : 6 + int(layout.bluenoise)) ||
                blocks < 4 || (layout.mode != SINGLE && !hasTMS) ||
                ((layout.mode == MASKED_SAMPLES || layout.mode == RESOLVE_MASKED_SIGNALS) && !glSampleMaski_))
             {
@@ -182,7 +215,7 @@ namespace renderer
                 return NULL;
             }
 
-            const int pass = layout.signals ? 0 : 6;
+            const int pass = layout.traceshaderpass();
             defformatstring(name, "physicallighting_%d_%d_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal), pass,
                             int(layout.bluenoise));
             const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d %d";
@@ -205,16 +238,18 @@ namespace renderer
         {
             defformatstring(name, "physicallighting_compose_%d_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal), debug);
             const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d 0";
-            Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), 2 + debug);
+            Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), debug ? 2 + debug : 7);
             if(shader && shader != nullshader) return shader;
             return nullptr;
         }
 
         bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
-                         const VisibilityShader &visibilityshader, Shader *compositor, bool skydebug, bool diagnostic)
+                         const VisibilityShader &visibilityshader, Shader *compositor, bool skydebug, bool diagnostic,
+                         Shader *temporal, int temporalsignals)
         {
             const GLenum target = samplecount ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
-            const GLuint reflections = !layout.signals && !diagnostic ? raytracing::reflectiontexture() : 0;
+            const bool capture = layout.capture != NO_CAPTURE;
+            const GLuint reflections = layout.capture != DEBUG_CAPTURE && !diagnostic ? raytracing::reflectiontexture() : 0;
             const LightStorage storage = lightstorage();
             const ScopedLightBindings bindings(storage);
             const bool fullbrightview = editmode && fullbright;
@@ -223,9 +258,11 @@ namespace renderer
             const bool usevisibility = visibility.shader != nullptr;
             if(diagnostic && visibilityshader.shader && !usevisibility) return false;
             const bool evaluatesky = skyactive() && (!diagnostic || skydebug);
+            if(!evaluatesky) temporalsignals &= ~TEMPORAL_SKY;
             const int skyunit = usevisibility ? visibilityshader.skyunit : 5;
             const SkyBindings sky(evaluatesky, skyunit, skydebug);
-            const profiling::Pass pass = layout.signals ? profiling::PHYSICAL_SIGNAL_GENERATION : !diagnostic ? profiling::PHYSICAL_LIGHTING :
+            const profiling::Pass pass = temporal ? profiling::PHYSICAL_TEMPORAL_TRACE :
+                                         capture ? profiling::PHYSICAL_SIGNAL_GENERATION : !diagnostic ? profiling::PHYSICAL_LIGHTING :
                                          visibility.mode == 1 ? profiling::PHYSICAL_VISIBILITY_ANY :
                                          visibility.mode == 2 ? profiling::PHYSICAL_VISIBILITY_CLOSEST : profiling::PHYSICAL_LIGHTING_DIAGNOSTIC;
 
@@ -256,7 +293,7 @@ namespace renderer
 
             glDisable(GL_DEPTH_TEST);
             GLint hdrfbo = 0;
-            if(layout.signals)
+            if(capture)
             {
                 glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &hdrfbo);
                 glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, signalfbo);
@@ -279,7 +316,7 @@ namespace renderer
                 LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
                 LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
                 LOCALPARAMI(physicalFullbright, fullbrightview);
-                sampling.bind();
+                sampling.bind(temporalsignals);
                 if(usevisibility) visibility.bind();
                 if(usevisibility && evaluatesky)
                 {
@@ -293,13 +330,20 @@ namespace renderer
             }
             if(firstdraw) endshaderfirstdraw(program, firstdraw);
 
-            if(layout.signals)
+            if(capture)
             {
                 glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, hdrfbo);
+                const GLenum signaltarget = layout.capturesamples(samplecount) ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+                const ScopedSignalTextures signals(signaltarget, 5, SIGNAL_COUNT, signaltextures);
+                TemporalOutput history;
+                if(temporal && temporalsignals)
+                    history = reconstructlighting(*temporal, samplecount, temporalsignals, visibility.shader, inputs.shadowoffset && usevisibility);
+                else invalidatelightinghistory();
                 glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 glEnable(GL_BLEND);
-                displaysignals(*compositor, layout, samplecount, target);
+                displaysignals(*compositor, layout, samplecount, temporal != nullptr, history, reflections);
             }
+            else invalidatelightinghistory();
             glDisable(GL_BLEND);
             glEnable(GL_DEPTH_TEST);
 

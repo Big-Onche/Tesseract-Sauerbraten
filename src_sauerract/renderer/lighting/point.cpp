@@ -7,7 +7,7 @@ namespace renderer
 {
     namespace lighting
     {
-        VARP(lightingpoint, 0, 1, 1);
+        VARFP(lightingpoint, 0, 1, 1, invalidatelightinghistory(TEMPORAL_DIRECT));
         FVARFP(lightingpointemissionradius, 0, 0, 4096, maplightschanged());
         VAR(lightingpointdebug, 0, 0, 9);
 

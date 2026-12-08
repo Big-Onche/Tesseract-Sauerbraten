@@ -53,6 +53,7 @@ void setsunlightdir()
 
 void setupsunlight()
 {
+    renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT);
     clearradiancehintscache();
 }
 

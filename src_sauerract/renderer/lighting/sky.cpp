@@ -11,19 +11,21 @@ namespace renderer
 {
     namespace lighting
     {
-        VARP(lightingsky, 0, 1, 1);
-        VARP(lightingskyvisibility, 0, 1, 1);
-        VARP(lightingskymask, 1, 3, 3); // Static, dynamic, both. Visibility zero selects the unoccluded reference.
-        FVARP(lightingskyintensity, 0, 1, 1024);
-        VARP(lightingskysamples, 1, 1, 64);
+        VARFP(lightingsky, 0, 1, 1, invalidatelightinghistory(TEMPORAL_SKY));
+        VARFP(lightingskyvisibility, 0, 1, 1, invalidatelightinghistory(TEMPORAL_SKY));
+        // Static, dynamic, both. Visibility zero selects the unoccluded reference.
+        VARFP(lightingskymask, 1, 3, 3, invalidatelightinghistory(TEMPORAL_SKY));
+        FVARFP(lightingskyintensity, 0, 1, 1024, invalidatelightinghistory(TEMPORAL_SKY));
+        VARFP(lightingskysamples, 1, 1, 64, invalidatelightinghistory(TEMPORAL_SKY));
         ICOMMAND(skylightingsamples, "iN", (int *samples, int *numargs),
         {
             if(*numargs > 0) setvar("lightingskysamples", *samples);
             if(!*numargs) conoutf("skylightingsamples = %d", lightingskysamples);
             intret(lightingskysamples);
         });
-        VARP(lightingskyimportance, 0, 1, 2); // Uniform hemisphere, cubemap alias table, cosine hemisphere.
-        VARP(lightingskydistributionres, 8, 64, 256);
+        // Uniform hemisphere, cubemap alias table, cosine hemisphere.
+        VARFP(lightingskyimportance, 0, 1, 2, invalidatelightinghistory(TEMPORAL_SKY));
+        VARFP(lightingskydistributionres, 8, 64, 256, invalidatelightinghistory(TEMPORAL_SKY));
         VAR(lightingskydebug, 0, 0, 20);
 
         // Optional lighting-only linear HDR faces in the same orientation as drawenvbox.
@@ -330,6 +332,7 @@ namespace renderer
             if(!lightingsky || lightingskyintensity <= 0 || (editmode && fullbright)) return false;
             if(sky.tintbytes != skyboxcolour)
             {
+                invalidatelightinghistory(TEMPORAL_SKY);
                 sky.tintbytes = skyboxcolour;
                 sky.tint = vec(linear(skyboxcolour.x/255.0f), linear(skyboxcolour.y/255.0f), linear(skyboxcolour.z/255.0f));
             }
@@ -362,6 +365,7 @@ namespace renderer
             }
             if(directionalchange)
             {
+                invalidatelightinghistory(TEMPORAL_SKY);
                 ++sky.revision;
                 sky.chroma = chroma;
                 sky.solar = solar;

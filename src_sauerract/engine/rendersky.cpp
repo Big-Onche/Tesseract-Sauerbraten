@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/lighting/lighting.h"
 #include "../renderer/skylight.h"
 
 static Texture *sky[6] = { 0, 0, 0, 0, 0, 0 };
@@ -92,8 +93,8 @@ CVARR(skyboxcolour, 0xFFFFFF);
 FVARR(skyboxoverbright, 1, 2, 16);
 FVARR(skyboxoverbrightmin, 0, 1, 16);
 FVARR(skyboxoverbrightthreshold, 0, 0.7f, 1);
-FVARR(spinsky, -720, 0, 720);
-VARR(yawsky, 0, 0, 360);
+FVARFR(spinsky, -720, 0, 720, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_SKY));
+VARFR(yawsky, 0, 0, 360, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_SKY));
 SVARFR(cloudbox, "", { if(cloudbox[0]) loadsky(cloudbox, clouds); });
 CVARR(cloudboxcolour, 0xFFFFFF);
 FVARR(cloudboxalpha, 0, 1, 1);

@@ -11,11 +11,12 @@ namespace renderer
     {
         namespace
         {
-            bool mapready, requested, active;
-            DirectLayout layout, shadinglayout;
+            bool mapready, requested, active, temporalprepared;
+            DirectLayout layout, shadinglayout, capturelayout;
             VisibilityShader visibilityshader, diagnosticshader;
-            Shader *directshader, *signaldisplay;
-            int samplecount;
+            Shader *baseshader, *captureshader, *directshader, *signaldisplay, *temporalshader;
+            Shader *temporalcompose, *temporalreconstruction;
+            int samplecount, temporalsignals;
             Uint64 initializationstart;
 
             bool needsvisibility()
@@ -41,7 +42,7 @@ namespace renderer
             {
                 if(enabled == active) return;
                 active = enabled;
-                // Both histories contain contributions from the previously selected backend.
+                invalidatelightinghistory();
                 tqaaframe = 0;
                 reseteyeadaptation();
             }
@@ -52,19 +53,25 @@ namespace renderer
                 cleanupvisibility();
                 cleanupsky();
                 cleanupsignals();
+                cleanuptemporal();
                 releaselightstorage();
                 visibilityshader = {};
                 diagnosticshader = {};
+                baseshader = captureshader = nullptr;
+                temporalcompose = temporalreconstruction = nullptr;
+                temporalprepared = false;
                 signaldisplay = nullptr;
+                temporalshader = nullptr;
             }
         }
 
         VARFP(lighting, 0, 0, 1, { if(!lighting) { requested = false; resetphysical(); } });
-        VARF(lightingdebug, 0, 0, 3, if(!lightingdebug) cleanupsignals());
+        VAR(lightingdebug, 0, 0, 3);
 
         void maploaded()
         {
             mapready = true;
+            invalidatelightinghistory();
         }
 
         void mapunloaded()
@@ -87,39 +94,80 @@ namespace renderer
                 return;
             }
 
-            layout = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
-                       gdepthformat, usepacknorm(), false, glslversion >= 430 && samplingtexture() != 0 };
-            signaldisplay = lightingdebug && glslversion >= 430 && maxdrawbufs >= 3 ? loadsignalcompositor(layout, lightingdebug) : nullptr;
-            const bool capture = signaldisplay && setupsignals(samples);
-            DirectLayout shading = layout;
-            shading.signals = capture;
-            if(capture && shading.mode == RESOLVE) shading.mode = hasMSS ? RESOLVE_PER_SAMPLE_SIGNALS : RESOLVE_MASKED_SIGNALS;
-            if(!requested || !(shadinglayout == shading))
+            const DirectLayout current = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
+                                           gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0 };
+            if(!requested || !(layout == current))
             {
                 initializationstart = shadercompileprofile ? SDL_GetPerformanceCounter() : 0;
-                shadinglayout = shading;
-                directshader = loaddirectshader(shadinglayout);
+                baseshader = loaddirectshader(current);
+                captureshader = nullptr;
+                capturelayout = {};
+                temporalprepared = false;
             }
+            layout = shadinglayout = current;
             requested = true;
             samplecount = samples;
-            const bool resources = directshader != nullptr;
-            updatevisibility(resources);
+            directshader = baseshader;
+            updatevisibility(directshader != nullptr);
             visibilityshader = {};
             diagnosticshader = {};
-            if(!resources)
+            temporalshader = signaldisplay = nullptr;
+            temporalsignals = 0;
+            if(!directshader)
             {
                 selectphysical(false);
                 return;
             }
             const bool shadows = needsvisibility();
             const bool skyvisibility = skyvisibilityrequested() && (raytracing::ready() || raytracing::scenepending());
-            visibilityshader = preparevisibilityshader(shadinglayout, hmmreceiver, false);
+            visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
             // Choose the backend before G-buffer and atlas work. Legacy keeps its shadows while RT is queued.
             if(((shadows || skyvisibility) && !visibilityshader.shader) || visibilityshader.pending)
             {
                 selectphysical(false);
                 return;
             }
+
+            const int signals = lightingdebug ? 0 : temporalrequests();
+            if(maxdrawbufs >= 3 && (lightingdebug || signals))
+            {
+                if(signals && !temporalprepared)
+                {
+                    temporalcompose = loadsignalcompositor(layout, 0);
+                    temporalreconstruction = loadtemporalshader(layout);
+                    temporalprepared = true;
+                }
+                Shader *compositor = lightingdebug ? loadsignalcompositor(layout, lightingdebug) : temporalcompose;
+                Shader *reconstruction = signals ? temporalreconstruction : nullptr;
+                if(compositor && (lightingdebug || reconstruction))
+                {
+                    const SignalCapture capture = lightingdebug ? DEBUG_CAPTURE : TEMPORAL_CAPTURE;
+                    if(capturelayout.capture != capture)
+                    {
+                        capturelayout = layout;
+                        capturelayout.capture = capture;
+                        if(layout.mode == RESOLVE && capture == DEBUG_CAPTURE)
+                            capturelayout.mode = hasMSS ? RESOLVE_PER_SAMPLE_SIGNALS : RESOLVE_MASKED_SIGNALS;
+                        captureshader = loaddirectshader(capturelayout);
+                    }
+                    if(captureshader)
+                    {
+                        VisibilityShader visibility = preparevisibilityshader(capturelayout, hmmreceiver, false);
+                        if(!visibility.pending && (visibility.shader || !visibilityshader.shader) &&
+                           setupsignals(capturelayout.capturesamples(samples), capture == DEBUG_CAPTURE))
+                        {
+                            shadinglayout = capturelayout;
+                            directshader = captureshader;
+                            visibilityshader = visibility;
+                            signaldisplay = compositor;
+                            temporalshader = reconstruction;
+                            temporalsignals = signals;
+                        }
+                    }
+                }
+            }
+            else cleanupsignals();
+
             if(!lightingdebug)
                 diagnosticshader = skytracedebug() ? preparevisibilityshader(layout, hmmreceiver, false, true) :
                                    preparevisibilityshader(layout, hmmreceiver, true);
@@ -169,7 +217,8 @@ namespace renderer
                    shadedirect(inputs, *diagnosticshader.shader, layout, samplecount, diagnosticshader, nullptr, diagnosticshader.skydebug, true))
                     return;
             }
-            shadedirect(inputs, *directshader, shadinglayout, samplecount, visibilityshader, signaldisplay);
+            shadedirect(inputs, *directshader, shadinglayout, samplecount, visibilityshader, signaldisplay, false, false,
+                        temporalshader, temporalsignals);
         }
 
         void cleanup()

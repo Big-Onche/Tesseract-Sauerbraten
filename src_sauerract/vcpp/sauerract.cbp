@@ -239,6 +239,7 @@
 		<Unit filename="../renderer/lighting/lighting.h" />
 		<Unit filename="../renderer/lighting/lights.cpp" />
 		<Unit filename="../renderer/lighting/direct.cpp" />
+		<Unit filename="../renderer/lighting/temporal.cpp" />
 		<Unit filename="../renderer/lighting/sampling.cpp" />
 		<Unit filename="../renderer/lighting/shadows.cpp" />
 		<Unit filename="../renderer/lighting/sun.cpp" />
