@@ -108,18 +108,31 @@ namespace renderer
                 }
             };
 
-            void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, const TemporalOutput &history,
-                                GLuint reflections)
+            void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, bool statistics,
+                                const TemporalOutput &history, GLuint reflections)
             {
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
                 {
-                    const bool debug = temporal && lightingtemporaldebug;
-                    const GLuint results[] = { history.direct, history.sky, history.geometry };
+                    const bool debug = temporal && (statistics || lightingtemporaldebug);
+                    const int signal = lightingtemporalsignal;
+                    GLuint results[] = { history.direct, history.sky, history.geometry };
+                    if(statistics)
+                    {
+                        results[0] = signal == 0 ? history.direct : history.sky;
+                        results[1] = history.moments[signal];
+                        results[2] = history.variance;
+                    }
                     const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, debug ? 3 : temporal ? 2 : 0, results);
                     profiling::Scope timer(temporal ? profiling::PHYSICAL_TEMPORAL_COMPOSITE : profiling::PHYSICAL_SIGNAL_DEBUG);
                     program.set();
-                    if(temporal)
+                    if(statistics)
+                    {
+                        const bool available = results[0] && results[1] && results[2];
+                        const int channel = signal == 1 && history.moments[0] ? 1 : 0;
+                        LOCALPARAMI(physicalVarianceDebug, lightingvariancedebug, available, channel);
+                    }
+                    else if(temporal)
                     {
                         LOCALPARAMI(physicalTemporalSignals, (history.direct ? TEMPORAL_DIRECT : 0) | (history.sky ? TEMPORAL_SKY : 0));
                         LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
@@ -128,7 +141,7 @@ namespace renderer
                         if(lightingtemporaldebug)
                             LOCALPARAMI(physicalTemporalDebug, lightingtemporaldebug, lightingtemporalsignal, lightingtemporalreason);
                     }
-                    if(temporal && lightingtemporaldebug) screenquad();
+                    if(debug) screenquad();
                     else drawopaquesamples(layout, samplecount);
                 }
                 if(firstdraw) endshaderfirstdraw(program, firstdraw);
@@ -247,7 +260,7 @@ namespace renderer
 
         bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
                          const VisibilityShader &visibilityshader, Shader *compositor, bool skydebug, bool diagnostic,
-                         Shader *temporal, int temporalsignals)
+                         Shader *temporal, int temporalsignals, Shader *variance, bool variancedebug)
         {
             const GLenum target = samplecount ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
             const bool capture = layout.capture != NO_CAPTURE;
@@ -340,11 +353,12 @@ namespace renderer
                 const ScopedSignalTextures signals(signaltarget, 5, SIGNAL_COUNT, signaltextures);
                 TemporalOutput history;
                 if(temporal && temporalsignals)
-                    history = reconstructlighting(*temporal, samplecount, temporalsignals, visibility.shader, inputs.shadowoffset && usevisibility);
+                    history = reconstructlighting(*temporal, variance, samplecount, temporalsignals, visibility.shader,
+                                                  inputs.shadowoffset && usevisibility);
                 else invalidatelightinghistory();
                 glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 glEnable(GL_BLEND);
-                displaysignals(*compositor, layout, samplecount, temporal != nullptr, history, reflections);
+                displaysignals(*compositor, layout, samplecount, temporal != nullptr, variancedebug, history, reflections);
             }
             else invalidatelightinghistory();
             glDisable(GL_BLEND);

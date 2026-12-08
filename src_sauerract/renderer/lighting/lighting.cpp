@@ -3,7 +3,7 @@
 #include "../raytracing/raytracing.h"
 #include "lighting.h"
 
-extern int tqaaframe;
+extern int tqaaframe, amd_eal_bug;
 
 namespace renderer
 {
@@ -15,7 +15,9 @@ namespace renderer
             DirectLayout layout, shadinglayout, capturelayout;
             VisibilityShader visibilityshader, diagnosticshader;
             Shader *baseshader, *captureshader, *directshader, *signaldisplay, *temporalshader;
-            Shader *temporalcompose, *temporalreconstruction, *temporaldiagnostic;
+            Shader *temporalcompose, *temporalreconstruction, *temporaldiagnostic, *temporalvariance;
+            Shader *varianceshader;
+            bool variancedisplay;
             int temporalvariant = -1;
             int samplecount, temporalsignals;
             Uint64 initializationstart;
@@ -59,10 +61,11 @@ namespace renderer
                 visibilityshader = {};
                 diagnosticshader = {};
                 baseshader = captureshader = nullptr;
-                temporalcompose = temporalreconstruction = temporaldiagnostic = nullptr;
+                temporalcompose = temporalreconstruction = temporaldiagnostic = temporalvariance = nullptr;
                 temporalvariant = -1;
                 signaldisplay = nullptr;
-                temporalshader = nullptr;
+                temporalshader = varianceshader = nullptr;
+                variancedisplay = false;
             }
         }
 
@@ -112,7 +115,8 @@ namespace renderer
             updatevisibility(directshader != nullptr);
             visibilityshader = {};
             diagnosticshader = {};
-            temporalshader = signaldisplay = nullptr;
+            temporalshader = signaldisplay = varianceshader = nullptr;
+            variancedisplay = false;
             temporalsignals = 0;
             if(!directshader)
             {
@@ -132,15 +136,24 @@ namespace renderer
             const int signals = lightingdebug ? 0 : temporalrequests();
             if(maxdrawbufs >= 3 && (lightingdebug || signals))
             {
-                const int variant = lightingtemporalvalidation + 2*int(lightingtemporaldebug != 0);
+                // The explicit location workaround only binds outputs 0 through 3.
+                const bool moments = (signals & lightingvariance) != 0 && maxdrawbufs >= 5 && hwtexunits >= 13 && !amd_eal_bug;
+                const int variant = lightingtemporalvalidation + 2*int(lightingtemporaldebug != 0) + 4*int(moments);
                 if(signals && temporalvariant != variant)
                 {
                     temporalcompose = loadsignalcompositor(layout, 0);
-                    temporalreconstruction = loadtemporalshader(layout, lightingtemporaldebug != 0);
+                    temporalvariance = moments ? loadvarianceshader(layout) : nullptr;
+                    temporalreconstruction = temporalvariance ? loadtemporalshader(layout, lightingtemporaldebug != 0, true) : nullptr;
+                    if(!temporalreconstruction)
+                    {
+                        temporalvariance = nullptr;
+                        temporalreconstruction = loadtemporalshader(layout, lightingtemporaldebug != 0, false);
+                    }
                     temporaldiagnostic = lightingtemporaldebug ? loadtemporaldebugshader() : nullptr;
                     temporalvariant = variant;
                 }
-                Shader *compositor = lightingdebug ? loadsignalcompositor(layout, lightingdebug) :
+                Shader *variancediagnostic = signals && lightingvariancedebug ? loadvariancedebugshader() : nullptr;
+                Shader *compositor = lightingdebug ? loadsignalcompositor(layout, lightingdebug) : variancediagnostic ? variancediagnostic :
                                      lightingtemporaldebug ? temporaldiagnostic : temporalcompose;
                 Shader *reconstruction = signals ? temporalreconstruction : nullptr;
                 if(compositor && (lightingdebug || reconstruction))
@@ -166,6 +179,8 @@ namespace renderer
                             signaldisplay = compositor;
                             temporalshader = reconstruction;
                             temporalsignals = signals;
+                            varianceshader = temporalvariance;
+                            variancedisplay = variancediagnostic != nullptr;
                         }
                     }
                 }
@@ -222,7 +237,7 @@ namespace renderer
                     return;
             }
             shadedirect(inputs, *directshader, shadinglayout, samplecount, visibilityshader, signaldisplay, false, false,
-                        temporalshader, temporalsignals);
+                        temporalshader, temporalsignals, varianceshader, variancedisplay);
         }
 
         void cleanup()

@@ -15,11 +15,16 @@ namespace renderer
     {
         namespace
         {
-            enum { DIRECT_HISTORY, SKY_HISTORY, GEOMETRY_HISTORY, HISTORY_COUNT, CHANGE_BINDING = 6 };
-            const GLenum attachments[HISTORY_COUNT] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+            enum { DIRECT_HISTORY, SKY_HISTORY, GEOMETRY_HISTORY, DIRECT_MOMENTS, SKY_MOMENTS, HISTORY_COUNT, CHANGE_BINDING = 6 };
+            const GLenum attachments[HISTORY_COUNT] =
+            {
+                GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3, GL_COLOR_ATTACHMENT4
+            };
             GLuint history[HISTORY_COUNT][2], historyfbos[2];
             int width, height, side, valid, configured, failed;
             GLenum geometryformat;
+            GLuint variancefbo, variancetexture;
+            int varianceconfigured, variancefailed, previousvariance;
             struct TemporalView
             {
                 matrix4 projection, unjittered, rotation, viewprojection, world;
@@ -215,32 +220,40 @@ namespace renderer
                 history[index][0] = history[index][1] = 0;
             }
 
+            void allocaterectangle(GLuint texture, GLenum format, GLenum channels)
+            {
+                if(!texture) return;
+                glBindTexture(GL_TEXTURE_RECTANGLE, texture);
+                glTexImage2D(GL_TEXTURE_RECTANGLE, 0, format, width, height, 0, channels, GL_FLOAT, nullptr);
+                glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
+
             void allocatetextures(int index, GLenum format, GLenum channels)
             {
                 glGenTextures(2, history[index]);
-                for(GLuint texture : history[index])
-                {
-                    if(!texture) continue;
-                    glBindTexture(GL_TEXTURE_RECTANGLE, texture);
-                    glTexImage2D(GL_TEXTURE_RECTANGLE, 0, format, width, height, 0, channels, GL_FLOAT, nullptr);
-                    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                }
+                for(GLuint texture : history[index]) allocaterectangle(texture, format, channels);
             }
 
-            bool setuphistory(int signals, GLint previousfbo)
+            int historysize(int mask)
             {
-                if(configured == signals) return true;
+                return mask & (1 << SKY_MOMENTS) ? HISTORY_COUNT : mask & (1 << DIRECT_MOMENTS) ? SKY_MOMENTS : DIRECT_MOMENTS;
+            }
+
+            bool setuphistory(int mask, GLint previousfbo)
+            {
+                if(configured == mask) return true;
                 releasehistoryfbos();
                 GLint previoustexture;
                 glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &previoustexture);
                 GLenum buffers[HISTORY_COUNT];
                 bool complete = true;
-                loopi(HISTORY_COUNT)
+                const int count = historysize(mask);
+                loopi(count)
                 {
-                    if(i != GEOMETRY_HISTORY && (signals & (1 << i)) == 0)
+                    if(i != GEOMETRY_HISTORY && (mask & (1 << i)) == 0)
                     {
                         buffers[i] = GL_NONE;
                         continue;
@@ -253,6 +266,7 @@ namespace renderer
                             const GLenum channels = geometryformat == GL_RGBA32F ? GL_RGBA : geometryformat == GL_RG32F ? GL_RG : GL_RED;
                             allocatetextures(i, geometryformat, channels);
                         }
+                        else if(i >= DIRECT_MOMENTS) allocatetextures(i, GL_RG32F, GL_RG);
                         else allocatetextures(i, GL_RGBA32F, GL_RGBA);
                     }
                     complete &= history[i][0] && history[i][1];
@@ -269,40 +283,82 @@ namespace renderer
                         break;
                     }
                     glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, historyfbos[target]);
-                    loopi(HISTORY_COUNT)
+                    loopi(count)
                     {
                         if(buffers[i] != GL_NONE)
                             glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, attachments[i], GL_TEXTURE_RECTANGLE, history[i][target], 0);
                     }
-                    glDrawBuffers_(HISTORY_COUNT, buffers);
+                    glDrawBuffers_(count, buffers);
                     complete &= glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
                 }
                 glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previousfbo);
-                if(complete) configured = signals;
+                if(complete) configured = mask;
                 return complete;
             }
 
-            struct PreviousTextures
+            void releasevariance()
             {
+                if(variancefbo) glDeleteFramebuffers_(1, &variancefbo);
+                if(variancetexture) glDeleteTextures(1, &variancetexture);
+                variancefbo = variancetexture = 0;
+                varianceconfigured = 0;
+            }
+
+            void retainmoments(int signals)
+            {
+                loopi(2) if(!(signals & (1 << i)) && (history[DIRECT_MOMENTS + i][0] || history[DIRECT_MOMENTS + i][1]))
+                    releasehistorytextures(DIRECT_MOMENTS + i);
+                previousvariance &= signals;
+            }
+
+            bool setupvariance(int signals, GLint previousfbo)
+            {
+                if(varianceconfigured == signals) return true;
+                releasevariance();
+                GLint previoustexture;
+                glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &previoustexture);
+                glGenTextures(1, &variancetexture);
+                glGenFramebuffers_(1, &variancefbo);
+                if(!variancetexture || !variancefbo)
+                {
+                    releasevariance();
+                    return false;
+                }
+                const bool both = signals == TEMPORAL_ALL;
+                allocaterectangle(variancetexture, both ? GL_RG32F : GL_R32F, both ? GL_RG : GL_RED);
+                glBindTexture(GL_TEXTURE_RECTANGLE, previoustexture);
+                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, variancefbo);
+                glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, variancetexture, 0);
+                glDrawBuffers_(1, attachments);
+                const bool complete = glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previousfbo);
+                if(!complete) releasevariance();
+                else varianceconfigured = signals;
+                return complete;
+            }
+
+            struct HistoryTextures
+            {
+                const int count;
                 GLint textures[HISTORY_COUNT], samplers[HISTORY_COUNT];
 
-                PreviousTextures()
+                HistoryTextures(int index, int signals, int statistics) : count(historysize(signals | (statistics << DIRECT_MOMENTS)))
                 {
-                    loopi(HISTORY_COUNT)
+                    const int mask = signals | (signals ? 1 << GEOMETRY_HISTORY : 0) | (statistics << DIRECT_MOMENTS);
+                    loopi(count)
                     {
                         glActiveTexture_(GL_TEXTURE8 + i);
                         glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &textures[i]);
                         glGetIntegeri_v_(GL_SAMPLER_BINDING, 8 + i, &samplers[i]);
                         glBindSampler_(8 + i, 0);
-                        const bool readable = i == GEOMETRY_HISTORY ? valid != 0 : (valid & (1 << i)) != 0;
-                        glBindTexture(GL_TEXTURE_RECTANGLE, readable ? history[i][side ^ 1] : 0);
+                        glBindTexture(GL_TEXTURE_RECTANGLE, (mask & (1 << i)) != 0 ? history[i][index] : 0);
                     }
                     glActiveTexture_(GL_TEXTURE0);
                 }
 
-                ~PreviousTextures()
+                ~HistoryTextures()
                 {
-                    loopi(HISTORY_COUNT)
+                    loopi(count)
                     {
                         glActiveTexture_(GL_TEXTURE8 + i);
                         glBindTexture(GL_TEXTURE_RECTANGLE, textures[i]);
@@ -321,12 +377,14 @@ namespace renderer
         void cleanuptemporal()
         {
             releasehistoryfbos();
+            releasevariance();
             loopi(HISTORY_COUNT) if(history[i][0] || history[i][1])
             {
                 glDeleteTextures(2, history[i]);
                 history[i][0] = history[i][1] = 0;
             }
             width = height = side = valid = failed = 0;
+            variancefailed = previousvariance = 0;
             geometryformat = 0;
             if(changebuffer) glDeleteBuffers_(1, &changebuffer);
             changebuffer = 0;
@@ -352,6 +410,12 @@ namespace renderer
         VAR(lightingtemporaldebug, 0, 0, 9);
         VAR(lightingtemporalsignal, 0, 0, 1);
         VAR(lightingtemporalreason, 0, 0, 15);
+        VARFP(lightingvariance, 0, TEMPORAL_ALL, TEMPORAL_ALL, {
+            retainmoments(lightingvariance);
+            if(varianceconfigured & ~lightingvariance) releasevariance();
+            variancefailed = 0;
+        });
+        VAR(lightingvariancedebug, 0, 0, 4);
         extern int lightingsky;
 
         void invalidatelegacyhistory(int signals)
@@ -393,12 +457,29 @@ namespace renderer
             return (lightingtemporal ? TEMPORAL_DIRECT : 0) | (skylightingtemporal && lightingsky && skyactive() ? TEMPORAL_SKY : 0);
         }
 
-        Shader *loadtemporalshader(const DirectLayout &layout, bool debug)
+        Shader *loadtemporalshader(const DirectLayout &layout, bool debug, bool moments)
         {
             const int mode = layout.mode == SINGLE ? 0 : layout.mode == RESOLVE ? 1 : 2;
-            defformatstring(name, "physicallighting_temporal_%d_%d_%d_%d", mode, layout.depthformat, lightingtemporalvalidation, int(debug));
-            const char *command = "exec sauerract/config/glsl/lighting/temporal.cfg; physicallighttemporalshader %s %d %d %d";
-            Shader *shader = generateshader(name, command, name, mode, lightingtemporalvalidation, int(debug));
+            defformatstring(name, "physicallighting_temporal_%d_%d_%d_%d_%d", mode, layout.depthformat, lightingtemporalvalidation,
+                            int(debug), int(moments));
+            const char *command = "exec sauerract/config/glsl/lighting/temporal.cfg; physicallighttemporalshader %s %d %d %d %d";
+            Shader *shader = generateshader(name, command, name, mode, lightingtemporalvalidation, int(debug), int(moments));
+            return shader != nullshader ? shader : nullptr;
+        }
+
+        Shader *loadvarianceshader(const DirectLayout &layout)
+        {
+            const int multisample = layout.mode != SINGLE;
+            defformatstring(name, "physicallighting_variance_%d", multisample);
+            const char *command = "exec sauerract/config/glsl/lighting/variance.cfg; physicallightvarianceshader %s %d";
+            Shader *shader = generateshader(name, command, name, multisample);
+            return shader != nullshader ? shader : nullptr;
+        }
+
+        Shader *loadvariancedebugshader()
+        {
+            Shader *shader = generateshader("physicallighting_variance_debug",
+                                           "exec sauerract/config/glsl/lighting/variancedebug.cfg; physicallightvariancedebugshader");
             return shader != nullshader ? shader : nullptr;
         }
 
@@ -424,7 +505,8 @@ namespace renderer
                                    (projmatrix.c.x - 1.0f)/projmatrix.a.x, (projmatrix.c.y - 1.0f)/projmatrix.b.y);
         }
 
-        TemporalOutput reconstructlighting(Shader &program, int samples, int signals, const Shader *visibility, bool offsetreceiver)
+        TemporalOutput reconstructlighting(Shader &program, Shader *variance, int samples, int signals, const Shader *visibility,
+                                           bool offsetreceiver)
         {
             if(width != vieww || height != viewh)
             {
@@ -452,7 +534,20 @@ namespace renderer
 
             GLint previousfbo;
             glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousfbo);
-            if(!setuphistory(signals, previousfbo))
+            const int requested = variance ? signals & lightingvariance : 0;
+            if(variancefailed != requested) variancefailed = 0;
+            int statistics = variancefailed ? 0 : requested;
+            retainmoments(statistics);
+            if(statistics && (!setupvariance(statistics, previousfbo) ||
+                              !setuphistory(signals | (statistics << DIRECT_MOMENTS), previousfbo)))
+            {
+                variancefailed = requested;
+                statistics = 0;
+                retainmoments(0);
+                conoutf(CON_WARN, "Physical lighting could not allocate variance buffers. Using temporal lighting without variance.");
+            }
+            if(!statistics) releasevariance();
+            if(!setuphistory(signals | (statistics << DIRECT_MOMENTS), previousfbo))
             {
                 cleanuptemporal();
                 width = vieww;
@@ -462,6 +557,9 @@ namespace renderer
                 conoutf(CON_WARN, "Physical lighting could not allocate temporal history. Using raw signals.");
                 return {};
             }
+            // A new moment stream starts with the same sample and frame count as its lighting stream.
+            invalidatelightinghistory(statistics & ~previousvariance);
+            previousvariance = statistics;
 
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, historyfbos[side]);
             const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -488,10 +586,11 @@ namespace renderer
                         localend = sunend = 0;
                     }
                 }
-                const PreviousTextures textures;
+                const HistoryTextures textures(side ^ 1, valid, valid & statistics);
                 program.set();
                 LOCALPARAMI(physicalTemporalSettings, signals, valid, lightingtemporalframes, skylightingtemporalframes);
                 LOCALPARAMI(physicalTemporalSamples, samples);
+                if(variance) LOCALPARAMI(physicalVarianceSignals, statistics);
                 LOCALPARAM(physicalCurrentWorld, currentview.world);
                 if(lightingtemporalvalidation)
                 {
@@ -537,9 +636,33 @@ namespace renderer
                 screenquad();
             }
             if(firstdraw) endshaderfirstdraw(program, firstdraw);
+
+            if(statistics)
+            {
+                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, variancefbo);
+                const HistoryTextures textures(side, signals, statistics);
+                const double variancefirstdraw = shadercompileprofile ? beginshaderfirstdraw(*variance) : 0;
+                {
+                    profiling::Scope timer(profiling::PHYSICAL_VARIANCE);
+                    variance->set();
+                    LOCALPARAMI(physicalVarianceSignals, statistics);
+                    LOCALPARAMF(physicalVarianceClip, nearplane, float(farplane));
+                    const matrix4 &projection = currentview.projection;
+                    LOCALPARAMF(physicalVarianceProjection, projection.c.z, projection.d.z, projection.c.w, projection.d.w);
+                    screenquad();
+                }
+                if(variancefirstdraw) endshaderfirstdraw(*variance, variancefirstdraw);
+            }
+
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previousfbo);
-            const TemporalOutput output = { signals & TEMPORAL_DIRECT ? history[DIRECT_HISTORY][side] : 0,
-                                            signals & TEMPORAL_SKY ? history[SKY_HISTORY][side] : 0, history[GEOMETRY_HISTORY][side] };
+            const TemporalOutput output =
+            {
+                signals & TEMPORAL_DIRECT ? history[DIRECT_HISTORY][side] : 0,
+                signals & TEMPORAL_SKY ? history[SKY_HISTORY][side] : 0,
+                history[GEOMETRY_HISTORY][side],
+                { statistics & TEMPORAL_DIRECT ? history[DIRECT_MOMENTS][side] : 0, statistics & TEMPORAL_SKY ? history[SKY_MOMENTS][side] : 0 },
+                statistics ? variancetexture : 0
+            };
             previousview = currentview;
             previouslayout = current;
             valid = signals;
