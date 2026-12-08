@@ -770,8 +770,6 @@ namespace renderer
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, historyfbos[side]);
             const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
             {
-                profiling::Scope timer(stream == TEMPORAL_DIRECT ? profiling::PHYSICAL_DIRECT_TEMPORAL :
-                                       stream == TEMPORAL_SKY ? profiling::PHYSICAL_SKY_TEMPORAL : profiling::PHYSICAL_TEMPORAL);
                 ChangeBinding changed;
                 int localend = 0, sunend = 0;
                 if(lightingtemporalvalidation && accumulation)
@@ -842,6 +840,8 @@ namespace renderer
                         LOCALPARAM(physicalPreviousWorld, previousview.world);
                     }
                 }
+                profiling::Scope timer(stream == TEMPORAL_DIRECT ? profiling::PHYSICAL_DIRECT_TEMPORAL :
+                                       stream == TEMPORAL_SKY ? profiling::PHYSICAL_SKY_TEMPORAL : profiling::PHYSICAL_TEMPORAL);
                 screenquad();
             }
             if(firstdraw) endshaderfirstdraw(program, firstdraw);
@@ -865,12 +865,12 @@ namespace renderer
                 const HistoryTextures textures(history, side, signals, statistics);
                 const double variancefirstdraw = shadercompileprofile ? beginshaderfirstdraw(*variance) : 0;
                 {
-                    profiling::Scope timer(stream == TEMPORAL_DIRECT ? profiling::PHYSICAL_DIRECT_VARIANCE :
-                                           stream == TEMPORAL_SKY ? profiling::PHYSICAL_SKY_VARIANCE : profiling::PHYSICAL_VARIANCE);
                     variance->set();
                     LOCALPARAMI(physicalVarianceSignals, statistics);
                     LOCALPARAMI(physicalSpatialSeeds, seeds);
                     setspatialdepthparams();
+                    profiling::Scope timer(stream == TEMPORAL_DIRECT ? profiling::PHYSICAL_DIRECT_VARIANCE :
+                                           stream == TEMPORAL_SKY ? profiling::PHYSICAL_SKY_VARIANCE : profiling::PHYSICAL_VARIANCE);
                     screenquad();
                 }
                 if(variancefirstdraw) endshaderfirstdraw(*variance, variancefirstdraw);

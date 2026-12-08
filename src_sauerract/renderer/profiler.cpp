@@ -38,15 +38,19 @@ namespace renderer
                 "Legacy CSM", "Legacy Point Shadows (cubemaps)", "Legacy local shadows (points and spots)", "Legacy Spot Shadows",
                 "Physical signal capture", "Physical signal debug display", "Physical lighting diagnostic",
                 "Sky Distribution Build (CPU)", "Sky Resource Updates (CPU)", "Legacy Sky AO Update (CPU)",
-                "Physical lighting trace + shading", "Physical lighting temporal reconstruction", "Physical lighting variance estimation",
-                "Physical lighting composition",
+                "Native physical lighting capture", "Native lighting temporal reconstruction", "Native lighting variance estimation",
+                "Lighting upsampling + HDR composition",
                 "Direct lighting spatial (step 1)", "Direct lighting spatial (step 2)", "Direct lighting spatial (step 4)",
                 "Direct lighting spatial (step 8)", "Direct lighting spatial (step 16)", "Direct lighting spatial (step 32)",
                 "Sky lighting spatial (step 1)", "Sky lighting spatial (step 2)", "Sky lighting spatial (step 4)",
                 "Sky lighting spatial (step 8)", "Sky lighting spatial (step 16)", "Sky lighting spatial (step 32)",
-                "Direct lighting reduced trace", "Sky lighting reduced trace", "Physical lighting native current shading",
+                "Reduced direct diffuse sampling + trace", "Reduced sky diffuse sampling + trace", "Native direct delta + specular capture",
                 "Direct lighting reduced temporal", "Sky lighting reduced temporal",
-                "Direct lighting reduced variance", "Sky lighting reduced variance"
+                "Direct lighting reduced variance", "Sky lighting reduced variance",
+                "Probe: native direct diffuse sampling + trace", "Probe: native direct specular sampling + trace",
+                "Probe: native sky diffuse sampling + trace", "Probe: direct reduced geometry gathers", "Probe: sky reduced geometry gathers",
+                "Reduced direct shared sampling + trace", "Probe: reduced direct diffuse sampling + trace",
+                "Probe: reduced direct specular sampling + trace", "Native direct material shading"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
@@ -76,7 +80,7 @@ namespace renderer
 
             QueryFrame queries[QUERY_FRAMES];
             Sample history[HISTORY_SLOTS];
-            Summary summaries[FRAME];
+            Summary summaries[PASS_COUNT];
             QueryFrame *recording;
             unsigned int serial, latestframe, reflectionstart;
             unsigned long long lastreflectionsettings;
@@ -309,7 +313,7 @@ namespace renderer
             displayedwindow = renderprofilerhistory;
             lastrefresh = totalmillis;
             dirty = false;
-            loopi(FRAME)
+            loopi(PASS_COUNT)
             {
                 float values[MAX_HISTORY];
                 double sum = 0;
@@ -372,6 +376,9 @@ namespace renderer
                 reported = true;
             }
             if(!reported) conoutf("No lighting or RT profiling samples available");
+            const Summary &frame = summaries[FRAME];
+            if(frame.count) conoutf("Total GPU frame (%d samples)  AVG %.2f ms  P95 %.2f ms  P99 %.2f ms",
+                                    frame.count, frame.average, frame.p95, frame.p99);
         });
 
         void draw(int width, int height, float scale)

@@ -10,6 +10,7 @@ namespace renderer
         VARFP(lightingpoint, 0, 1, 1, invalidatelightinghistory(TEMPORAL_DIRECT));
         FVARFP(lightingpointemissionradius, 0, 0, 4096, maplightschanged());
         VAR(lightingpointdebug, 0, 0, 9);
+        extern int lightingsamples;
 
         bool mappoint(const extentity &light)
         {
@@ -27,7 +28,7 @@ namespace renderer
         {
             struct LightRect
             {
-                int x1, y1, x2, y2, slot;
+                int x1, y1, x2, y2, slot, records;
             };
 
             GLuint gridbuffer;
@@ -64,15 +65,56 @@ namespace renderer
                     const int y2 = min(viewh - 1, int(ceilf((sy2*0.5f + 0.5f)*viewh)));
                     if(x1 > x2 || y1 > y2) continue;
                     bounds.push_back({ x1/LOCAL_LIGHT_TILE_SIZE, y1/LOCAL_LIGHT_TILE_SIZE, x2/LOCAL_LIGHT_TILE_SIZE,
-                                       y2/LOCAL_LIGHT_TILE_SIZE, first + i });
+                                       y2/LOCAL_LIGHT_TILE_SIZE, first + i, flags & DELTA ? 1 : flags & SPECULAR ? lightingsamples : 0 });
                     storage.pointactive |= point && !(area && lightingarea);
                     storage.spotactive |= spot;
                     storage.areaactive |= area && lightingarea;
                 }
             }
+
+            // A reduced cell uses the tile of its representative native receiver. Reserve only the samples that
+            // native shading may need from delta contributions and specular-enabled finite emitters.
+            size_t appendsampletiles(int tileswide, int tileshigh, int width, int height, int sunrecords)
+            {
+                const int cells = tileswide*tileshigh;
+                const size_t headers = grid.size();
+                if(size_t(cells) > (gridcapacity - headers)/5) return 0;
+                cursors.assign(cells, sunrecords);
+                for(const LightRect &rect : bounds)
+                    for(int y = rect.y1; y <= rect.y2; ++y)
+                        for(int x = rect.x1; x <= rect.x2; ++x)
+                        {
+                            int &count = cursors[y*tileswide + x];
+                            if(count > int(gridcapacity/7) - rect.records) return 0;
+                            count += rect.records;
+                        }
+                grid.resize(headers + 5*cells);
+                size_t words = grid.size();
+                for(int tile = 0; tile < cells; ++tile)
+                {
+                    const int x = tile%tileswide, y = tile/tileswide;
+                    // Bound the texel-center mapping conservatively at rounded tile boundaries.
+                    const int left = max(0, int(int64_t(x*LOCAL_LIGHT_TILE_SIZE)*width/vieww) - 1);
+                    const int top = max(0, int(int64_t(y*LOCAL_LIGHT_TILE_SIZE)*height/viewh) - 1);
+                    const int right = min(width, int((int64_t((x+1)*LOCAL_LIGHT_TILE_SIZE)*width + vieww-1)/vieww) + 1);
+                    const int bottom = min(height, int((int64_t((y+1)*LOCAL_LIGHT_TILE_SIZE)*height + viewh-1)/viewh) + 1);
+                    const int64_t stride = cursors[tile] ? 1 + 7*int64_t(cursors[tile]) : 0;
+                    const int64_t extra = stride*(right-left)*(bottom-top);
+                    if(extra > int64_t(gridcapacity - words)) return 0;
+                    int *header = &grid[headers + 5*tile];
+                    header[0] = int(words);
+                    header[1] = int(stride);
+                    header[2] = left;
+                    header[3] = top;
+                    header[4] = right-left;
+                    words += size_t(extra);
+                }
+                return words;
+            }
         }
 
-        bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage)
+        bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage,
+                            int samplewidth, int sampleheight)
         {
             if(!gridcapacity)
             {
@@ -111,7 +153,22 @@ namespace renderer
             if(!gridbuffer) glGenBuffers_(1, &gridbuffer);
             if(!gridbuffer) return false;
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, gridbuffer);
-            glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(grid.size()*sizeof(int)), grid.data(), GL_STREAM_DRAW);
+            if(samplewidth && sampleheight && glMemoryBarrier_)
+            {
+                const int sunrecords = !storage.sunactive ? 0 : statics[storage.sunslot].metadata[2] & DELTA ? 1 : lightingsamples;
+                const size_t words = appendsampletiles(width, height, samplewidth, sampleheight, sunrecords);
+                if(words)
+                {
+                    glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(words*sizeof(int)), nullptr, GL_STREAM_DRAW);
+                    if(glGetError() == GL_NO_ERROR)
+                    {
+                        glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(grid.size()*sizeof(int)), grid.data());
+                        if(glGetError() == GL_NO_ERROR) storage.sampletiles = int(end);
+                    }
+                }
+                grid.resize(end);
+            }
+            if(!storage.sampletiles) glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(grid.size()*sizeof(int)), grid.data(), GL_STREAM_DRAW);
             if(glGetError() != GL_NO_ERROR) return false;
             storage.localgrid = gridbuffer;
             storage.gridwidth = width;

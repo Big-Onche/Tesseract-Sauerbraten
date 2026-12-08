@@ -232,7 +232,10 @@ namespace renderer
 
         void updatelights()
         {
-            if(!physical() || synclightstorage()) return;
+            if(!physical()) return;
+            int width = 0, height = 0;
+            if(scaledsignals & TEMPORAL_DIRECT) directcapturesize(width, height);
+            if(synclightstorage(width, height)) return;
             directshader = NULL;
             resetphysical();
         }

@@ -195,6 +195,7 @@ namespace renderer
             unsigned int staticbuffer, dynamicbuffer, environment, localgrid;
             int staticcount, dynamiccount, sunslot, gridwidth;
             bool sunactive, pointactive, spotactive, areaactive;
+            int sampletiles;
         };
 
         extern int lighting, lightingsundebug, lightingpoint, lightingpointdebug;
@@ -210,11 +211,13 @@ namespace renderer
         float spotemissionradius(const extentity &light);
         void setspotcone(GPULight &light, const vec &axis, int degrees);
         void tightenspotbounds(const GPULight &light, vec &center, float &range);
-        bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage);
+        bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage,
+                            int samplewidth, int sampleheight);
         void releaselocalgrid();
         LightStorage lightstorage();
         bool lightstoragesupported();
-        bool synclightstorage();
+        bool synclightstorage(int samplewidth, int sampleheight);
+        void directcapturesize(int &width, int &height);
         void releaselightstorage();
         void clearmaplights();
         void maplightschanged();

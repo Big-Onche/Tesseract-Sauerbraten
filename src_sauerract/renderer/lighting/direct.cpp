@@ -221,7 +221,6 @@ namespace renderer
                     }
                     if(!debug) loopi(2) if(scaled & (1 << i)) results[i] = reconstructed[i];
                     const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, debug ? 3 : temporal ? 2 : 0, results);
-                    profiling::Scope timer(temporal ? profiling::PHYSICAL_TEMPORAL_COMPOSITE : profiling::PHYSICAL_SIGNAL_DEBUG);
                     program.set();
                     if(spatialdebug)
                     {
@@ -252,6 +251,7 @@ namespace renderer
                         if(lightingtemporaldebug)
                             LOCALPARAMI(physicalTemporalDebug, lightingtemporaldebug, lightingtemporalsignal, lightingtemporalreason);
                     }
+                    profiling::Scope timer(temporal && !debug ? profiling::PHYSICAL_TEMPORAL_COMPOSITE : profiling::PHYSICAL_SIGNAL_DEBUG);
                     if(debug) screenquad();
                     else drawopaquesamples(layout, samplecount);
                 }
@@ -262,6 +262,8 @@ namespace renderer
         FVARFP(lightingresolution, 0.25f, 1.0f, 1.0f, resetscaledlighting(0));
         FVARFP(skylightingresolution, 0.25f, 1.0f, 1.0f, resetscaledlighting(1));
         VAR(lightingresolutiondebug, 0, 0, 6);
+        // Optional isolated capture draws. The production draw overwrites their outputs before reconstruction.
+        VAR(lightingtraceprofile, 0, 0, 5);
         extern int lightingsky;
 
         void cleanupsignals()
@@ -307,6 +309,12 @@ namespace renderer
         bool compactlightingcapture(int scaled, int reconstruction)
         {
             return scaled && (scaled & TEMPORAL_SKY || !lightingsky) && !(reconstruction & ~scaled);
+        }
+
+        void directcapturesize(int &width, int &height)
+        {
+            width = reducedcapture[0].width;
+            height = reducedcapture[0].height;
         }
 
         const char *lightingresolutionprofile()
@@ -451,6 +459,7 @@ namespace renderer
             const bool compact = layout.capture == TEMPORAL_CAPTURE && nativecapture.mask == 1;
             const int native = temporalsignals & ~scaled;
             const int animated = temporalsignals & (temporalrequests() | (spatial ? spatialrequests() : 0));
+            const int sampletiles = scaled & TEMPORAL_DIRECT ? storage.sampletiles : 0;
             const bool offsetreceiver = inputs.shadowoffset && usevisibility;
             static uint frame = 0;
             const int samplingframe = int(frame++ & uint(INT_MAX));
@@ -471,6 +480,8 @@ namespace renderer
                         LOCALPARAMI(physicalDirectReconstruct, ((temporalsignals | scaled) & TEMPORAL_DIRECT) != 0);
                         LOCALPARAMI(physicalReducedStream, stream);
                         LOCALPARAMI(physicalScaledSignals, scaled);
+                        LOCALPARAMI(physicalSampleTiles, sampletiles);
+                        if(sampletiles) LOCALPARAMI(physicalDirectSize, reducedcapture[0].width, reducedcapture[0].height);
                         LOCALPARAMI(physicalCompactCapture, !stream && compact);
                         if(stream)
                         {
@@ -489,9 +500,44 @@ namespace renderer
                         LOCALPARAM(physicalSceneMax, hi);
                     }
                     if(!diagnostic || skydebug) sky.bind();
-                    profiling::Scope timer(drawpass);
-                    if(stream) screenquad();
-                    else drawopaquesamples(layout, samplecount);
+                    const auto draw = [&](profiling::Pass measured)
+                    {
+                        profiling::Scope timer(measured);
+                        if(stream) screenquad();
+                        else drawopaquesamples(layout, samplecount);
+                    };
+                    if(temporal)
+                    {
+                        if(lightingtraceprofile && profiling::recordingframe)
+                        {
+                            const auto probe = [&](int mode, profiling::Pass measured)
+                            {
+                                if(lightingtraceprofile != mode && lightingtraceprofile != 5) return;
+                                LOCALPARAMI(physicalTraceProbe, mode);
+                                draw(measured);
+                            };
+                            if(stream)
+                            {
+                                if(stream == TEMPORAL_DIRECT && sampletiles)
+                                {
+                                    probe(1, profiling::PHYSICAL_REDUCED_DIFFUSE_PROBE);
+                                    probe(2, profiling::PHYSICAL_REDUCED_SPECULAR_PROBE);
+                                }
+                                probe(4, stream == TEMPORAL_DIRECT ? profiling::PHYSICAL_DIRECT_GUIDE_PROBE : profiling::PHYSICAL_SKY_GUIDE_PROBE);
+                            }
+                            else
+                            {
+                                if(!sampletiles)
+                                {
+                                    probe(1, profiling::PHYSICAL_DIFFUSE_PROBE);
+                                    probe(2, profiling::PHYSICAL_SPECULAR_PROBE);
+                                }
+                                if(evaluatesky && !(scaled & TEMPORAL_SKY)) probe(3, profiling::PHYSICAL_SKY_PROBE);
+                            }
+                        }
+                        LOCALPARAMI(physicalTraceProbe, 0);
+                    }
+                    draw(drawpass);
                 }
                 if(firstdraw) endshaderfirstdraw(program, firstdraw);
             };
@@ -511,7 +557,9 @@ namespace renderer
                     const SignalBuffers &buffer = reducedcapture[i];
                     glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, buffer.fbo);
                     glViewport(0, 0, buffer.width, buffer.height);
-                    trace(stream, i ? profiling::PHYSICAL_SKY_REDUCED_TRACE : profiling::PHYSICAL_DIRECT_REDUCED_TRACE);
+                    trace(stream, i ? profiling::PHYSICAL_SKY_REDUCED_TRACE :
+                                 sampletiles ? profiling::PHYSICAL_REDUCED_SHARED : profiling::PHYSICAL_DIRECT_REDUCED_TRACE);
+                    if(!i && sampletiles) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 
                     if(scaledtemporal && (temporalsignals & stream))
                     {
@@ -533,7 +581,8 @@ namespace renderer
             {
                 const int resolvetextures = scaled && layout.mode == RESOLVE ? 2 : 0;
                 const ScopedSignalTextures resolve(GL_TEXTURE_RECTANGLE, skyunit + 3, resolvetextures, reconstructed);
-                trace(0, scaled && !native ? profiling::PHYSICAL_NATIVE_CURRENT : pass);
+                const bool currentonly = (scaled & TEMPORAL_DIRECT) && (!evaluatesky || (scaled & TEMPORAL_SKY));
+                trace(0, !currentonly ? pass : sampletiles ? profiling::PHYSICAL_NATIVE_MATERIAL : profiling::PHYSICAL_NATIVE_CURRENT);
             }
 
             if(capture)
@@ -572,8 +621,9 @@ namespace renderer
                 const int dh = scaled & TEMPORAL_DIRECT ? reducedcapture[0].height : viewh;
                 const int sw = !evaluatesky ? 0 : scaled & TEMPORAL_SKY ? reducedcapture[1].width : vieww;
                 const int sh = !evaluatesky ? 0 : scaled & TEMPORAL_SKY ? reducedcapture[1].height : viewh;
-                formatstring(resolutionprofile, "Lighting %d x %d  |  Direct %d x %d (%d px)  |  Sky %d x %d (%d px)",
-                             vieww, viewh, dw, dh, dw*dh, sw, sh, sw*sh);
+                formatstring(resolutionprofile, "Direct %d x %d (%d px)  |  Sky %d x %d (%d px)  |  Specular/delta %s  |  Material %d x %d",
+                             dw, dh, dw*dh, sw, sh, sw*sh, sampletiles ? "direct grid" : scaled & TEMPORAL_DIRECT ? "native fallback" : "native",
+                             vieww, viewh);
                 hasresolutionprofile = true;
             }
             glDisable(GL_BLEND);
