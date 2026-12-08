@@ -41,10 +41,8 @@ namespace renderer
             glActiveTexture_(GL_TEXTURE0);
         }
 
-        void SamplingBindings::bind(int temporalsignals) const
+        void SamplingBindings::bind(int temporalsignals, int currentframe) const
         {
-            static uint32_t frame = 0;
-            const int currentframe = int(frame++ & uint32_t(INT_MAX));
             const int statics = raytracing::WORLD | raytracing::STATIC_MODEL;
             const int all = statics | raytracing::DYNAMIC | raytracing::CHARACTER | raytracing::RAGDOLL | raytracing::BOUNCER;
             LOCALPARAMI(physicalSampling, lightingsamples, lightingsamplingdebug, lightingsamplinglight, lightingsamplingindex);

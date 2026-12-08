@@ -78,8 +78,11 @@ namespace renderer
         Shader *loadvarianceshader(const DirectLayout &layout);
         Shader *loadvariancedebugshader();
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug = false);
-        bool setupsignals(int samples, bool split);
+        bool setupsignals(int samples, bool split, bool compact = false);
         void cleanupsignals();
+        int setupscaledlighting();
+        bool compactlightingcapture(int scaled, int reconstruction);
+        const char *lightingresolutionprofile();
         int temporalrequests();
         int spatialrequests();
         Shader *loadspatialshader(const DirectLayout &layout);
@@ -95,19 +98,22 @@ namespace renderer
         void invalidatelightinghistory(int signals = TEMPORAL_ALL);
         void invalidatelegacyhistory(int signals = TEMPORAL_ALL);
         void cleanuptemporal();
+        void retainnativehistory(int signals);
+        void cleanupscaledhistory(int stream);
         TemporalOutput reconstructlighting(Shader &program, Shader *variance, Shader *spatial, int samples, int signals,
-                                           const Shader *visibility, bool offsetreceiver, SpatialOutput &filtered);
+                                           const Shader *visibility, bool offsetreceiver, SpatialOutput &filtered, int w = 0, int h = 0,
+                                           int stream = 0);
         bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
                          const VisibilityShader &visibilityshader, Shader *compositor = nullptr, bool skydebug = false, bool diagnostic = false,
                          Shader *temporal = nullptr, int temporalsignals = 0, Shader *variance = nullptr, bool variancedebug = false,
-                         Shader *spatial = nullptr, Shader *spatialdebug = nullptr);
+                         Shader *spatial = nullptr, Shader *spatialdebug = nullptr, int scaled = 0, Shader *scaledtemporal = nullptr);
         extern int lightingsamplingdebug;
         unsigned int samplingtexture();
         struct SamplingBindings
         {
             SamplingBindings(unsigned int noise, int textureunit);
             ~SamplingBindings();
-            void bind(int temporalsignals = 0) const;
+            void bind(int temporalsignals, int frame) const;
             SamplingBindings(const SamplingBindings &) = delete;
             SamplingBindings &operator=(const SamplingBindings &) = delete;
 

@@ -17,9 +17,10 @@ namespace renderer
             Shader *baseshader, *captureshader, *directshader, *signaldisplay, *temporalshader;
             Shader *temporalcompose, *temporalreconstruction, *temporaldiagnostic, *temporalvariance;
             Shader *varianceshader, *spatialshader, *spatialdisplay;
+            Shader *scaledtemporalshader;
             bool variancedisplay;
             int temporalvariant = -1;
-            int samplecount, temporalsignals;
+            int samplecount, temporalsignals, scaledsignals;
             Uint64 initializationstart;
 
             bool needsvisibility()
@@ -116,8 +117,9 @@ namespace renderer
             visibilityshader = {};
             diagnosticshader = {};
             temporalshader = signaldisplay = varianceshader = spatialshader = spatialdisplay = nullptr;
+            scaledtemporalshader = nullptr;
             variancedisplay = false;
-            temporalsignals = 0;
+            temporalsignals = scaledsignals = 0;
             if(!directshader)
             {
                 selectphysical(false);
@@ -139,7 +141,9 @@ namespace renderer
             const int debugsignal = 1 << lightingspatialsignal;
             Shader *spatialdiagnostic = !lightingdebug && !(editmode && fullbright) && lightingspatialdebug &&
                                         (debugsignal == TEMPORAL_DIRECT || skyactive()) ? loadspatialdebugshader() : nullptr;
-            const int signals = lightingdebug ? 0 : temporalrequests() | spatialsignals | (spatialdiagnostic ? debugsignal : 0);
+            const int scaled = !lightingdebug && maxdrawbufs >= 3 ? setupscaledlighting() : 0;
+            const int reconstructionrequests = lightingdebug ? 0 : temporalrequests() | spatialsignals | (spatialdiagnostic ? debugsignal : 0);
+            const int signals = reconstructionrequests | scaled;
             if(maxdrawbufs >= 3 && (lightingdebug || signals))
             {
                 // The explicit location workaround only binds outputs 0 through 3.
@@ -166,6 +170,14 @@ namespace renderer
                 Shader *reconstruction = signals ? temporalreconstruction : nullptr;
                 if(compositor && (lightingdebug || reconstruction))
                 {
+                    Shader *reduced = reconstruction;
+                    if((scaled & reconstructionrequests) && samples && layout.mode != RESOLVE)
+                    {
+                        DirectLayout reducedlayout = layout;
+                        reducedlayout.mode = RESOLVE;
+                        reduced = loadtemporalshader(reducedlayout, lightingtemporaldebug != 0, temporalvariance != nullptr);
+                    }
+                    const int activescaled = reduced ? scaled : scaled & ~reconstructionrequests;
                     const SignalCapture capture = lightingdebug ? DEBUG_CAPTURE : TEMPORAL_CAPTURE;
                     if(capturelayout.capture != capture)
                     {
@@ -179,14 +191,17 @@ namespace renderer
                     {
                         VisibilityShader visibility = preparevisibilityshader(capturelayout, hmmreceiver, false);
                         if(!visibility.pending && (visibility.shader || !visibilityshader.shader) &&
-                           setupsignals(capturelayout.capturesamples(samples), capture == DEBUG_CAPTURE))
+                           setupsignals(capturelayout.capturesamples(samples), capture == DEBUG_CAPTURE,
+                                        compactlightingcapture(activescaled, reconstructionrequests)))
                         {
                             shadinglayout = capturelayout;
                             directshader = captureshader;
                             visibilityshader = visibility;
                             signaldisplay = compositor;
                             temporalshader = reconstruction;
-                            temporalsignals = signals;
+                            temporalsignals = reconstructionrequests;
+                            scaledsignals = activescaled;
+                            scaledtemporalshader = reduced;
                             varianceshader = temporalvariance;
                             spatialshader = temporalvariance ? spatialfilter : nullptr;
                             spatialdisplay = spatialdiagnostic;
@@ -248,7 +263,8 @@ namespace renderer
                     return;
             }
             shadedirect(inputs, *directshader, shadinglayout, samplecount, visibilityshader, signaldisplay, false, false,
-                        temporalshader, temporalsignals, varianceshader, variancedisplay, spatialshader, spatialdisplay);
+                        temporalshader, temporalsignals, varianceshader, variancedisplay, spatialshader, spatialdisplay, scaledsignals,
+                        scaledtemporalshader);
         }
 
         void cleanup()

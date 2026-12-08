@@ -1,5 +1,6 @@
 #include "../engine/engine.h"
 #include "profiler.h"
+#include "lighting/lighting.h"
 #include "raytracing/raytracing.h"
 
 #include <algorithm>
@@ -42,7 +43,10 @@ namespace renderer
                 "Direct lighting spatial (step 1)", "Direct lighting spatial (step 2)", "Direct lighting spatial (step 4)",
                 "Direct lighting spatial (step 8)", "Direct lighting spatial (step 16)", "Direct lighting spatial (step 32)",
                 "Sky lighting spatial (step 1)", "Sky lighting spatial (step 2)", "Sky lighting spatial (step 4)",
-                "Sky lighting spatial (step 8)", "Sky lighting spatial (step 16)", "Sky lighting spatial (step 32)"
+                "Sky lighting spatial (step 8)", "Sky lighting spatial (step 16)", "Sky lighting spatial (step 32)",
+                "Direct lighting reduced trace", "Sky lighting reduced trace", "Physical lighting native current shading",
+                "Direct lighting reduced temporal", "Sky lighting reduced temporal",
+                "Direct lighting reduced variance", "Sky lighting reduced variance"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
@@ -343,6 +347,7 @@ namespace renderer
                     conoutf("%s", resolution);
             if(const char *work = raytracing::reflectionworkprofile()) conoutf("%s", work);
             if(const char *material = raytracing::reflectionmaterialprofile()) conoutf("%s", material);
+            if(const char *resolution = lighting::lightingresolutionprofile()) conoutf("%s", resolution);
 
             bool reported = false;
             for(int i = LIGHTING; i < FRAME; ++i)
@@ -389,9 +394,12 @@ namespace renderer
             }
             const float step = FONTH*1.05f, columnwidth = 3.2f*FONTH;
             const char *resolution = raytracing::reflectionresolutionprofile();
-            const float panelwidth = max(max(text_widthf(title), labelwidth + 3*columnwidth + FONTH),
-                                         resolution ? text_widthf(resolution) : 0.0f);
-            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + (resolution ? 5 : 4))*step)));
+            const char *lightingresolution = lighting::lightingresolutionprofile();
+            float panelwidth = max(text_widthf(title), labelwidth + 3*columnwidth + FONTH);
+            if(resolution) panelwidth = max(panelwidth, text_widthf(resolution));
+            if(lightingresolution) panelwidth = max(panelwidth, text_widthf(lightingresolution));
+            const int headerrows = 4 + int(resolution != nullptr) + int(lightingresolution != nullptr);
+            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + headerrows)*step)));
             const float x = width/units - panelwidth - FONTH/2.0f;
             float y = FONTH/2.0f;
             pushhudscale(units);
@@ -402,6 +410,11 @@ namespace renderer
             if(resolution)
             {
                 draw_text(resolution, x, y);
+                y += step;
+            }
+            if(lightingresolution)
+            {
+                draw_text(lightingresolution, x, y);
                 y += step;
             }
             if(!timestamps) draw_text("GPU timestamps unavailable", x, y);
