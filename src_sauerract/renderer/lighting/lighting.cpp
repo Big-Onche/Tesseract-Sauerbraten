@@ -141,7 +141,7 @@ namespace renderer
             const int debugsignal = 1 << lightingspatialsignal;
             Shader *spatialdiagnostic = !lightingdebug && !(editmode && fullbright) && lightingspatialdebug &&
                                         (debugsignal == TEMPORAL_DIRECT || skyactive()) ? loadspatialdebugshader() : nullptr;
-            const int scaled = !lightingdebug && maxdrawbufs >= 3 ? setupscaledlighting() : 0;
+            const int scaled = !lightingdebug && maxdrawbufs >= 3 ? setupscaledlighting(samples) : 0;
             const int reconstructionrequests = lightingdebug ? 0 : temporalrequests() | spatialsignals | (spatialdiagnostic ? debugsignal : 0);
             const int signals = reconstructionrequests | scaled;
             if(maxdrawbufs >= 3 && (lightingdebug || signals))
@@ -234,8 +234,8 @@ namespace renderer
         {
             if(!physical()) return;
             int width = 0, height = 0;
-            if(scaledsignals & TEMPORAL_DIRECT) directcapturesize(width, height);
-            if(synclightstorage(width, height)) return;
+            const bool checkerboard = (scaledsignals & TEMPORAL_DIRECT) != 0 && directcapturesize(width, height);
+            if(synclightstorage(width, height, checkerboard)) return;
             directshader = NULL;
             resetphysical();
         }

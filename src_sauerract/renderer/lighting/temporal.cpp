@@ -42,6 +42,8 @@ namespace renderer
             static_assert(sizeof(vec4) == 16, "Invalid physical history buffer layout");
             std::vector<GPULight> previouslights, currentlights;
             std::vector<vec4> localchanges, sunchanges;
+            bool lightchangescollected;
+            int checkerboardstreams;
 
             struct Caster
             {
@@ -162,7 +164,61 @@ namespace renderer
                 return mask & (1 << SKY_MOMENTS) ? HISTORY_COUNT : mask & (1 << DIRECT_MOMENTS) ? SKY_MOMENTS : DIRECT_MOMENTS;
             }
 
-            struct TemporalBuffers
+            struct CasterChanges
+            {
+                uint previousscenegeneration, previousstaticgeneration;
+                std::vector<Caster> previouscasters, previousstaticcasters, currentcasters;
+                std::vector<vec4> changes;
+
+                void collectcasterchanges(bool compare)
+                {
+                    const auto add = [&](const vec &lo, const vec &hi, uint mask)
+                    {
+                        const vec center = vec(lo).add(hi).mul(0.5f);
+                        const vec extent = vec(hi).sub(lo).mul(0.5f).add(0.001f);
+                        changes.emplace_back(center, extent.magnitude());
+                        changes.emplace_back(extent, float(mask));
+                    };
+                    const auto changed = [&](const Caster *old, const Caster *next)
+                    {
+                        if(!compare || (old && next && *old == *next)) return;
+                        if(old && next && old->mask == next->mask &&
+                           old->lo.x <= next->hi.x && next->lo.x <= old->hi.x &&
+                           old->lo.y <= next->hi.y && next->lo.y <= old->hi.y &&
+                           old->lo.z <= next->hi.z && next->lo.z <= old->hi.z)
+                        {
+                            add(vec(old->lo).min(next->lo), vec(old->hi).max(next->hi), old->mask);
+                            return;
+                        }
+                        if(old) add(old->lo, old->hi, old->mask);
+                        if(next) add(next->lo, next->hi, next->mask);
+                    };
+                    const uint generation = raytracing::generation(), staticgeneration = raytracing::staticgeneration();
+                    if(!compare || generation != previousscenegeneration)
+                    {
+                        raytracing::visitresidentinstances([](uint id, uint mask, unsigned long long signature, const float *bounds,
+                                                               const float *transform, void *data)
+                        {
+                            Caster caster = { id, mask, signature, vec(bounds), vec(bounds + 3) };
+                            memcpy(caster.transform, transform, sizeof(caster.transform));
+                            static_cast<std::vector<Caster> *>(data)->push_back(caster);
+                        }, &currentcasters);
+                        eachchange(previouscasters, currentcasters, [](const Caster &caster) { return caster.id; }, changed);
+                        previousscenegeneration = generation;
+                    }
+                    if(!compare || staticgeneration != previousstaticgeneration)
+                    {
+                        raytracing::visitstaticcasters([](uint id, uint mask, uint revision, const vec &lo, const vec &hi, void *data)
+                        {
+                            static_cast<std::vector<Caster> *>(data)->push_back({ id, mask, revision, lo, hi });
+                        }, &currentcasters);
+                        eachchange(previousstaticcasters, currentcasters, [](const Caster &caster) { return caster.id; }, changed);
+                        previousstaticgeneration = staticgeneration;
+                    }
+                }
+            };
+
+            struct TemporalBuffers : CasterChanges
             {
                 GLuint history[HISTORY_COUNT][2], historyfbos[2];
                 int width, height, side, valid, configured, failed;
@@ -173,9 +229,6 @@ namespace renderer
                 SpatialBuffers spatialbuffers[2];
                 TemporalView previousview;
                 HistoryLayout previouslayout;
-                uint previousscenegeneration, previousstaticgeneration;
-                std::vector<Caster> previouscasters, previousstaticcasters, currentcasters;
-                std::vector<vec4> changes;
 
                 void cleanup();
                 TemporalOutput reconstruct(Shader &program, Shader *variance, Shader *spatial, int samples, int signals,
@@ -459,62 +512,58 @@ namespace renderer
                     output.variance[signal] = buffers.variance[source];
                     output.signals |= 1 << signal;
                 }
-                void collectcasterchanges(bool compare)
-                {
-                    const auto add = [&](const vec &lo, const vec &hi, uint mask)
-                    {
-                        const vec center = vec(lo).add(hi).mul(0.5f);
-                        const vec extent = vec(hi).sub(lo).mul(0.5f).add(0.001f);
-                        changes.emplace_back(center, extent.magnitude());
-                        changes.emplace_back(extent, float(mask));
-                    };
-                    const auto changed = [&](const Caster *old, const Caster *next)
-                    {
-                        if(!compare || (old && next && *old == *next)) return;
-                        if(old && next && old->mask == next->mask &&
-                           old->lo.x <= next->hi.x && next->lo.x <= old->hi.x &&
-                           old->lo.y <= next->hi.y && next->lo.y <= old->hi.y &&
-                           old->lo.z <= next->hi.z && next->lo.z <= old->hi.z)
-                        {
-                            add(vec(old->lo).min(next->lo), vec(old->hi).max(next->hi), old->mask);
-                            return;
-                        }
-                        if(old) add(old->lo, old->hi, old->mask);
-                        if(next) add(next->lo, next->hi, next->mask);
-                    };
-                    const uint generation = raytracing::generation(), staticgeneration = raytracing::staticgeneration();
-                    if(!compare || generation != previousscenegeneration)
-                    {
-                        raytracing::visitresidentinstances([](uint id, uint mask, unsigned long long signature, const float *bounds,
-                                                               const float *transform, void *data)
-                        {
-                            Caster caster = { id, mask, signature, vec(bounds), vec(bounds + 3) };
-                            memcpy(caster.transform, transform, sizeof(caster.transform));
-                            static_cast<std::vector<Caster> *>(data)->push_back(caster);
-                        }, &currentcasters);
-                        eachchange(previouscasters, currentcasters, [](const Caster &caster) { return caster.id; }, changed);
-                        previousscenegeneration = generation;
-                    }
-                    if(!compare || staticgeneration != previousstaticgeneration)
-                    {
-                        raytracing::visitstaticcasters([](uint id, uint mask, uint revision, const vec &lo, const vec &hi, void *data)
-                        {
-                            static_cast<std::vector<Caster> *>(data)->push_back({ id, mask, revision, lo, hi });
-                        }, &currentcasters);
-                        eachchange(previousstaticcasters, currentcasters, [](const Caster &caster) { return caster.id; }, changed);
-                        previousstaticgeneration = staticgeneration;
-                    }
-                }
-
             };
 
             // Native direct and sky share geometry and draw together. Each reduced stream owns its own ping-pong state.
             TemporalBuffers histories[3];
+
+            struct CheckerboardHistory : CasterChanges
+            {
+                TemporalView view;
+                HistoryLayout layout;
+                uint frame;
+                int localend, sunend, nativewidth, nativeheight;
+                bool packednormal, valid, reuse;
+            };
+            CheckerboardHistory checkerboardhistory[2];
+
+            void preparelightchanges()
+            {
+                if(lightchangescollected) return;
+                snapshottemporallights();
+                lightchangescollected = true;
+            }
+
+            void appendlightchanges(std::vector<vec4> &changes, bool visibility, int &localend, int &sunend)
+            {
+                preparelightchanges();
+                changes.insert(changes.end(), localchanges.begin(), localchanges.end());
+                localend = int(changes.size());
+                if(visibility) changes.insert(changes.end(), sunchanges.begin(), sunchanges.end());
+                sunend = int(changes.size());
+            }
+
+            void bindhistorychanges(int localend, int sunend, int casterend, bool visibility, bool includeDelta)
+            {
+                const LightStorage storage = lightstorage();
+                LOCALPARAMI(physicalLightCounts, storage.staticcount, storage.dynamiccount);
+                LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, storage.localgridbase);
+                LOCALPARAMI(physicalTemporalChanges, localend, sunend, casterend, visibility ? temporalskyoccluders() : 0);
+                LOCALPARAMI(physicalTemporalSun, visibility && storage.sunactive ? storage.sunslot : -1);
+                LOCALPARAMI(physicalTemporalTrace, visibility);
+                LOCALPARAMI(physicalHistoryIncludesDelta, includeDelta);
+            }
+        }
+
+        static void invalidatetemporalhistory(int signals)
+        {
+            for(TemporalBuffers &buffers : histories) buffers.valid &= ~signals;
         }
 
         void invalidatelightinghistory(int signals)
         {
-            for(TemporalBuffers &buffers : histories) buffers.valid &= ~signals;
+            invalidatetemporalhistory(signals);
+            loopi(2) if(signals & (1 << i)) checkerboardhistory[i].valid = false;
         }
 
         void retainnativehistory(int signals)
@@ -551,10 +600,11 @@ namespace renderer
             changebuffer = 0;
             changecapacity = 0;
             previouslights.clear();
+            for(CheckerboardHistory &history : checkerboardhistory) history = {};
         }
 
         VARFP(lightingtemporal, 0, 1, 1, {
-            invalidatelightinghistory(TEMPORAL_DIRECT);
+            invalidatetemporalhistory(TEMPORAL_DIRECT);
             for(TemporalBuffers &buffers : histories)
             {
                 if(!lightingtemporal && buffers.history[DIRECT_HISTORY][0]) buffers.releasehistorytextures(DIRECT_HISTORY);
@@ -562,16 +612,16 @@ namespace renderer
             }
         });
         VARFP(skylightingtemporal, 0, 1, 1, {
-            invalidatelightinghistory(TEMPORAL_SKY);
+            invalidatetemporalhistory(TEMPORAL_SKY);
             for(TemporalBuffers &buffers : histories)
             {
                 if(!skylightingtemporal && buffers.history[SKY_HISTORY][0]) buffers.releasehistorytextures(SKY_HISTORY);
                 buffers.failed = 0;
             }
         });
-        VARFP(lightingtemporalframes, 1, 32, 255, invalidatelightinghistory(TEMPORAL_DIRECT));
-        VARFP(skylightingtemporalframes, 1, 64, 255, invalidatelightinghistory(TEMPORAL_SKY));
-        VARFP(lightingtemporalvalidation, 0, 1, 1, invalidatelightinghistory());
+        VARFP(lightingtemporalframes, 1, 32, 255, invalidatetemporalhistory(TEMPORAL_DIRECT));
+        VARFP(skylightingtemporalframes, 1, 64, 255, invalidatetemporalhistory(TEMPORAL_SKY));
+        VARFP(lightingtemporalvalidation, 0, 1, 1, invalidatetemporalhistory(TEMPORAL_ALL));
         VAR(lightingtemporaldebug, 0, 0, 9);
         VAR(lightingtemporalsignal, 0, 0, 1);
         VAR(lightingtemporalreason, 0, 0, 15);
@@ -587,19 +637,20 @@ namespace renderer
 
         void invalidatelegacyhistory(int signals)
         {
-            if(!lightingtemporalvalidation) invalidatelightinghistory(signals);
+            if(!lightingtemporalvalidation) invalidatetemporalhistory(signals);
         }
 
         void collecttemporallights(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount)
         {
             localchanges.clear();
             sunchanges.clear();
-            const auto collect = [](const GPULight *lights, int count)
+            const bool packed = (checkerboardstreams & TEMPORAL_DIRECT) != 0;
+            const auto collect = [packed](const GPULight *lights, int count)
             {
                 loopi(count)
                 {
                     const GPULight &light = lights[i];
-                    if(light.metadata[1] != SKY && (light.metadata[2] & DELTA) == 0) currentlights.push_back(light);
+                    if(light.metadata[1] != SKY && (packed || (light.metadata[2] & DELTA) == 0)) currentlights.push_back(light);
                 }
             };
             collect(statics, staticcount);
@@ -607,7 +658,8 @@ namespace renderer
             eachchange(previouslights, currentlights, [](const GPULight &light) { return light.metadata[0]; },
                        [](const GPULight *old, const GPULight *next)
             {
-                if(!((histories[0].valid | histories[1].valid) & TEMPORAL_DIRECT) || (old && next && !memcmp(old, next, sizeof(*old)))) return;
+                if(!checkerboardhistory[0].reuse && !((histories[0].valid | histories[1].valid) & TEMPORAL_DIRECT)) return;
+                if(old && next && !memcmp(old, next, sizeof(*old))) return;
                 auto &regions = (old ? old->metadata[1] : next->metadata[1]) == SUN ? sunchanges : localchanges;
                 const size_t first = regions.size();
                 addlightregion(old);
@@ -691,6 +743,73 @@ namespace renderer
             // Cube's perspective projection has clip.w = -eye.z.
             currentview.ray = vec4(2.0f/(vieww*projmatrix.a.x), 2.0f/(viewh*projmatrix.b.y),
                                    (projmatrix.c.x - 1.0f)/projmatrix.a.x, (projmatrix.c.y - 1.0f)/projmatrix.b.y);
+        }
+
+        void beginlightinghistoryframe(int checkerboard)
+        {
+            lightchangescollected = false;
+            checkerboardstreams = checkerboard;
+            loopi(2) if(!(checkerboard & (1 << i)))
+                checkerboardhistory[i].valid = checkerboardhistory[i].reuse = false;
+        }
+
+        void drawcheckerboard(Shader &program, int index, int width, int height, int samples, const Shader *visibility,
+                              bool offsetreceiver, uint frame, int debug)
+        {
+            CheckerboardHistory &history = checkerboardhistory[index];
+            if(!debug)
+            {
+                const HistoryLayout layout = { samples, gdepthformat, tqaa, visibility, offsetreceiver,
+                                               nearplane, float(farplane), pbrroughnessscale, pbrspecularscale };
+                const bool packednormal = usepacknorm();
+                history.reuse = history.valid && history.frame + 1 == frame && layout == history.layout &&
+                                history.nativewidth == vieww && history.nativeheight == viewh && packednormal == history.packednormal &&
+                                currentview.camera.dist(history.view.camera) <= 64.0f;
+                history.layout = layout;
+                history.nativewidth = vieww;
+                history.nativeheight = viewh;
+                history.packednormal = packednormal;
+                history.changes.clear();
+                history.localend = history.sunend = 0;
+                if(!index) appendlightchanges(history.changes, visibility != nullptr, history.localend, history.sunend);
+                if(visibility) history.collectcasterchanges(history.reuse);
+            }
+            ChangeBinding changed;
+            const bool reuse = history.reuse && (!debug || debug >= 4) && changed.bind(history.changes);
+            program.set();
+            LOCALPARAMI(physicalCheckerboard, frame & 1u, reuse, index, debug);
+            LOCALPARAMI(physicalLightingSize, width, height);
+            LOCALPARAMF(physicalCheckerboardFar, float(farplane));
+            LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
+            LOCALPARAM(physicalCurrentWorld, currentview.world);
+            LOCALPARAM(physicalCheckerboardCamera, currentview.camera);
+            if(!debug)
+            {
+                const LightStorage storage = lightstorage();
+                LOCALPARAMI(physicalCheckerboardSamples, index == 0 ? storage.samplemap : 0, storage.sampletiles, storage.previoussampletiles);
+                LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, storage.localgridbase);
+            }
+            if(reuse)
+            {
+                const bool stationary = currentview.camera == history.view.camera && samematrix(currentview.rotation, history.view.rotation) &&
+                                        samematrix(currentview.unjittered, history.view.unjittered);
+                LOCALPARAMI(physicalCheckerboardStationary, stationary);
+                LOCALPARAM(physicalPreviousWorld, history.view.world);
+                LOCALPARAM(physicalPreviousProjection, history.view.viewprojection);
+                bindhistorychanges(history.localend, history.sunend, int(history.changes.size()), visibility != nullptr, true);
+            }
+            const auto pass = debug ? profiling::PHYSICAL_SIGNAL_DEBUG :
+                              index ? profiling::PHYSICAL_SKY_CHECKERBOARD_RECONSTRUCT : profiling::PHYSICAL_DIRECT_CHECKERBOARD_RECONSTRUCT;
+            profiling::Scope timer(pass);
+            screenquad();
+        }
+
+        void finishcheckerboard(int index, uint frame)
+        {
+            CheckerboardHistory &history = checkerboardhistory[index];
+            history.view = currentview;
+            history.frame = frame;
+            history.valid = true;
         }
 
         TemporalOutput TemporalBuffers::reconstruct(Shader &program, Shader *variance, Shader *spatial, int samples, int signals,
@@ -777,11 +896,7 @@ namespace renderer
                     changes.clear();
                     if(accumulation & TEMPORAL_DIRECT)
                     {
-                        snapshottemporallights();
-                        changes.insert(changes.end(), localchanges.begin(), localchanges.end());
-                        localend = int(changes.size());
-                        if(visibility) changes.insert(changes.end(), sunchanges.begin(), sunchanges.end());
-                        sunend = int(changes.size());
+                        appendlightchanges(changes, visibility != nullptr, localend, sunend);
                     }
                     collectcasterchanges(valid != 0);
                     if(!changed.bind(changes))
@@ -801,12 +916,8 @@ namespace renderer
                 LOCALPARAM(physicalCurrentWorld, currentview.world);
                 if(lightingtemporalvalidation)
                 {
-                    const LightStorage storage = lightstorage();
-                    LOCALPARAMI(physicalLightCounts, storage.staticcount, storage.dynamiccount);
-                    LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE);
-                    LOCALPARAMI(physicalTemporalChanges, localend, sunend, int(changes.size()), visibility ? temporalskyoccluders() : 0);
-                    LOCALPARAMI(physicalTemporalSun, visibility && storage.sunactive ? storage.sunslot : -1);
-                    LOCALPARAMI(physicalTemporalTrace, visibility != nullptr);
+                    bindhistorychanges(localend, sunend, int(changes.size()), visibility != nullptr,
+                                       stream == TEMPORAL_DIRECT && (checkerboardstreams & TEMPORAL_DIRECT) != 0);
                     LOCALPARAMF(physicalTemporalSkyFrames, temporalskyframes());
                     LOCALPARAM(physicalCurrentRay, currentview.ray);
                 }

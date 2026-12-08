@@ -88,13 +88,22 @@ namespace renderer
                 }
             };
 
-            SignalBuffers nativecapture, reducedcapture[2];
+            SignalBuffers nativecapture, reducedcapture[2], packedcapture[2][2];
+            Shader *checkerboardshader;
+            ivec2 failedpackedsize[2];
             string resolutionprofile;
             bool hasresolutionprofile;
+
+            void releasepackedcapture(int index)
+            {
+                for(SignalBuffers &buffer : packedcapture[index]) if(buffer.mask) buffer.cleanup();
+            }
 
             void resetscaledlighting(int index)
             {
                 if(reducedcapture[index].mask) reducedcapture[index].cleanup();
+                releasepackedcapture(index);
+                failedpackedsize[index] = ivec2(0, 0);
                 cleanupscaledhistory(1 << index);
                 invalidatelightinghistory(1 << index);
             }
@@ -163,7 +172,7 @@ namespace renderer
             {
                 GLenum target;
                 int first, count;
-                GLint textures[SIGNAL_COUNT], samplers[SIGNAL_COUNT];
+                GLint textures[5], samplers[5];
 
                 ScopedSignalTextures(GLenum target, int first, int count, const GLuint *signals) : target(target), first(first), count(count)
                 {
@@ -200,7 +209,7 @@ namespace renderer
 
             void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, bool statistics,
                                 const TemporalOutput &history, const SpatialOutput &filtered, bool spatialdebug, GLuint reflections,
-                                int scaled, int upscale, bool compact, const GLuint *reconstructed)
+                                int scaled, int checkerboard, int upscale, bool compact, const GLuint *reconstructed)
             {
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -250,6 +259,7 @@ namespace renderer
                         {
                             LOCALPARAMI(physicalSpatialSignals, filtered.signals);
                             LOCALPARAMI(physicalScaledSignals, scaled);
+                            LOCALPARAMI(physicalCheckerboardSignals, checkerboard);
                             if(scaled) bindupsampleparams(upscale, layout.mode == RESOLVE ? 0 : samplecount);
                             LOCALPARAMI(physicalCompactCapture, compact);
                         }
@@ -271,6 +281,10 @@ namespace renderer
 
         FVARFP(lightingresolution, 0.25f, 1.0f, 1.0f, resetscaledlighting(0));
         FVARFP(skylightingresolution, 0.25f, 1.0f, 1.0f, resetscaledlighting(1));
+        VARFP(lightingcheckerboard, 0, 1, 1, resetscaledlighting(0));
+        VARFP(skylightingcheckerboard, 0, 1, 1, resetscaledlighting(1));
+        VAR(lightingcheckerboarddebug, 0, 0, 6);
+        VAR(lightingcheckerboardsignal, 0, 0, 1);
         VARP(lightingupscale, 0, 1, 1);
         VARP(skylightingupscale, 0, 1, 1);
         VAR(lightingresolutiondebug, 0, 0, 8);
@@ -281,7 +295,13 @@ namespace renderer
         void cleanupsignals()
         {
             if(nativecapture.mask) nativecapture.cleanup();
-            for(SignalBuffers &buffer : reducedcapture) if(buffer.mask) buffer.cleanup();
+            loopi(2)
+            {
+                if(reducedcapture[i].mask) reducedcapture[i].cleanup();
+                releasepackedcapture(i);
+                failedpackedsize[i] = ivec2(0, 0);
+            }
+            checkerboardshader = nullptr;
             hasresolutionprofile = false;
         }
 
@@ -296,21 +316,53 @@ namespace renderer
             return false;
         }
 
-        int setupscaledlighting()
+        static Shader *loadcheckerboardshader(int samples, bool debug)
+        {
+            defformatstring(name, "physicallighting_checkerboard_%d_%d_%d", int(samples != 0), gdepthformat, int(debug));
+            const char *command = "exec sauerract/config/glsl/lighting/checkerboard.cfg; physicallightcheckerboardshader %s %d %d";
+            Shader *shader = generateshader(name, command, name, int(samples != 0), int(debug));
+            return shader != nullshader ? shader : nullptr;
+        }
+
+        int setupscaledlighting(int samples)
         {
             if(editmode && fullbright) return 0;
-            const float scales[] = { lightingresolution, skyactive() ? skylightingresolution : 1.0f };
+            const bool sky = skyactive();
+            const float scales[] = { lightingresolution, sky ? skylightingresolution : 1.0f };
+            const bool packed[] = { lightingcheckerboard != 0, sky && skylightingcheckerboard != 0 };
+            checkerboardshader = (packed[0] || packed[1]) && hwtexunits >= 8 ? loadcheckerboardshader(samples, false) : nullptr;
             int signals = 0;
             loopi(2)
             {
                 const int w = max(1, int(ceilf(vieww*scales[i]))), h = max(1, int(ceilf(viewh*scales[i])));
                 SignalBuffers &buffer = reducedcapture[i];
-                if(w == vieww && h == viewh)
+                bool checkerboard = packed[i] && checkerboardshader && (w > 1 || h > 1);
+                const bool changed = buffer.width != w || buffer.height != h;
+                const bool waspacked = packedcapture[i][0].fbo && packedcapture[i][1].fbo;
+                if((!checkerboard && waspacked) || (changed && buffer.mask)) resetscaledlighting(i);
+                if(checkerboard && failedpackedsize[i] != ivec2(w, h))
+                {
+                    const int mask = (1 << i) | (1 << CURRENT_DIRECT_TAIL);
+                    checkerboard = packedcapture[i][0].setup((w + 1)/2, h, 0, mask, false) &&
+                                   packedcapture[i][1].setup((w + 1)/2, h, 0, mask, false);
+                    if(!checkerboard)
+                    {
+                        releasepackedcapture(i);
+                        failedpackedsize[i] = ivec2(w, h);
+                        conoutf(CON_WARN, "Physical %s checkerboard allocation failed. Using the full lighting grid.", i ? "sky" : "direct");
+                    }
+                    if(checkerboard != waspacked)
+                    {
+                        cleanupscaledhistory(1 << i);
+                        invalidatelightinghistory(1 << i);
+                    }
+                }
+                else checkerboard = false;
+                if(!checkerboard && w == vieww && h == viewh)
                 {
                     if(buffer.mask) resetscaledlighting(i);
                     continue;
                 }
-                const bool changed = buffer.width != w || buffer.height != h;
                 if(buffer.setup(w, h, 0, 1 << i, false)) signals |= 1 << i;
                 else if(changed) conoutf(CON_WARN, "Physical %s lighting could not allocate reduced signals. Using native resolution.",
                                          i ? "sky" : "direct");
@@ -323,10 +375,11 @@ namespace renderer
             return scaled && (scaled & TEMPORAL_SKY || !lightingsky) && !(reconstruction & ~scaled);
         }
 
-        void directcapturesize(int &width, int &height)
+        bool directcapturesize(int &width, int &height)
         {
             width = reducedcapture[0].width;
             height = reducedcapture[0].height;
+            return packedcapture[0][0].fbo && packedcapture[0][1].fbo;
         }
 
         const char *lightingresolutionprofile()
@@ -340,7 +393,8 @@ namespace renderer
             else conoutf("No physical lighting dimensions available");
         });
 
-        static bool displayresolutiondebug(int samples, const TemporalOutput *history, const GLuint *reconstructed, int scaled, int upscale)
+        static bool displayresolutiondebug(int samples, const TemporalOutput *history, const GLuint *reconstructed,
+                                           int scaled, int checkerboard, int upscale)
         {
             const int signal = lightingresolutiondebug <= 2 ? lightingresolutiondebug - 1 : lightingtemporalsignal;
             if(!(scaled & (1 << signal))) return false;
@@ -357,6 +411,7 @@ namespace renderer
             LOCALPARAMI(physicalLightingSize, buffer.width, buffer.height);
             LOCALPARAMI(physicalResolutionDebug, lightingresolutiondebug, textures[2] != 0);
             LOCALPARAMI(physicalUpscaleDebug, (upscale & (1 << signal)) != 0);
+            LOCALPARAMI(physicalCheckerboardDebugEstimate, (checkerboard & (1 << signal)) != 0);
             screenquad();
             return true;
         }
@@ -425,7 +480,15 @@ namespace renderer
             const bool usevisibility = visibility.shader != nullptr;
             if(diagnostic && visibilityshader.shader && !usevisibility) return false;
             const bool evaluatesky = skyactive() && (!diagnostic || skydebug);
-            if(!evaluatesky) temporalsignals &= ~TEMPORAL_SKY;
+            if(!evaluatesky)
+            {
+                temporalsignals &= ~TEMPORAL_SKY;
+                scaled &= ~TEMPORAL_SKY;
+            }
+            int checkerboard = 0;
+            loopi(2) if((scaled & (1 << i)) && checkerboardshader && packedcapture[i][0].fbo && packedcapture[i][1].fbo)
+                checkerboard |= 1 << i;
+            if(!diagnostic) beginlightinghistoryframe(checkerboard);
             const int skyunit = usevisibility ? visibilityshader.skyunit : 5;
             const SkyBindings sky(evaluatesky, skyunit, skydebug);
             const profiling::Pass pass = temporal ? profiling::PHYSICAL_TEMPORAL_TRACE :
@@ -473,10 +536,23 @@ namespace renderer
             const int native = temporalsignals & ~scaled;
             const int upscale = scaled & ((lightingupscale ? TEMPORAL_DIRECT : 0) | (skylightingupscale ? TEMPORAL_SKY : 0));
             const int animated = temporalsignals & (temporalrequests() | (spatial ? spatialrequests() : 0));
-            const int sampletiles = scaled & TEMPORAL_DIRECT ? storage.sampletiles : 0;
+            const int sampletiles = (scaled & TEMPORAL_DIRECT) != 0 ? storage.sampletiles : 0;
+            const int samplemap = (checkerboard & TEMPORAL_DIRECT) != 0 ? storage.samplemap : 0;
             const bool offsetreceiver = inputs.shadowoffset && usevisibility;
             static uint frame = 0;
-            const int samplingframe = int(frame++ & uint(INT_MAX));
+            const uint lightingframe = frame++;
+            const int samplingframe = int(lightingframe & uint(INT_MAX));
+            const int parity = samplingframe & 1;
+            const auto reconstruct = [&](Shader &reconstruction, int index, int debug)
+            {
+                const SignalBuffers &buffer = reducedcapture[index];
+                const SignalBuffers &current = packedcapture[index][parity], &previous = packedcapture[index][parity ^ 1];
+                const GLuint textures[] = { current.textures[index], previous.textures[index], current.textures[CURRENT_DIRECT_TAIL],
+                                            previous.textures[CURRENT_DIRECT_TAIL], buffer.textures[index] };
+                const ScopedSignalTextures raw(GL_TEXTURE_RECTANGLE, 5, debug ? 5 : 4, textures);
+                drawcheckerboard(reconstruction, index, buffer.width, buffer.height, samplecount, visibility.shader,
+                                 offsetreceiver, lightingframe, debug);
+            };
             const auto trace = [&](int stream, profiling::Pass drawpass)
             {
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -484,7 +560,7 @@ namespace renderer
                     const SamplingBindings sampling(layout.bluenoise ? samplingtexture() : 0, skyunit + 1);
                     program.set();
                     LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
-                    LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE);
+                    LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, storage.localgridbase);
                     if(usevisibility) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
                     LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
                     LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
@@ -494,8 +570,11 @@ namespace renderer
                         LOCALPARAMI(physicalDirectReconstruct, ((temporalsignals | scaled) & TEMPORAL_DIRECT) != 0);
                         LOCALPARAMI(physicalReducedStream, stream);
                         LOCALPARAMI(physicalScaledSignals, scaled);
+                        LOCALPARAMI(physicalCheckerboardSignals, checkerboard);
+                        LOCALPARAMI(physicalCheckerboardParity, parity);
                         if(scaled && !stream && layout.mode == RESOLVE) bindupsampleparams(upscale, samplecount);
                         LOCALPARAMI(physicalSampleTiles, sampletiles);
+                        LOCALPARAMI(physicalSampleMap, samplemap);
                         if(sampletiles) LOCALPARAMI(physicalDirectSize, reducedcapture[0].width, reducedcapture[0].height);
                         LOCALPARAMI(physicalCompactCapture, !stream && compact);
                         if(stream)
@@ -542,9 +621,10 @@ namespace renderer
                             }
                             else
                             {
-                                if(!sampletiles)
+                                if(samplemap) probe(2, profiling::PHYSICAL_CHECKERBOARD_FALLBACK_PROBE);
+                                else if(!sampletiles)
                                 {
-                                    probe(1, profiling::PHYSICAL_DIFFUSE_PROBE);
+                                    if(!(checkerboard & TEMPORAL_DIRECT)) probe(1, profiling::PHYSICAL_DIFFUSE_PROBE);
                                     probe(2, profiling::PHYSICAL_SPECULAR_PROBE);
                                 }
                                 if(evaluatesky && !(scaled & TEMPORAL_SKY)) probe(3, profiling::PHYSICAL_SKY_PROBE);
@@ -570,10 +650,20 @@ namespace renderer
                 {
                     const int stream = 1 << i;
                     const SignalBuffers &buffer = reducedcapture[i];
-                    glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, buffer.fbo);
-                    glViewport(0, 0, buffer.width, buffer.height);
-                    trace(stream, i ? profiling::PHYSICAL_SKY_REDUCED_TRACE :
-                                 sampletiles ? profiling::PHYSICAL_REDUCED_SHARED : profiling::PHYSICAL_DIRECT_REDUCED_TRACE);
+                    const bool packed = (checkerboard & stream) != 0;
+                    const SignalBuffers &raw = packed ? packedcapture[i][parity] : buffer;
+                    glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, raw.fbo);
+                    glViewport(0, 0, raw.width, raw.height);
+                    if(packed)
+                    {
+                        trace(stream, i ? profiling::PHYSICAL_SKY_CHECKERBOARD_TRACE :
+                                      samplemap ? profiling::PHYSICAL_DIRECT_CHECKERBOARD_SHARED : profiling::PHYSICAL_DIRECT_CHECKERBOARD_TRACE);
+                        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, buffer.fbo);
+                        glViewport(0, 0, buffer.width, buffer.height);
+                        reconstruct(*checkerboardshader, i, 0);
+                    }
+                    else trace(stream, i ? profiling::PHYSICAL_SKY_REDUCED_TRACE :
+                                      sampletiles ? profiling::PHYSICAL_REDUCED_SHARED : profiling::PHYSICAL_DIRECT_REDUCED_TRACE);
                     if(!i && sampletiles) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 
                     if(scaledtemporal && (temporalsignals & stream))
@@ -597,7 +687,13 @@ namespace renderer
                 const int resolvetextures = scaled && layout.mode == RESOLVE ? 2 : 0;
                 const ScopedSignalTextures resolve(GL_TEXTURE_RECTANGLE, skyunit + 3, resolvetextures, reconstructed);
                 const bool currentonly = (scaled & TEMPORAL_DIRECT) && (!evaluatesky || (scaled & TEMPORAL_SKY));
-                trace(0, !currentonly ? pass : sampletiles ? profiling::PHYSICAL_NATIVE_MATERIAL : profiling::PHYSICAL_NATIVE_CURRENT);
+                const profiling::Pass nativepass = samplemap ?
+                                                    (currentonly ? profiling::PHYSICAL_NATIVE_MATERIAL : profiling::PHYSICAL_NATIVE_MATERIAL_SKY) :
+                                                    (checkerboard & TEMPORAL_DIRECT) ?
+                                                    (currentonly ? profiling::PHYSICAL_NATIVE_SPECULAR : profiling::PHYSICAL_NATIVE_SPECULAR_SKY) :
+                                                    !currentonly ? pass : sampletiles ? profiling::PHYSICAL_NATIVE_MATERIAL :
+                                                    profiling::PHYSICAL_NATIVE_CURRENT;
+                trace(0, nativepass);
             }
 
             if(capture)
@@ -623,10 +719,14 @@ namespace renderer
                 }
                 glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 glEnable(GL_BLEND);
-                if(!scaled || !lightingresolutiondebug ||
-                   !displayresolutiondebug(samplecount, histories, reconstructed, scaled, upscale))
+                const bool showcheckerboard = lightingcheckerboarddebug && (checkerboard & (1 << lightingcheckerboardsignal)) && hwtexunits >= 8;
+                Shader *checkerboarddebug = showcheckerboard ? loadcheckerboardshader(samplecount, true) : nullptr;
+                if(checkerboarddebug) reconstruct(*checkerboarddebug, lightingcheckerboardsignal, lightingcheckerboarddebug);
+                else if(!scaled || !lightingresolutiondebug ||
+                        !displayresolutiondebug(samplecount, histories, reconstructed, scaled, checkerboard, upscale))
                     displaysignals(*compositor, layout, samplecount, temporal != nullptr, variancedebug, history, filtered, spatialdebug != nullptr,
-                                   reflections, scaled, upscale, compact, reconstructed);
+                                   reflections, scaled, checkerboard, upscale, compact, reconstructed);
+                loopi(2) if(checkerboard & (1 << i)) finishcheckerboard(i, lightingframe);
             }
             else invalidatelightinghistory();
 
@@ -636,9 +736,16 @@ namespace renderer
                 const int dh = scaled & TEMPORAL_DIRECT ? reducedcapture[0].height : viewh;
                 const int sw = !evaluatesky ? 0 : scaled & TEMPORAL_SKY ? reducedcapture[1].width : vieww;
                 const int sh = !evaluatesky ? 0 : scaled & TEMPORAL_SKY ? reducedcapture[1].height : viewh;
-                formatstring(resolutionprofile, "Direct %d x %d (%d px)  |  Sky %d x %d (%d px)  |  Specular/delta %s  |  Material %d x %d",
-                             dw, dh, dw*dh, sw, sh, sw*sh, sampletiles ? "direct grid" : scaled & TEMPORAL_DIRECT ? "native fallback" : "native",
-                             vieww, viewh);
+                const bool directpacked = (checkerboard & TEMPORAL_DIRECT) != 0, skypacked = (checkerboard & TEMPORAL_SKY) != 0;
+                const uint64_t dp = uint64_t(dw)*dh, sp = uint64_t(sw)*sh;
+                const char *specular = samplemap ? (storage.previoussampletiles ? "checkerboard direct grid" : "checkerboard direct grid (current)") :
+                                       sampletiles ? "direct grid" : "native";
+                formatstring(resolutionprofile,
+                             "Direct %d x %d (%llu px; grid %d x %d) | Sky %d x %d (%llu px; grid %d x %d) | "
+                             "Parity %d | Specular: %s | Material %d x %d",
+                             directpacked ? (dw + 1)/2 : dw, dh, static_cast<unsigned long long>(directpacked ? (dp + 1 - parity)/2 : dp),
+                             dw, dh, skypacked ? (sw + 1)/2 : sw, sh, static_cast<unsigned long long>(skypacked ? (sp + 1 - parity)/2 : sp),
+                             sw, sh, parity, specular, vieww, viewh);
                 hasresolutionprofile = true;
             }
             glDisable(GL_BLEND);

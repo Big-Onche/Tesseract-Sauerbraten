@@ -346,7 +346,7 @@ namespace renderer
             dynamiclights.write(dynamiccount++, light);
         }
 
-        bool synclightstorage(int samplewidth, int sampleheight)
+        bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard)
         {
             stats = {};
             const Uint64 start = SDL_GetPerformanceCounter();
@@ -381,9 +381,9 @@ namespace renderer
                 if(uploaded)
                 {
                     storage = { staticlights.name, dynamiclights.name, skytexture(), 0, int(staticlights.records.size()),
-                                int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false, false, 0 };
+                                int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false, false, 0, 0, 0, 0 };
                     uploaded = buildlocalgrid(staticlights.records.data(), storage.staticcount, dynamiclights.records.data(),
-                                              storage.dynamiccount, storage, samplewidth, sampleheight);
+                                              storage.dynamiccount, storage, samplewidth, sampleheight, checkerboard);
                 }
                 glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(previous));
             }

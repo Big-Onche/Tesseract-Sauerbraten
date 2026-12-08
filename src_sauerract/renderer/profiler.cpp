@@ -51,7 +51,12 @@ namespace renderer
                 "Probe: native sky diffuse sampling + trace", "Probe: direct reduced geometry gathers", "Probe: sky reduced geometry gathers",
                 "Reduced direct shared sampling + trace", "Probe: reduced direct diffuse sampling + trace",
                 "Probe: reduced direct specular sampling + trace", "Native direct material shading",
-                "Lighting geometry-guided upsampling + HDR composition"
+                "Lighting geometry-guided upsampling + HDR composition",
+                "Direct checkerboard diffuse trace", "Sky checkerboard diffuse trace",
+                "Direct checkerboard reconstruction", "Sky checkerboard reconstruction",
+                "Native direct specular capture", "Native direct specular + sky capture",
+                "Direct checkerboard shared sampling + trace", "Native direct material shading + sky capture",
+                "Probe: checkerboard native specular fallback"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;

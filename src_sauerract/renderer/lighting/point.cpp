@@ -32,11 +32,12 @@ namespace renderer
             };
 
             GLuint gridbuffer;
-            size_t gridcapacity;
+            size_t gridcapacity, packedslotwords;
+            int packedside, previouspackedtiles;
             std::vector<LightRect> bounds;
             std::vector<int> grid, cursors;
 
-            void appendbounds(const GPULight *lights, int count, int first, LightStorage &storage)
+            void appendbounds(const GPULight *lights, int count, int first, LightStorage &storage, bool checkerboard)
             {
                 loopi(count)
                 {
@@ -64,8 +65,10 @@ namespace renderer
                     const int x2 = min(vieww - 1, int(ceilf((sx2*0.5f + 0.5f)*vieww)));
                     const int y2 = min(viewh - 1, int(ceilf((sy2*0.5f + 0.5f)*viewh)));
                     if(x1 > x2 || y1 > y2) continue;
+                    const bool record = (flags & SPECULAR) || (!checkerboard && (flags & DELTA));
+                    const int records = record ? ((flags & DELTA) ? 1 : lightingsamples) : 0;
                     bounds.push_back({ x1/LOCAL_LIGHT_TILE_SIZE, y1/LOCAL_LIGHT_TILE_SIZE, x2/LOCAL_LIGHT_TILE_SIZE,
-                                       y2/LOCAL_LIGHT_TILE_SIZE, first + i, flags & DELTA ? 1 : flags & SPECULAR ? lightingsamples : 0 });
+                                       y2/LOCAL_LIGHT_TILE_SIZE, first + i, records });
                     storage.pointactive |= point && !(area && lightingarea);
                     storage.spotactive |= spot;
                     storage.areaactive |= area && lightingarea;
@@ -73,8 +76,8 @@ namespace renderer
             }
 
             // A reduced cell uses the tile of its representative native receiver. Reserve only the samples that
-            // native shading may need from delta contributions and specular-enabled finite emitters.
-            size_t appendsampletiles(int tileswide, int tileshigh, int width, int height, int sunrecords)
+            // native shading may need. Checkerboard keeps delta diffuse in the diffuse signal.
+            size_t appendsampletiles(int tileswide, int tileshigh, int width, int height, int sunrecords, bool checkerboard)
             {
                 const int cells = tileswide*tileshigh;
                 const size_t headers = grid.size();
@@ -94,10 +97,15 @@ namespace renderer
                 {
                     const int x = tile%tileswide, y = tile/tileswide;
                     // Bound the texel-center mapping conservatively at rounded tile boundaries.
-                    const int left = max(0, int(int64_t(x*LOCAL_LIGHT_TILE_SIZE)*width/vieww) - 1);
+                    int left = max(0, int(int64_t(x*LOCAL_LIGHT_TILE_SIZE)*width/vieww) - 1);
                     const int top = max(0, int(int64_t(y*LOCAL_LIGHT_TILE_SIZE)*height/viewh) - 1);
-                    const int right = min(width, int((int64_t((x+1)*LOCAL_LIGHT_TILE_SIZE)*width + vieww-1)/vieww) + 1);
+                    int right = min(width, int((int64_t((x+1)*LOCAL_LIGHT_TILE_SIZE)*width + vieww-1)/vieww) + 1);
                     const int bottom = min(height, int((int64_t((y+1)*LOCAL_LIGHT_TILE_SIZE)*height + viewh-1)/viewh) + 1);
+                    if(checkerboard)
+                    {
+                        left /= 2;
+                        right = (right + 1)/2;
+                    }
                     const int64_t stride = cursors[tile] ? 1 + 7*int64_t(cursors[tile]) : 0;
                     const int64_t extra = stride*(right-left)*(bottom-top);
                     if(extra > int64_t(gridcapacity - words)) return 0;
@@ -111,10 +119,49 @@ namespace renderer
                 }
                 return words;
             }
+
+            // Keep both frames under the existing SSBO binding. Upload headers and light indices only.
+            void uploadpackedsamples(size_t words, size_t map, size_t headers, int tiles, LightStorage &storage)
+            {
+                const bool paired = words <= gridcapacity/2;
+                size_t base = 0;
+                if(paired)
+                {
+                    if(words > packedslotwords)
+                    {
+                        const size_t capacity = min(max(words, packedslotwords*2), gridcapacity/2);
+                        glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(2*capacity*sizeof(int)), nullptr, GL_STREAM_DRAW);
+                        if(glGetError() != GL_NO_ERROR) return;
+                        packedslotwords = capacity;
+                        previouspackedtiles = packedside = 0;
+                    }
+                    base = packedside*packedslotwords;
+                }
+                else
+                {
+                    // A dense grid can still share this frame's samples if two slots would exceed the SSBO limit.
+                    glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(words*sizeof(int)), nullptr, GL_STREAM_DRAW);
+                    if(glGetError() != GL_NO_ERROR) return;
+                    packedslotwords = 0;
+                    previouspackedtiles = packedside = 0;
+                }
+                loopi(tiles) grid[headers + 5*i] += int(base);
+                glBufferSubData_(GL_SHADER_STORAGE_BUFFER, GLintptr(base*sizeof(int)), GLsizeiptr(grid.size()*sizeof(int)), grid.data());
+                if(glGetError() != GL_NO_ERROR) return;
+                storage.localgridbase = int(base);
+                storage.sampletiles = int(base + headers);
+                storage.previoussampletiles = previouspackedtiles;
+                storage.samplemap = int(base + map);
+                if(paired)
+                {
+                    previouspackedtiles = storage.sampletiles;
+                    packedside ^= 1;
+                }
+            }
         }
 
         bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage,
-                            int samplewidth, int sampleheight)
+                            int samplewidth, int sampleheight, bool checkerboard)
         {
             if(!gridcapacity)
             {
@@ -129,8 +176,8 @@ namespace renderer
 
             bounds.clear();
             storage.pointactive = storage.spotactive = storage.areaactive = false;
-            appendbounds(statics, staticcount, 0, storage);
-            appendbounds(dynamics, dynamiccount, staticcount, storage);
+            appendbounds(statics, staticcount, 0, storage, checkerboard);
+            appendbounds(dynamics, dynamiccount, staticcount, storage, checkerboard);
 
             // Each tile stores one interval in the packed index list. Depth stays a per-receiver test.
             grid.assign(cells + 1, 0);
@@ -155,20 +202,36 @@ namespace renderer
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, gridbuffer);
             if(samplewidth && sampleheight && glMemoryBarrier_)
             {
-                const int sunrecords = !storage.sunactive ? 0 : statics[storage.sunslot].metadata[2] & DELTA ? 1 : lightingsamples;
-                const size_t words = appendsampletiles(width, height, samplewidth, sampleheight, sunrecords);
+                const uint32_t sunflags = storage.sunactive ? statics[storage.sunslot].metadata[2] : 0;
+                const int sunrecords = !storage.sunactive || (checkerboard && !(sunflags & SPECULAR)) ? 0 :
+                                       (sunflags & DELTA) ? 1 : lightingsamples;
+                const size_t words = appendsampletiles(width, height, samplewidth, sampleheight, sunrecords, checkerboard);
                 if(words)
                 {
-                    glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(words*sizeof(int)), nullptr, GL_STREAM_DRAW);
-                    if(glGetError() == GL_NO_ERROR)
+                    if(checkerboard)
                     {
-                        glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(grid.size()*sizeof(int)), grid.data());
-                        if(glGetError() == GL_NO_ERROR) storage.sampletiles = int(end);
+                        const size_t mapwords = size_t(samplewidth)*sampleheight;
+                        if(mapwords <= gridcapacity - words) uploadpackedsamples(words + mapwords, words, end, cells, storage);
+                    }
+                    else
+                    {
+                        glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(words*sizeof(int)), nullptr, GL_STREAM_DRAW);
+                        if(glGetError() == GL_NO_ERROR)
+                        {
+                            glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(grid.size()*sizeof(int)), grid.data());
+                            if(glGetError() == GL_NO_ERROR) storage.sampletiles = int(end);
+                        }
                     }
                 }
                 grid.resize(end);
             }
-            if(!storage.sampletiles) glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(grid.size()*sizeof(int)), grid.data(), GL_STREAM_DRAW);
+            if(!checkerboard || !storage.sampletiles)
+            {
+                packedslotwords = 0;
+                previouspackedtiles = packedside = 0;
+                if(!storage.sampletiles)
+                    glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(grid.size()*sizeof(int)), grid.data(), GL_STREAM_DRAW);
+            }
             if(glGetError() != GL_NO_ERROR) return false;
             storage.localgrid = gridbuffer;
             storage.gridwidth = width;
@@ -179,7 +242,8 @@ namespace renderer
         {
             if(gridbuffer) glDeleteBuffers_(1, &gridbuffer);
             gridbuffer = 0;
-            gridcapacity = 0;
+            gridcapacity = packedslotwords = 0;
+            previouspackedtiles = packedside = 0;
         }
     }
 }

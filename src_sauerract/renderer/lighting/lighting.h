@@ -80,13 +80,17 @@ namespace renderer
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug = false);
         bool setupsignals(int samples, bool split, bool compact = false);
         void cleanupsignals();
-        int setupscaledlighting();
+        int setupscaledlighting(int samples);
         bool compactlightingcapture(int scaled, int reconstruction);
         const char *lightingresolutionprofile();
         int temporalrequests();
         int spatialrequests();
         Shader *loadspatialshader(const DirectLayout &layout);
         Shader *loadspatialdebugshader();
+        void beginlightinghistoryframe(int checkerboard);
+        void drawcheckerboard(Shader &program, int index, int width, int height, int samples, const Shader *visibility,
+                              bool offsetreceiver, uint frame, int debug = 0);
+        void finishcheckerboard(int index, uint frame);
         void capturetemporalview();
         extern int lightingtemporalvalidation, lightingtemporaldebug, lightingtemporalsignal;
         extern int lightingtemporalreason, lightingvariance, lightingvariancedebug;
@@ -195,7 +199,7 @@ namespace renderer
             unsigned int staticbuffer, dynamicbuffer, environment, localgrid;
             int staticcount, dynamiccount, sunslot, gridwidth;
             bool sunactive, pointactive, spotactive, areaactive;
-            int sampletiles;
+            int sampletiles, previoussampletiles, samplemap, localgridbase;
         };
 
         extern int lighting, lightingsundebug, lightingpoint, lightingpointdebug;
@@ -212,12 +216,12 @@ namespace renderer
         void setspotcone(GPULight &light, const vec &axis, int degrees);
         void tightenspotbounds(const GPULight &light, vec &center, float &range);
         bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage,
-                            int samplewidth, int sampleheight);
+                            int samplewidth, int sampleheight, bool checkerboard);
         void releaselocalgrid();
         LightStorage lightstorage();
         bool lightstoragesupported();
-        bool synclightstorage(int samplewidth, int sampleheight);
-        void directcapturesize(int &width, int &height);
+        bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard);
+        bool directcapturesize(int &width, int &height);
         void releaselightstorage();
         void clearmaplights();
         void maplightschanged();
