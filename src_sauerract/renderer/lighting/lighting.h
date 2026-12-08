@@ -31,6 +31,12 @@ namespace renderer
             unsigned int moments[2] = {}, variance = 0;
         };
 
+        struct SpatialOutput
+        {
+            unsigned int radiance[2] = {}, variance[2] = {};
+            int signals = 0, inputstatistics = 0;
+        };
+
         struct DirectLayout
         {
             SampleMode mode;
@@ -75,9 +81,13 @@ namespace renderer
         bool setupsignals(int samples, bool split);
         void cleanupsignals();
         int temporalrequests();
+        int spatialrequests();
+        Shader *loadspatialshader(const DirectLayout &layout);
+        Shader *loadspatialdebugshader();
         void capturetemporalview();
         extern int lightingtemporalvalidation, lightingtemporaldebug, lightingtemporalsignal;
         extern int lightingtemporalreason, lightingvariance, lightingvariancedebug;
+        extern int lightingspatialdebug, lightingspatialsignal;
         void snapshottemporallights();
         void collecttemporallights(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount);
         float temporalskyframes();
@@ -85,11 +95,12 @@ namespace renderer
         void invalidatelightinghistory(int signals = TEMPORAL_ALL);
         void invalidatelegacyhistory(int signals = TEMPORAL_ALL);
         void cleanuptemporal();
-        TemporalOutput reconstructlighting(Shader &program, Shader *variance, int samples, int signals, const Shader *visibility,
-                                           bool offsetreceiver);
+        TemporalOutput reconstructlighting(Shader &program, Shader *variance, Shader *spatial, int samples, int signals,
+                                           const Shader *visibility, bool offsetreceiver, SpatialOutput &filtered);
         bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
                          const VisibilityShader &visibilityshader, Shader *compositor = nullptr, bool skydebug = false, bool diagnostic = false,
-                         Shader *temporal = nullptr, int temporalsignals = 0, Shader *variance = nullptr, bool variancedebug = false);
+                         Shader *temporal = nullptr, int temporalsignals = 0, Shader *variance = nullptr, bool variancedebug = false,
+                         Shader *spatial = nullptr, Shader *spatialdebug = nullptr);
         extern int lightingsamplingdebug;
         unsigned int samplingtexture();
         struct SamplingBindings
