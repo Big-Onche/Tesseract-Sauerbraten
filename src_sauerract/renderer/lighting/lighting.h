@@ -111,6 +111,7 @@ namespace renderer
         private:
             int unit, texture = 0, sampler = 0, buffer = 0, generic = 0;
             int64_t offset = 0, size = 0;
+            int atmospheretexture = 0, atmospheresampler = 0;
             bool seamless = false;
         };
 

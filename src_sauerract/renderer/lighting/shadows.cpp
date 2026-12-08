@@ -117,6 +117,7 @@ namespace renderer
 
             GLint blocks, units, combined;
             const int sky = int(!diagnostics);
+            const int skyTextures = sky*2;
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
             if(blocks < 5 + int(statistics) + sky) return selection;
             glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
@@ -126,8 +127,8 @@ namespace renderer
             // Compile only the texture cases this scene can reach. Opaque-only scenes need no coverage samplers.
             const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
             const int extra = int(layout.bluenoise);
-            if(units < coverageSlots + 4 + int(hmmreceiver) + sky + extra ||
-               combined < int(coverageunit) + coverageSlots + (layout.bluenoise ? 2 : sky))
+            if(units < coverageSlots + 4 + int(hmmreceiver) + skyTextures + extra ||
+               combined < int(coverageunit) + coverageSlots + (sky ? 3 : layout.bluenoise ? 2 : 0))
                 coverage = -1;
             const int shaderMode = min(mode, 3);
             Shader *shader = nullptr;

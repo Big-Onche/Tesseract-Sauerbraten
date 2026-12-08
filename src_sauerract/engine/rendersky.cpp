@@ -1652,10 +1652,14 @@ static void drawAtmosphereMoon(const matrix4 &celestialmatrix, const vec &sundir
     endAtmosphereCelestialScissor(hadscissor, oldscissor);
 }
 
-static void drawatmosphere(float alpha = atmoalpha)
+struct AtmosphereScattering
 {
-    ensureAtmosphereRenderTarget();
+    float ground, top, inverseRayleigh, inverseMie, ozone, inverseOzone;
+    vec rayleigh, mie, mieExtinction, ozoneExtinction;
+};
 
+static AtmosphereScattering getAtmosphereScattering()
+{
     // Hillaire's Earth atmosphere model, expressed in kilometres to retain
     // enough precision on older GLSL implementations. atmoheight scales the
     // whole vertical density profile while atmoplanetsize only changes the
@@ -1679,8 +1683,85 @@ static void drawatmosphere(float alpha = atmoalpha)
     // amplified naturally along grazing solar paths, where the unwanted
     // yellow-green twilight cast occurs.
     betao.y *= 1.0f + max(atmotwilightgreen, 0.0f);
-    updateAtmosphereTransmittanceLUT(planetradius, planetradius + atmosphereheight, inverseRayleighScaleHeight, inverseMieScaleHeight,
-                                    25.0f*atmoheight, inverseOzoneHalfWidth, betar, betamextinction, betao);
+    return { planetradius, planetradius + atmosphereheight, inverseRayleighScaleHeight, inverseMieScaleHeight,
+             25.0f*atmoheight, inverseOzoneHalfWidth, betar, betam, betamextinction, betao };
+}
+
+static void prepareAtmosphereScattering(const AtmosphereScattering &air)
+{
+    updateAtmosphereTransmittanceLUT(air.ground, air.top, air.inverseRayleigh, air.inverseMie, air.ozone, air.inverseOzone,
+                                    air.rayleigh, air.mieExtinction, air.ozoneExtinction);
+}
+
+static vec getAtmosphereSunColor()
+{
+    return !atmosunlight.iszero() ? atmosunlight.tocolor().mul(atmosunlightscale)
+                                : getdirectionallightcolor().tocolor().mul(getdirectionallightscale());
+}
+
+// The scattering shader emits linear radiance. Its caller supplies the target's radiance scale.
+static void setAtmosphereScatteringParams(const AtmosphereScattering &air, const vec &suncolor, float alpha, float scale)
+{
+    LOCALPARAMF(atmosphereparams, air.ground, air.top, air.inverseRayleigh, air.inverseMie);
+    LOCALPARAMF(atmosphereparams2, air.ozone, air.inverseOzone, clamp(atmomultiscatter, 0.0f, 2.0f),
+                clamp(atmomieanisotropy, -0.99f, 0.99f));
+    LOCALPARAMF(atmospheretwilightparams, atmotwilightmie, atmotwilightrayleigh, atmotwilightantisolar,
+                atmotwilightgrazing*RAD);
+    LOCALPARAMF(atmospheretwilightambient, atmotwilightambient);
+    LOCALPARAM(betarayleigh, air.rayleigh);
+    LOCALPARAM(betamie, air.mie);
+    LOCALPARAM(mieextinction, air.mieExtinction);
+    LOCALPARAM(betaozone, air.ozoneExtinction);
+    LOCALPARAMF(atmospherelutparams, float(atmosphereTransmittanceWidth - 1)/atmosphereTransmittanceWidth,
+                float(atmosphereTransmittanceHeight - 1)/atmosphereTransmittanceHeight, 0.5f/atmosphereTransmittanceWidth,
+                0.5f/atmosphereTransmittanceHeight);
+    LOCALPARAM(sundir, getdirectionallightdir());
+    extern float hdrgamma;
+    vec sunscale = vec(suncolor).pow(hdrgamma).mul(scale).mul(atmobright*16);
+    float eclipsevisibility = getdirectionallightvisibility();
+
+    // A total eclipse retains a small cool multiple-scattered component from
+    // the uneclipsed horizon while direct solar energy follows disk coverage.
+    float totality = 1.0f - eclipsevisibility;
+    totality *= totality*(3.0f - 2.0f*totality);
+    float atmosphericsun = 0.015f + 0.985f*eclipsevisibility;
+    sunscale.mul(atmosphericsun).mul(vec(1.0f - 0.45f*totality, 1.0f - 0.25f*totality, 1.0f));
+    LOCALPARAM(sunlight, vec4(sunscale, alpha));
+}
+
+bool hasatmospherelighting()
+{
+    return atmo && atmoalpha > 0.0f && (!haveskyfaces() || atmoalpha < 1.0f);
+}
+
+GLuint prepareatmospherelighting()
+{
+    GLint active, texture, readFBO;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFBO);
+    glActiveTexture_(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+    prepareAtmosphereScattering(getAtmosphereScattering());
+    glBindFramebuffer_(GL_READ_FRAMEBUFFER, readFBO);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glActiveTexture_(active);
+    return atmosphereTransmittanceTex;
+}
+
+void bindatmospherelighting()
+{
+    LOCALPARAMI(atmosphereviewsteps, atmoviewsteps);
+    extern float hdrgamma;
+    // The visible pass encodes the scattering result, then HDR combine decodes twice the stored RGB.
+    setAtmosphereScatteringParams(getAtmosphereScattering(), getAtmosphereSunColor(), atmoalpha, ldrscale*powf(2.0f, hdrgamma));
+}
+
+static void drawatmosphere(float alpha = atmoalpha)
+{
+    ensureAtmosphereRenderTarget();
+
+    const AtmosphereScattering air = getAtmosphereScattering();
+    prepareAtmosphereScattering(air);
 
     GLint previousFBO = 0, previousViewport[4];
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFBO);
@@ -1698,42 +1779,15 @@ static void drawatmosphere(float alpha = atmoalpha)
     sunmatrix.settranslation(0, 0, 0);
     sunmatrix.mul(invprojmatrix);
     LOCALPARAM(sunmatrix, sunmatrix);
-    LOCALPARAMF(atmosphereparams, planetradius, planetradius + atmosphereheight, inverseRayleighScaleHeight, inverseMieScaleHeight);
-    LOCALPARAMF(atmosphereparams2, 25.0f*atmoheight, inverseOzoneHalfWidth, clamp(atmomultiscatter, 0.0f, 2.0f),
-                clamp(atmomieanisotropy, -0.99f, 0.99f));
+    const vec suncolor = getAtmosphereSunColor();
+    setAtmosphereScatteringParams(air, suncolor, alpha, ldrscale);
     LOCALPARAMF(atmospherecontrastparams, atmocelestialcontrast, atmocelestialminvisibility);
-    LOCALPARAMF(atmospheretwilightparams, atmotwilightmie, atmotwilightrayleigh, atmotwilightantisolar,
-                atmotwilightgrazing*RAD);
-    LOCALPARAMF(atmospheretwilightambient, atmotwilightambient);
-    LOCALPARAM(betarayleigh, betar);
-    LOCALPARAM(betamie, betam);
-    LOCALPARAM(mieextinction, betamextinction);
-    LOCALPARAM(betaozone, betao);
-    LOCALPARAMF(atmospherelutparams, float(atmosphereTransmittanceWidth - 1)/atmosphereTransmittanceWidth,
-                float(atmosphereTransmittanceHeight - 1)/atmosphereTransmittanceHeight, 0.5f/atmosphereTransmittanceWidth,
-                0.5f/atmosphereTransmittanceHeight);
     glActiveTexture_(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, atmosphereTransmittanceTex);
-
-    vec suncolor = !atmosunlight.iszero() ? atmosunlight.tocolor().mul(atmosunlightscale)
-                                        : getdirectionallightcolor().tocolor().mul(getdirectionallightscale());
-    extern float hdrgamma;
-    vec sunscale = vec(suncolor).pow(hdrgamma).mul(ldrscale).mul(atmobright * 16);
     vec normalizedsundir = sunlightdir;
     if(normalizedsundir.squaredlen() > 1e-8f) normalizedsundir.normalize();
     else normalizedsundir = vec(0, 0, 1);
-    // Scattering follows the active light; the solar direction still controls celestial geometry and lunar phase.
-    LOCALPARAM(sundir, getdirectionallightdir());
     vec normalizedmoondir = getAtmosphereMoonDirection();
-    float eclipsevisibility = getdirectionallightvisibility();
-
-    // A total eclipse retains a small cool multiple-scattered component from
-    // the uneclipsed horizon while direct solar energy follows disk coverage.
-    float totality = 1.0f - eclipsevisibility;
-    totality *= totality*(3.0f - 2.0f*totality);
-    float atmosphericsun = 0.015f + 0.985f*eclipsevisibility;
-    sunscale.mul(atmosphericsun).mul(vec(1.0f - 0.45f*totality, 1.0f - 0.25f*totality, 1.0f));
-    LOCALPARAM(sunlight, vec4(sunscale, alpha));
 
     beginAtmosphereRaymarchDebugTimer();
     gle::defvertex();
@@ -1754,7 +1808,7 @@ static void drawatmosphere(float alpha = atmoalpha)
     // The moon is an opaque celestial foreground over the night-sky texture.
     // Draw it before the atmosphere so stars are occluded first, then apply
     // atmospheric transmittance and in-scattering to the combined background.
-    drawAtmosphereMoon(sunmatrix, normalizedsundir, suncolor, planetradius, planetradius + atmosphereheight, alpha);
+    drawAtmosphereMoon(sunmatrix, normalizedsundir, suncolor, air.ground, air.top, alpha);
 
     // The source already contains premultiplied radiance and destination
     // transmittance. One bilinear sample reconstructs it; z=1 lets the existing
@@ -1772,7 +1826,7 @@ static void drawatmosphere(float alpha = atmoalpha)
     xtraverts += gle::end();
     endAtmosphereUpscaleDebugTimer();
 
-    drawAtmosphereSun(sunmatrix, normalizedsundir, normalizedmoondir, suncolor, planetradius, planetradius + atmosphereheight, alpha);
+    drawAtmosphereSun(sunmatrix, normalizedsundir, normalizedmoondir, suncolor, air.ground, air.top, alpha);
     endAtmosphereSunDebugTimer();
 }
 

@@ -205,7 +205,7 @@ namespace renderer
             GLint blocks, units;
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
             glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
-            if(hwtexunits < (layout.capture ? 8 : 5 + int(layout.bluenoise)) || units < (layout.capture ? 8 : 6 + int(layout.bluenoise)) ||
+            if(hwtexunits < max(layout.capture ? 8 : 0, 6 + int(layout.bluenoise)) || units < 8 ||
                blocks < 4 || (layout.mode != SINGLE && !hasTMS) ||
                ((layout.mode == MASKED_SAMPLES || layout.mode == RESOLVE_MASKED_SIGNALS) && !glSampleMaski_))
             {

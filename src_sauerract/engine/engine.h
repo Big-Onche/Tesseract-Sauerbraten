@@ -769,6 +769,9 @@ extern float getskyboxrotation();
 extern bool limitsky();
 extern bool renderexplicitsky(bool outline = false);
 extern Texture *const *getskyboxfaces();
+extern bool hasatmospherelighting();
+extern GLuint prepareatmospherelighting();
+extern void bindatmospherelighting();
 extern void cleanupsky();
 
 // ui

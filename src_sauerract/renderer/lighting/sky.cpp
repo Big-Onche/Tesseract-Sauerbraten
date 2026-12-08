@@ -16,7 +16,8 @@ namespace renderer
         // Static, dynamic, both. Visibility zero selects the unoccluded reference.
         VARFP(lightingskymask, 1, 3, 3, invalidatelightinghistory(TEMPORAL_SKY));
         FVARFP(lightingskyintensity, 0, 1, 1024, invalidatelightinghistory(TEMPORAL_SKY));
-        VARFP(lightingskysamples, 1, 1, 64, invalidatelightinghistory(TEMPORAL_SKY));
+        VARFP(lightingskysamples, 1, 1, 256, invalidatelightinghistory(TEMPORAL_SKY));
+        FVARF(lightingskyconstant, 0, 0, 1024, invalidatelightinghistory(TEMPORAL_SKY));
         ICOMMAND(skylightingsamples, "iN", (int *samples, int *numargs),
         {
             if(*numargs > 0) setvar("lightingskysamples", *samples);
@@ -26,7 +27,7 @@ namespace renderer
         // Uniform hemisphere, cubemap alias table, cosine hemisphere.
         VARFP(lightingskyimportance, 0, 1, 2, invalidatelightinghistory(TEMPORAL_SKY));
         VARFP(lightingskydistributionres, 8, 64, 256, invalidatelightinghistory(TEMPORAL_SKY));
-        VAR(lightingskydebug, 0, 0, 20);
+        VAR(lightingskydebug, 0, 0, 21);
 
         // Optional lighting-only linear HDR faces in the same orientation as drawenvbox.
         SVARR(lightingskyhdr, "");
@@ -50,18 +51,18 @@ namespace renderer
 
             struct Sky
             {
-                GLuint texture = 0, distribution = 0;
+                GLuint texture = 0, distribution = 0, atmosphere = 0;
                 GLuint faces[6] = {};
                 std::vector<vec> radiance;
                 std::vector<Alias> aliases;
                 size_t capacity = 0;
                 int resolution = 0;
                 uint32_t revision = 0, updates = 0;
-                bool enabled = false, sourcechecked = false;
+                bool enabled = false, sourcechecked = false, explicitHDR = false, backdrop = false;
                 string hdr = {};
                 bvec tintbytes = bvec(0, 0, 0);
                 vec tint = vec(0), chroma = vec(0), solar = vec(0), radiancepeak = vec(0);
-                float intensity = 0, solarcos = 1;
+                float intensity = 0, solarcos = 1, constant = 0;
             } sky;
 
             float linear(float s)
@@ -152,8 +153,14 @@ namespace renderer
                             const float r2 = 1 + s*s + t*t;
                             const float weight = (min(x1, x + 1.0f) - max(x0, float(x)))*
                                                  (min(y1, y + 1.0f) - max(y0, float(y)))/(r2*sqrtf(r2));
-                            sum.add(vec(fetch(x, y)).mul(weight));
                             total += weight;
+                            if(sky.solarcos < 1)
+                            {
+                                // Mask solar texels before filtering. The source UV transform is its own inverse.
+                                const vec2 st = sourceuv(face, 0.5f*(s + 1), 0.5f*(t + 1));
+                                if(cubedirection(face, 2*st.x - 1, 2*st.y - 1).normalize().dot(sky.solar) >= sky.solarcos) continue;
+                            }
+                            sum.add(vec(fetch(x, y)).mul(weight));
                         }
                     sky.radiance[(face*radiancesize + j)*radiancesize + i] = sum.div(total);
                 }
@@ -162,6 +169,7 @@ namespace renderer
             bool loadfaces(Texture *const *faces)
             {
                 constexpr int sourcefaces[] = { 1, 0, 2, 3, 5, 4 };
+                sky.explicitHDR = false;
                 sky.radiance.assign(6*radiancesize*radiancesize, vec(0));
                 if(sky.hdr[0])
                 {
@@ -181,7 +189,11 @@ namespace renderer
                         }
                         resampleface(i, w, h, [&](int x, int y) { return pixels[size_t(y)*w + x]; });
                     }
-                    if(complete) return true;
+                    if(complete)
+                    {
+                        sky.explicitHDR = true;
+                        return true;
+                    }
                     sky.radiance.assign(sky.radiance.size(), vec(0));
                 }
 
@@ -261,7 +273,7 @@ namespace renderer
                 {
                     const int index = (k*res + j)*res + i;
                     double luminance = 0;
-                    for(int b = 0; b < taps; ++b) for(int a = 0; a < taps; ++a)
+                    if(!sky.constant) for(int b = 0; b < taps; ++b) for(int a = 0; a < taps; ++a)
                     {
                         const float u = (i + (a + 0.5f)/taps)/res, v = (j + (b + 0.5f)/taps)/res;
                         if(sky.solarcos < 1 && cubedirection(k, 2*u - 1, 2*v - 1).normalize().dot(sky.solar) >= sky.solarcos)
@@ -337,7 +349,6 @@ namespace renderer
                 sky.tint = vec(linear(skyboxcolour.x/255.0f), linear(skyboxcolour.y/255.0f), linear(skyboxcolour.z/255.0f));
             }
             const float peak = max(sky.tint.x, max(sky.tint.y, sky.tint.z));
-            if(peak <= 0) return false;
             sky.intensity = lightingskyintensity;
 
             Texture *const *faces = getskyboxfaces();
@@ -352,39 +363,46 @@ namespace renderer
             const float yaw = lightingskysolyaw*RAD, pitch = lightingskysolpitch*RAD;
             const vec solar = separatesun ? vec(cosf(yaw)*cosf(pitch), sinf(yaw)*cosf(pitch), sinf(pitch)).normalize() : vec(0);
             const float cosine = separatesun ? cosf(lightingskysolradius*RAD) : 1;
-            const vec chroma = vec(sky.tint).div(peak);
-            const bool directionalchange = sourcechanged || sky.chroma != chroma || sky.solar != solar || sky.solarcos != cosine;
-            const bool build = lightingskyimportance == 1 && (directionalchange || sky.resolution != lightingskydistributionres);
-            const Uint64 syncstart = profiling::recordingframe && (directionalchange || (build && !sky.radiancepeak.iszero())) ?
-                                     SDL_GetPerformanceCounter() : 0;
+            const vec chroma = peak > 0 ? vec(sky.tint).div(peak) : vec(0);
+            sourcechanged |= sky.solar != solar || sky.solarcos != cosine;
+            sky.solar = solar;
+            sky.solarcos = cosine;
+            const Uint64 syncstart = profiling::recordingframe ? SDL_GetPerformanceCounter() : 0;
             if(sourcechanged)
             {
                 sky.sourcechecked = true;
                 copystring(sky.hdr, lightingskyhdr);
                 uploadfaces(faces);
             }
+
+            // An authored HDR environment is complete. Otherwise follow the visible skybox/atmosphere selection.
+            const bool atmosphere = !lightingskyconstant && !sky.explicitHDR && hasatmospherelighting();
+            const bool directionalchange = sourcechanged || sky.chroma != chroma || sky.constant != lightingskyconstant ||
+                                           (sky.atmosphere != 0) != atmosphere;
+            sky.atmosphere = atmosphere ? prepareatmospherelighting() : 0;
+            sky.constant = lightingskyconstant;
             if(directionalchange)
             {
                 invalidatelightinghistory(TEMPORAL_SKY);
                 ++sky.revision;
                 sky.chroma = chroma;
-                sky.solar = solar;
-                sky.solarcos = cosine;
                 sky.resolution = 0;
                 sky.aliases.clear();
             }
-            const bool energy = !vec(sky.radiancepeak).mul(sky.tint).iszero();
-            if(energy && build)
+            sky.backdrop = !vec(sky.radiancepeak).mul(sky.tint).iszero();
+            sky.enabled = sky.constant > 0 || sky.atmosphere || sky.backdrop;
+            // Procedural scattering has no CPU alias table. Use a hemisphere PDF with full support.
+            const bool build = sky.enabled && !sky.atmosphere && lightingskyimportance == 1 && sky.resolution != lightingskydistributionres;
+            if(build)
             {
                 const Uint64 start = profiling::recordingframe ? SDL_GetPerformanceCounter() : 0;
                 builddistribution(lightingskydistributionres);
                 recordcpu(profiling::SKY_DISTRIBUTION_CPU, start);
                 uploaddistribution();
             }
-            if(energy && !sky.distribution) uploaddistribution();
-            recordcpu(profiling::SKY_RESOURCES_CPU, syncstart);
-            if(sky.radiance.empty()) return false;
-            sky.enabled = energy;
+            if(sky.enabled && !sky.distribution) uploaddistribution();
+            if(directionalchange || build) recordcpu(profiling::SKY_RESOURCES_CPU, syncstart);
+            if(!sky.enabled && sky.radiance.empty()) return false;
             light = makelight(SKY_LIGHT_ID, SKY, VISIBLE | SHADOW | DYNAMIC_SHADOW | (sky.enabled ? uint32_t(ENABLED) : 0u),
                               sky.tint, sky.intensity);
             light.metadata[3] = sky.revision;
@@ -429,6 +447,14 @@ namespace renderer
             glGetIntegeri_v_(GL_SAMPLER_BINDING, unit, &sampler);
             glBindSampler_(unit, 0);
             glBindTexture(GL_TEXTURE_CUBE_MAP, sky.texture);
+            if(sky.atmosphere)
+            {
+                glActiveTexture_(GL_TEXTURE0 + unit + 2);
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &atmospheretexture);
+                glGetIntegeri_v_(GL_SAMPLER_BINDING, unit + 2, &atmospheresampler);
+                glBindSampler_(unit + 2, 0);
+                glBindTexture(GL_TEXTURE_2D, sky.atmosphere);
+            }
             glActiveTexture_(GL_TEXTURE0);
             seamless = glIsEnabled(GL_TEXTURE_CUBE_MAP_SEAMLESS) != GL_FALSE;
             if(!seamless) glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
@@ -456,6 +482,12 @@ namespace renderer
             glActiveTexture_(GL_TEXTURE0 + unit);
             glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
             glBindSampler_(unit, sampler);
+            if(sky.atmosphere)
+            {
+                glActiveTexture_(GL_TEXTURE0 + unit + 2);
+                glBindTexture(GL_TEXTURE_2D, atmospheretexture);
+                glBindSampler_(unit + 2, atmospheresampler);
+            }
             glActiveTexture_(GL_TEXTURE0);
             if(!seamless) glDisable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
             if(size) glBindBufferRange_(GL_SHADER_STORAGE_BUFFER, skybinding, buffer, GLintptr(offset), GLsizeiptr(size));
@@ -465,7 +497,7 @@ namespace renderer
 
         void SkyBindings::bind() const
         {
-            const int sampler = lightingskyimportance == 1 ? sky.resolution : lightingskyimportance == 2 ? -1 : 0;
+            const int sampler = lightingskyimportance == 0 ? 0 : lightingskyimportance == 2 || sky.atmosphere ? -1 : sky.resolution;
             LOCALPARAMI(physicalSkySettings, unit < 0 ? 0 : lightingskysamples, sampler, lightingskydebug,
                         lightingskyvisibility ? lightingskymask : 0);
             if(unit < 0) return;
@@ -473,12 +505,18 @@ namespace renderer
             LOCALPARAMF(physicalSkyRotation, cosf(rotation), sinf(rotation));
             LOCALPARAMF(physicalSkyEmission, sky.tint.x, sky.tint.y, sky.tint.z, sky.intensity);
             LOCALPARAMF(physicalSkySolar, sky.solar.x, sky.solar.y, sky.solar.z, sky.solarcos);
+            LOCALPARAMF(physicalSkySource, sky.constant, float(sky.atmosphere != 0), float(sky.backdrop));
+            if(sky.atmosphere) bindatmospherelighting();
         }
 
         ICOMMAND(lightingskyreport, "", (),
         {
             conoutf("Physical sky: revision %u, %u distributions, %d per face, %u alias bytes, %u radiance bytes",
                     sky.revision, sky.updates, sky.resolution, uint(sky.capacity), skytexture() ? 6*radiancesize*radiancesize*12 : 0);
+            conoutf("Physical sky source: %s", !sky.enabled ? "disabled or empty" : sky.constant ? "constant" :
+                    sky.explicitHDR ? "linear HDR cubemap" :
+                    sky.atmosphere ? (sky.backdrop ? "atmosphere + LDR cubemap" : "atmosphere") :
+                    sky.backdrop ? "sRGB-decoded LDR cubemap" : "none");
             if(lightingskydebug != 11 || !sky.enabled || !sky.distribution) return;
             GLint previous;
             uint32_t counts[countercount] = {};
