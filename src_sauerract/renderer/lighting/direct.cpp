@@ -306,7 +306,6 @@ namespace renderer
             const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
             {
                 const SamplingBindings sampling(layout.bluenoise ? samplingtexture() : 0, skyunit + 1);
-                profiling::Scope timer(pass);
                 program.set();
                 LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
                 LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE);
@@ -314,6 +313,7 @@ namespace renderer
                 LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
                 LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
                 LOCALPARAMI(physicalFullbright, fullbrightview);
+                if(temporal) LOCALPARAMI(physicalDirectTemporal, (temporalsignals & TEMPORAL_DIRECT) != 0);
                 sampling.bind(temporalsignals);
                 if(usevisibility) visibility.bind();
                 if(usevisibility && evaluatesky)
@@ -324,6 +324,7 @@ namespace renderer
                     LOCALPARAM(physicalSceneMax, hi);
                 }
                 if(!diagnostic || skydebug) sky.bind();
+                profiling::Scope timer(pass);
                 drawopaquesamples(layout, samplecount);
             }
             if(firstdraw) endshaderfirstdraw(program, firstdraw);
