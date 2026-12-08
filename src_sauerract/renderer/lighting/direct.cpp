@@ -191,9 +191,16 @@ namespace renderer
                 }
             };
 
+            void bindupsampleparams(int upscale, int samples)
+            {
+                LOCALPARAMI(physicalUpscaleSignals, upscale);
+                if(upscale && !gdepthformat && samples > 0 && msaapositions.length() >= samples)
+                    LOCALPARAMV(physicalUpscaleSamplePositions, msaapositions.getbuf(), min(samples, 16));
+            }
+
             void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, bool statistics,
                                 const TemporalOutput &history, const SpatialOutput &filtered, bool spatialdebug, GLuint reflections,
-                                int scaled, bool compact, const GLuint *reconstructed)
+                                int scaled, int upscale, bool compact, const GLuint *reconstructed)
             {
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -243,6 +250,7 @@ namespace renderer
                         {
                             LOCALPARAMI(physicalSpatialSignals, filtered.signals);
                             LOCALPARAMI(physicalScaledSignals, scaled);
+                            if(scaled) bindupsampleparams(upscale, layout.mode == RESOLVE ? 0 : samplecount);
                             LOCALPARAMI(physicalCompactCapture, compact);
                         }
                         LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
@@ -251,7 +259,9 @@ namespace renderer
                         if(lightingtemporaldebug)
                             LOCALPARAMI(physicalTemporalDebug, lightingtemporaldebug, lightingtemporalsignal, lightingtemporalreason);
                     }
-                    profiling::Scope timer(temporal && !debug ? profiling::PHYSICAL_TEMPORAL_COMPOSITE : profiling::PHYSICAL_SIGNAL_DEBUG);
+                    const profiling::Pass pass = !temporal || debug ? profiling::PHYSICAL_SIGNAL_DEBUG :
+                                                 upscale ? profiling::PHYSICAL_UPSCALE_COMPOSITE : profiling::PHYSICAL_TEMPORAL_COMPOSITE;
+                    profiling::Scope timer(pass);
                     if(debug) screenquad();
                     else drawopaquesamples(layout, samplecount);
                 }
@@ -261,7 +271,9 @@ namespace renderer
 
         FVARFP(lightingresolution, 0.25f, 1.0f, 1.0f, resetscaledlighting(0));
         FVARFP(skylightingresolution, 0.25f, 1.0f, 1.0f, resetscaledlighting(1));
-        VAR(lightingresolutiondebug, 0, 0, 6);
+        VARP(lightingupscale, 0, 1, 1);
+        VARP(skylightingupscale, 0, 1, 1);
+        VAR(lightingresolutiondebug, 0, 0, 8);
         // Optional isolated capture draws. The production draw overwrites their outputs before reconstruction.
         VAR(lightingtraceprofile, 0, 0, 5);
         extern int lightingsky;
@@ -328,7 +340,7 @@ namespace renderer
             else conoutf("No physical lighting dimensions available");
         });
 
-        static bool displayresolutiondebug(int samples, const TemporalOutput *history, const GLuint *reconstructed, int scaled)
+        static bool displayresolutiondebug(int samples, const TemporalOutput *history, const GLuint *reconstructed, int scaled, int upscale)
         {
             const int signal = lightingresolutiondebug <= 2 ? lightingresolutiondebug - 1 : lightingtemporalsignal;
             if(!(scaled & (1 << signal))) return false;
@@ -344,6 +356,7 @@ namespace renderer
             debug->set();
             LOCALPARAMI(physicalLightingSize, buffer.width, buffer.height);
             LOCALPARAMI(physicalResolutionDebug, lightingresolutiondebug, textures[2] != 0);
+            LOCALPARAMI(physicalUpscaleDebug, (upscale & (1 << signal)) != 0);
             screenquad();
             return true;
         }
@@ -458,6 +471,7 @@ namespace renderer
             Shader &program = usevisibility ? *visibility.shader : shader;
             const bool compact = layout.capture == TEMPORAL_CAPTURE && nativecapture.mask == 1;
             const int native = temporalsignals & ~scaled;
+            const int upscale = scaled & ((lightingupscale ? TEMPORAL_DIRECT : 0) | (skylightingupscale ? TEMPORAL_SKY : 0));
             const int animated = temporalsignals & (temporalrequests() | (spatial ? spatialrequests() : 0));
             const int sampletiles = scaled & TEMPORAL_DIRECT ? storage.sampletiles : 0;
             const bool offsetreceiver = inputs.shadowoffset && usevisibility;
@@ -480,6 +494,7 @@ namespace renderer
                         LOCALPARAMI(physicalDirectReconstruct, ((temporalsignals | scaled) & TEMPORAL_DIRECT) != 0);
                         LOCALPARAMI(physicalReducedStream, stream);
                         LOCALPARAMI(physicalScaledSignals, scaled);
+                        if(scaled && !stream && layout.mode == RESOLVE) bindupsampleparams(upscale, samplecount);
                         LOCALPARAMI(physicalSampleTiles, sampletiles);
                         if(sampletiles) LOCALPARAMI(physicalDirectSize, reducedcapture[0].width, reducedcapture[0].height);
                         LOCALPARAMI(physicalCompactCapture, !stream && compact);
@@ -609,9 +624,9 @@ namespace renderer
                 glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
                 glEnable(GL_BLEND);
                 if(!scaled || !lightingresolutiondebug ||
-                   !displayresolutiondebug(samplecount, histories, reconstructed, scaled))
+                   !displayresolutiondebug(samplecount, histories, reconstructed, scaled, upscale))
                     displaysignals(*compositor, layout, samplecount, temporal != nullptr, variancedebug, history, filtered, spatialdebug != nullptr,
-                                   reflections, scaled, compact, reconstructed);
+                                   reflections, scaled, upscale, compact, reconstructed);
             }
             else invalidatelightinghistory();
 

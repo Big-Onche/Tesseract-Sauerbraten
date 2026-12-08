@@ -39,7 +39,7 @@ namespace renderer
                 "Physical signal capture", "Physical signal debug display", "Physical lighting diagnostic",
                 "Sky Distribution Build (CPU)", "Sky Resource Updates (CPU)", "Legacy Sky AO Update (CPU)",
                 "Native physical lighting capture", "Native lighting temporal reconstruction", "Native lighting variance estimation",
-                "Lighting upsampling + HDR composition",
+                "Lighting HDR composition",
                 "Direct lighting spatial (step 1)", "Direct lighting spatial (step 2)", "Direct lighting spatial (step 4)",
                 "Direct lighting spatial (step 8)", "Direct lighting spatial (step 16)", "Direct lighting spatial (step 32)",
                 "Sky lighting spatial (step 1)", "Sky lighting spatial (step 2)", "Sky lighting spatial (step 4)",
@@ -50,7 +50,8 @@ namespace renderer
                 "Probe: native direct diffuse sampling + trace", "Probe: native direct specular sampling + trace",
                 "Probe: native sky diffuse sampling + trace", "Probe: direct reduced geometry gathers", "Probe: sky reduced geometry gathers",
                 "Reduced direct shared sampling + trace", "Probe: reduced direct diffuse sampling + trace",
-                "Probe: reduced direct specular sampling + trace", "Native direct material shading"
+                "Probe: reduced direct specular sampling + trace", "Native direct material shading",
+                "Lighting geometry-guided upsampling + HDR composition"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
