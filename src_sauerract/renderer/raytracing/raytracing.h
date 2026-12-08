@@ -25,7 +25,8 @@ namespace renderer
             SURFACE_QUERIES = 1 << 1,
             SURFACE_DEBUG = 1 << 2,
             REFLECTIONS = 1 << 3,
-            LIGHT_VISIBILITY = 1 << 4
+            LIGHT_VISIBILITY = 1 << 4,
+            DIFFUSE_GI = 1 << 5
         };
 
         enum Visibility

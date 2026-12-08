@@ -56,7 +56,8 @@ namespace renderer
                 "Direct checkerboard reconstruction", "Sky checkerboard reconstruction",
                 "Native direct specular capture", "Native direct specular + sky capture",
                 "Direct checkerboard shared sampling + trace", "Native direct material shading + sky capture",
-                "Probe: checkerboard native specular fallback"
+                "Probe: checkerboard native specular fallback",
+                "GI path tracing", "GI progressive accumulation", "GI geometry-guided upsampling", "GI native material composition"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;

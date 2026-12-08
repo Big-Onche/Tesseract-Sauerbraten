@@ -455,6 +455,11 @@ namespace renderer
             return sky.enabled;
         }
 
+        unsigned int skyatmosphererevision()
+        {
+            return sky.atmosphere ? atmospherelightingrevision() : 0;
+        }
+
         bool skyvisibilityrequested()
         {
             return lightingsky && lightingskyvisibility && lightingskyintensity > 0 && !(editmode && fullbright);

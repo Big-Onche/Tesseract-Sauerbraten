@@ -235,6 +235,7 @@ namespace renderer
         unsigned int materialgeneration();
         const std::vector<std::array<uint, 2>> &materialintersectionflags();
         bool preparereflectionmaterials();
+        bool animatedtracedmaterials();
         bool preparebindlessmaterials();
         bool preparecoveragematerials();
         unsigned int preparereflectionbatches();

@@ -51,6 +51,7 @@ namespace renderer
         static std::vector<std::array<uint, 2>> intersectionflags, intersectionstaging;
         static bool intersectionflagsvalid = true;
         static int retrybindless;
+        static bool animatedmaterials;
         static bool bindlesstablevalid, coveragetablevalid, coverageoverflow, reflectionbatchesvalid;
         static GetTextureHandle gethandle;
         static SetTextureResidency makeresident, makenonresident;
@@ -315,6 +316,7 @@ namespace renderer
             releasebuffer(reflectionmaterials);
             releasebuffer(coveragematerials);
             std::vector<Material>().swap(reflectionrecords);
+            animatedmaterials = false;
             std::vector<Material>().swap(reflectionstaging);
             std::vector<MaterialBatch>().swap(reflectionbatches);
             coveragetablevalid = coverageoverflow = reflectionbatchesvalid = false;
@@ -427,10 +429,19 @@ namespace renderer
             if(reflectionstaging.size() == reflectionrecords.size() &&
                !memcmp(reflectionstaging.data(), reflectionrecords.data(), reflectionrecords.size()*sizeof(Material))) return true;
             reflectionrecords.swap(reflectionstaging);
+            animatedmaterials = std::any_of(reflectionrecords.begin(), reflectionrecords.end(), [](const Material &material)
+            {
+                return material.uvs.w != 0 || material.uvt.w != 0 || material.pulse.w != 0;
+            });
             ++materialrevision;
             bindlesstablevalid = coveragetablevalid = coverageoverflow = reflectionbatchesvalid = false;
             retrybindless = 0;
             return true;
+        }
+
+        bool animatedtracedmaterials()
+        {
+            return animatedmaterials;
         }
 
         bool preparecoveragematerials()

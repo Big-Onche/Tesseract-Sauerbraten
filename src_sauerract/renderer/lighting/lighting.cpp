@@ -2,6 +2,7 @@
 #include "../hdr.h"
 #include "../raytracing/raytracing.h"
 #include "lighting.h"
+#include "gi/gi.h"
 
 extern int tqaaframe, amd_eal_bug;
 
@@ -55,6 +56,7 @@ namespace renderer
             {
                 selectphysical(false);
                 cleanupvisibility();
+                gi::cleanup();
                 cleanupsky();
                 cleanupsignals();
                 cleanuptemporal();
@@ -99,8 +101,10 @@ namespace renderer
                 return;
             }
 
+            gi::request(true);
             const DirectLayout current = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
-                                           gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0 };
+                                           gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0,
+                                           gi::enabled() };
             if(!requested || !(layout == current))
             {
                 initializationstart = shadercompileprofile ? SDL_GetPerformanceCounter() : 0;

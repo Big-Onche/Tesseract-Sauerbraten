@@ -126,6 +126,7 @@ CLIENT_OBJS= \
 	renderer/lighting/lighting.o \
 	renderer/lighting/lights.o \
 	renderer/lighting/direct.o \
+	renderer/lighting/gi/gi.o \
 	renderer/lighting/temporal.o \
 	renderer/lighting/sampling.o \
 	renderer/lighting/shadows.o \
@@ -574,7 +575,9 @@ renderer/lighting/lighting.o renderer/lighting/lights.o renderer/lighting/direct
 renderer/lighting/shadows.o renderer/lighting/sun.o renderer/lighting/point.o renderer/lighting/spot.o renderer/lighting/area.o: renderer/lighting/lighting.h
 renderer/lighting/sky.o: renderer/lighting/lighting.h renderer/profiler.h
 renderer/lighting/lighting.o: renderer/hdr.h
-renderer/lighting/direct.o: renderer/profiler.h renderer/raytracing/raytracing.h renderer/renderer.h
+renderer/lighting/direct.o: renderer/profiler.h renderer/raytracing/raytracing.h renderer/renderer.h renderer/lighting/gi/gi.h
+renderer/lighting/lighting.o: renderer/lighting/gi/gi.h
+renderer/lighting/gi/gi.o: renderer/lighting/gi/gi.h renderer/lighting/lighting.h renderer/profiler.h renderer/raytracing/internal.h renderer/renderer.h
 renderer/lighting/temporal.o: renderer/lighting/lighting.h renderer/profiler.h renderer/renderer.h
 engine/rendersky.o game/client.o game/entities.o game/game.o renderer/raytracing/raytracing.o: renderer/lighting/lighting.h
 renderer/lighting/sampling.o renderer/lighting/shadows.o: renderer/raytracing/raytracing.h

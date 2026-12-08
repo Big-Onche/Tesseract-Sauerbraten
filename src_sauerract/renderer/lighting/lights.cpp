@@ -28,6 +28,7 @@ namespace renderer
                 GLuint name = 0;
                 size_t capacity = 0;
                 uint64_t submitted = 0;
+                uint revision = 0;
 
                 void write(size_t slot, const GPULight &light)
                 {
@@ -38,10 +39,12 @@ namespace renderer
                         records[slot] = light;
                     }
                     dirty.push_back(slot);
+                    ++revision;
                 }
 
                 void trim(size_t count)
                 {
+                    if(records.size() != count) ++revision;
                     records.resize(count);
                     dirty.erase(std::remove_if(dirty.begin(), dirty.end(), [count](size_t slot) { return slot >= count; }), dirty.end());
                 }
@@ -57,6 +60,7 @@ namespace renderer
                     name = 0;
                     capacity = 0;
                     submitted = 0;
+                    if(!records.empty()) ++revision;
                     records.clear();
                     dirty.clear();
                 }
@@ -397,6 +401,12 @@ namespace renderer
         LightStorage lightstorage()
         {
             return storage;
+        }
+
+        void lightstoragerevisions(unsigned int &statics, unsigned int &dynamics)
+        {
+            statics = staticlights.revision;
+            dynamics = dynamiclights.revision;
         }
 
         void snapshottemporallights()

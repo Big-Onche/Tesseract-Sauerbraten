@@ -43,7 +43,7 @@ namespace renderer
             int depthformat;
             bool packednormal;
             SignalCapture capture = NO_CAPTURE;
-            bool bluenoise = false;
+            bool bluenoise = false, indirect = false;
 
             int traceshaderpass() const
             {
@@ -58,7 +58,7 @@ namespace renderer
             bool operator==(const DirectLayout &other) const
             {
                 return mode == other.mode && depthformat == other.depthformat && packednormal == other.packednormal &&
-                       capture == other.capture && bluenoise == other.bluenoise;
+                       capture == other.capture && bluenoise == other.bluenoise && indirect == other.indirect;
             }
         };
 
@@ -134,6 +134,7 @@ namespace renderer
         bool updatesky(bool sunactive, GPULight &light);
         unsigned int skytexture();
         bool skyactive();
+        unsigned int skyatmosphererevision();
 
         struct SkyBindings
         {
@@ -219,6 +220,7 @@ namespace renderer
                             int samplewidth, int sampleheight, bool checkerboard);
         void releaselocalgrid();
         LightStorage lightstorage();
+        void lightstoragerevisions(unsigned int &statics, unsigned int &dynamics);
         bool lightstoragesupported();
         bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard);
         bool directcapturesize(int &width, int &height);

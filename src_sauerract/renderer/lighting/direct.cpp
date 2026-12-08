@@ -3,6 +3,7 @@
 #include "../raytracing/raytracing.h"
 #include "../renderer.h"
 #include "lighting.h"
+#include "gi/gi.h"
 
 namespace renderer
 {
@@ -209,7 +210,8 @@ namespace renderer
 
             void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, bool statistics,
                                 const TemporalOutput &history, const SpatialOutput &filtered, bool spatialdebug, GLuint reflections,
-                                int scaled, int checkerboard, int upscale, bool compact, const GLuint *reconstructed)
+                                int scaled, int checkerboard, int upscale, bool compact, const GLuint *reconstructed,
+                                const gi::Result &indirect)
             {
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -238,6 +240,7 @@ namespace renderer
                     if(!debug) loopi(2) if(scaled & (1 << i)) results[i] = reconstructed[i];
                     const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, debug ? 3 : temporal ? 2 : 0, results);
                     program.set();
+                    if(layout.indirect) gi::bindparams(indirect);
                     if(spatialdebug)
                     {
                         const bool inputvariance = lightingspatialdebug == 3;
@@ -437,10 +440,11 @@ namespace renderer
             }
 
             const int pass = layout.traceshaderpass();
-            defformatstring(name, "physicallighting_%d_%d_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal), pass,
-                            int(layout.bluenoise));
-            const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d %d";
-            Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), pass, int(layout.bluenoise));
+            defformatstring(name, "physicallighting_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal), pass,
+                            int(layout.bluenoise), layout.indirect ? "_gi" : "");
+            const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d %d %d";
+            Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), pass, int(layout.bluenoise),
+                                            int(layout.indirect));
             if(shader && shader != nullshader) return shader;
             conoutf(CON_WARN, "Physical lighting shader failed to load. Using Legacy lighting.");
             return NULL;
@@ -457,9 +461,11 @@ namespace renderer
 
         Shader *loadsignalcompositor(const DirectLayout &layout, int debug)
         {
-            defformatstring(name, "physicallighting_compose_%d_%d_%d_%d", layout.mode, layout.depthformat, int(layout.packednormal), debug);
-            const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d 0";
-            Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), debug ? 2 + debug : 7);
+            const bool indirect = !debug && layout.indirect;
+            defformatstring(name, "physicallighting_compose_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal),
+                            debug, indirect ? "_gi" : "");
+            const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d 0 %d";
+            Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), debug ? 2 + debug : 7, int(indirect));
             if(shader && shader != nullshader) return shader;
             return nullptr;
         }
@@ -502,6 +508,10 @@ namespace renderer
                 glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, 0, 0);
                 if(inputs.packedstencil) glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, target, 0, 0);
             }
+
+            const gi::Result indirect = layout.indirect && !diagnostic && layout.capture != DEBUG_CAPTURE ?
+                                        gi::render(inputs, samplecount) : gi::Result{};
+            const ScopedSignalTextures gibinding(GL_TEXTURE_RECTANGLE, gi::SIGNAL_UNIT, indirect.texture ? 1 : 0, &indirect.texture);
 
             glActiveTexture_(GL_TEXTURE0);
             glBindTexture(target, inputs.color);
@@ -559,6 +569,7 @@ namespace renderer
                 {
                     const SamplingBindings sampling(layout.bluenoise ? samplingtexture() : 0, skyunit + 1);
                     program.set();
+                    if(layout.indirect) gi::bindparams(indirect);
                     LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
                     LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, storage.localgridbase);
                     if(usevisibility) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
@@ -725,7 +736,7 @@ namespace renderer
                 else if(!scaled || !lightingresolutiondebug ||
                         !displayresolutiondebug(samplecount, histories, reconstructed, scaled, checkerboard, upscale))
                     displaysignals(*compositor, layout, samplecount, temporal != nullptr, variancedebug, history, filtered, spatialdebug != nullptr,
-                                   reflections, scaled, checkerboard, upscale, compact, reconstructed);
+                                   reflections, scaled, checkerboard, upscale, compact, reconstructed, indirect);
                 loopi(2) if(checkerboard & (1 << i)) finishcheckerboard(i, lightingframe);
             }
             else invalidatelightinghistory();
