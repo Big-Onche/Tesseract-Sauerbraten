@@ -46,7 +46,7 @@ namespace renderer
         static std::vector<TextureHandle> uploadedhandles;
         static std::map<GLuint, uint64_t> residenthandles;
         static GLuint handlebuffer;
-        static uint materialrevision;
+        static uint materialrevision, materialcontentrevision;
         // The second entry applies to authored alpha geometry, where each side can be fully invisible.
         static std::vector<std::array<uint, 2>> intersectionflags, intersectionstaging;
         static bool intersectionflagsvalid = true;
@@ -429,6 +429,7 @@ namespace renderer
             if(reflectionstaging.size() == reflectionrecords.size() &&
                !memcmp(reflectionstaging.data(), reflectionrecords.data(), reflectionrecords.size()*sizeof(Material))) return true;
             reflectionrecords.swap(reflectionstaging);
+            ++materialcontentrevision;
             animatedmaterials = std::any_of(reflectionrecords.begin(), reflectionrecords.end(), [](const Material &material)
             {
                 return material.uvs.w != 0 || material.uvt.w != 0 || material.pulse.w != 0;
@@ -437,6 +438,11 @@ namespace renderer
             bindlesstablevalid = coveragetablevalid = coverageoverflow = reflectionbatchesvalid = false;
             retrybindless = 0;
             return true;
+        }
+
+        unsigned int tracedmaterialcontentgeneration()
+        {
+            return materialcontentrevision;
         }
 
         bool animatedtracedmaterials()

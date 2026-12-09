@@ -41,6 +41,8 @@ The upstream MIT notice is retained in `sauerract/config/glsl/lighting/gi/LICENS
 | `ptgisamples` | 1 | 1–64 | Samples per eligible pixel per update |
 | `ptgiresolution` | 0.25 | 0.25–1.0 | Trace width and height scale, each rounded up |
 | `ptgiaccumulate` | 1 | 0–1 | Accumulate stationary linear HDR samples |
+| `ptgitemporal` | 0 | 0–1 | Reproject bounded GI history during camera motion |
+| `ptgitemporalframes` | 128 | 1–128 | Maximum effective temporal history in frames |
 | `ptgiintensity` | 1.0 | 0–16 | Final GI intensity |
 | `ptgidebug` | 0 | 0–11 | Diagnostic display |
 | `ptgistats` | 0 | 0–1 | Optional tracing and sample-count counters for `ptgireport` |
@@ -52,7 +54,7 @@ The upstream MIT notice is retained in `sauerract/config/glsl/lighting/gi/LICENS
 | 0 | Deferred HDR composite |
 | 1 | GI-only with native receiving material and GI intensity |
 | 2 | Raw single-update demodulated GI |
-| 3 | Progressively accumulated demodulated GI |
+| 3 | Current history in demodulated form, progressive or temporal |
 | 4 | First-vertex contribution, single update |
 | 5 | Higher-vertex contribution, single update |
 | 6 | Hit count divided by depth limit, single update |
@@ -111,7 +113,15 @@ Capture the off view before enabling GI. Hold the same camera and wait for the e
 
 ## Observe convergence and invalidation
 
-Use `ptgiaccumulate 1; ptgidebug 3; gireset` and hold a static view. Compare the image after tens, hundreds, and then thousands of accepted samples. Use `ptgidebug 2` to observe the ongoing stochastic raw updates and `ptgidebug 11` to check count growth. Use `ptgistats 1` and `ptgireport` for numeric counts. Changing camera position, camera orientation, projection, resolution, materials, geometry, dynamic lights, sky, depth, or samples per update should restart convergence. Change only `exposure` or `tonemap` and confirm the count keeps growing. Use `ptgidebug 10` to inspect non-finite output samples. Exclude active animations, scrolling traced textures, and pulsing lights or materials when measuring static convergence.
+Use `ptgitemporal 0; ptgiaccumulate 1; ptgidebug 3; gireset` and hold a static view. Compare the image after tens, hundreds, and then thousands of accepted samples. Use `ptgidebug 2` to observe the ongoing stochastic raw updates and `ptgidebug 11` to check count growth. Use `ptgistats 1` and `ptgireport` for numeric counts. Changing camera position, camera orientation, projection, resolution, materials, geometry, dynamic lights, sky, depth, or samples per update should restart convergence. Change only `exposure` or `tonemap` and confirm the count keeps growing. Use `ptgidebug 10` to inspect non-finite output samples. Exclude active animations, scrolling traced textures, and pulsing lights or materials when measuring static convergence.
+
+## Reproject GI during camera motion
+
+Run `ptgitemporal 1; ptgitemporalframes 128; gireset`. Temporal mode takes precedence over stationary accumulation. Turn it off with `ptgitemporal 0` to return to the setting selected by `ptgiaccumulate`.
+
+The temporal pass projects the current G-buffer receiver into the previous view and searches nearby previous trace cells. It reuses the nearest compatible receiver after comparing depth, world-space plane distance, shading normal, and diffuse lobe. Newly visible surfaces start fresh. Static geometry, material contents, and static lighting changes invalidate history. Changes to dynamic geometry, dynamic lights, sky rotation, or material animation reduce the previous sample weight by 12.5% for that update. Continuously changing transport converges toward roughly eight effective frames. The frame limit bounds the weight of an exponential blend. At 128 frames, a complete new update contributes 1/128 of the result. The sample-count debug view shows the corresponding effective sample count, up to 128 × `ptgisamples`.
+
+Move the camera past a wall edge with `ptgidebug 11`. Previously visible receivers should retain history and the newly exposed area should start near one update's worth of samples. Use `ptgitemporalframes 1` to compare against current-frame GI. With `ptgistats 1`, `ptgireport` reports the last reset reason and how many eligible pixels reused history.
 
 ## Validate Justice
 
@@ -127,7 +137,7 @@ Build or use a test room with a matte saturated wall, a neutral receiver, and a 
 
 ## GPU profiler and VRAM
 
-With `renderprofiler 1`, the expected dedicated passes are **GI path tracing**, **GI progressive accumulation**, **GI geometry-guided upsampling**, and **GI native material composition**. Native trace resolution skips the upsample pass. Disabling accumulation skips the history pass. The HDR add is part of the existing deferred composition. No extra GI timer overlaps that draw.
+With `renderprofiler 1`, the expected dedicated passes are **GI path tracing**, **GI progressive accumulation**, **GI geometry-guided upsampling**, and **GI native material composition**. Native trace resolution skips the upsample pass. Temporal mode shows **GI temporal reconstruction** in place of progressive accumulation. Disabling both history modes skips the history pass. The HDR add is part of the existing deferred composition. No extra GI timer overlaps that draw.
 
 Every GI texture is RGBA32F at 16 bytes per texel. At default accumulation and debug settings there are three trace-size targets, a native composition target, and a native upsample target only when tracing reduced resolution. These byte totals cover GI texture storage and exclude driver overhead and existing shared scene resources.
 
@@ -137,7 +147,7 @@ Every GI texture is RGBA32F at 16 bytes per texel. At default accumulation and d
 | 0.5 | 960 × 540 | 91,238,400 | 87.01 |
 | 1.0 | 1920 × 1080 | 132,710,400 | 126.56 |
 
-Disabling accumulation removes two trace-size targets. Path diagnostics 4–10 and count view 11 can allocate one trace-size target. Debug modes 2–11 skip the native material composition target. Stats-capable GPUs reserve a 52-byte buffer. The trace writes counters only with `ptgistats 1`. The reported byte total includes currently allocated GI targets and that buffer.
+Disabling both history modes removes two trace-size targets. Temporal mode adds two trace-size RGBA32F receiver textures, or 32 bytes per trace pixel. Path diagnostics 4–10 and count view 11 can allocate one trace-size target. Debug modes 2–11 skip the native material composition target. Stats-capable GPUs reserve a 56-byte buffer. The trace writes counters only with `ptgistats 1`. The reported byte total includes currently allocated GI targets and that buffer.
 
 ## Known limitations and verification status
 
@@ -145,12 +155,12 @@ Disabling accumulation removes two trace-size targets. Path diagnostics 4–10 a
 - The MSAA trace and native GI material pass use sample zero. Deferred composition rejects other samples with mismatched depth or normals. Use single-sample rendering for the reference. Reduced resolution may miss thin surfaces, and fixed-camera convergence tests should disable TAA jitter for stable G-buffer receivers.
 - Indirect hits use the reconstructed shading and geometric normals and the diffuse/emissive channels in the shared reflection material table. That table currently represents Legacy materials and does not provide secondary normal-map shading for this integrator. Emissive meshes can converge slowly without their own sampling proposal. Scene-authored analytic and emissive mesh sources are independent when both are present.
 - The existing sky disk parameters supply the disk exclusion for authored HDR skies. An HDR with a baked solar disk requires the corresponding authored disk settings when separate sunlight is enabled.
-- Animated changes anywhere in the traced materials or scene can restart global history. History does not reproject. Counts are represented exactly up to 2²⁴ accepted samples and further updates stop entering history when the next batch would exceed that limit.
+- Animated changes anywhere in the traced materials or scene can restart global history. Stationary reference accumulation resets on camera movement. Counts are represented exactly up to 2²⁴ accepted samples and further updates stop entering history when the next batch would exceed that limit.
 - Builds, runtime behavior, map visuals, driver behavior, and measured GPU timings require user validation. A reported fragment-shader parse error was traced to an extra CubeScript bracket at the shared ray-origin alias and corrected in source. Use `resetshaders` followed by `gireset` if an existing game session had already loaded the old shader definitions.
 
 ## Files
 
-Added C++ files under `src_sauerract/renderer/lighting/gi/` are `gi.cpp` and `gi.h`. Added shader files under `sauerract/config/glsl/lighting/gi/` are `render.cfg`, `receiver.cfg`, `path.cfg`, `hitshading.cfg`, `accumulate.cfg`, `compose.cfg`, `debug.cfg`, `traceoutput.cfg`, and `LICENSE`. This guide is `docs/l23-path-traced-gi.md`.
+Added C++ files under `src_sauerract/renderer/lighting/gi/` are `gi.cpp` and `gi.h`. Added shader files under `sauerract/config/glsl/lighting/gi/` are `render.cfg`, `receiver.cfg`, `path.cfg`, `hitshading.cfg`, `accumulate.cfg`, `compose.cfg`, `debug.cfg`, `temporal.cfg`, `traceoutput.cfg`, and `LICENSE`. This guide is `docs/l23-path-traced-gi.md`.
 
 Modified integrations are `src_sauerract/renderer/lighting/{direct.cpp,lighting.cpp,lighting.h,lights.cpp,shadows.cpp,sky.cpp}`, `src_sauerract/renderer/{profiler.cpp,profiler.h}`, `src_sauerract/renderer/raytracing/{internal.h,materials.cpp,raytracing.cpp,raytracing.h}`, and `sauerract/config/glsl/lighting/{common,lights,sky,visibility}.cfg`.
 
