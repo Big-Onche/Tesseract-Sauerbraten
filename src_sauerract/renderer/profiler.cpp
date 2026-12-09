@@ -63,7 +63,9 @@ namespace renderer
                 "GI temporal reconstruction", "GI post-target preview trace", "GI atmosphere distribution build (GPU)",
                 "GI emissive candidate collection (CPU)", "GI emissive distribution build (GPU)",
                 "GI comparison full trace", "GI comparison environment without visibility", "GI comparison emissive without visibility",
-                "GI comparison without environment NEE", "GI comparison without emissive NEE"
+                "GI comparison without environment NEE", "GI comparison without emissive NEE",
+                "GI SVGF variance", "GI a-trous step 1", "GI a-trous step 2", "GI a-trous step 4", "GI a-trous step 8",
+                "GI a-trous step 16", "GI a-trous step 32", "GI spatial filtering (sum)", "GI reconstruction (sum)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
@@ -127,6 +129,21 @@ namespace renderer
                         }
                     }
                     valid &= ~frame.incomplete;
+                    PassSet spatial, reconstruction;
+                    for(int i = GI_SPATIAL_1; i <= GI_SPATIAL_32; ++i) spatial.set(i);
+                    reconstruction = spatial;
+                    reconstruction.set(GI_TEMPORAL).set(GI_VARIANCE).set(GI_UPSAMPLE);
+                    const auto sum = [&](Pass pass, const PassSet &components)
+                    {
+                        const PassSet measured = valid & components;
+                        if(measured.none() || (frame.incomplete & components).any()) return;
+                        double ms = 0;
+                        loopi(pass) if(measured[i]) ms += elapsed[i];
+                        elapsed[pass] = ms;
+                        valid.set(pass);
+                    };
+                    sum(GI_SPATIAL_TOTAL, spatial);
+                    sum(GI_RECONSTRUCTION_TOTAL, reconstruction);
                     loopi(PASS_COUNT) if(valid[i]) record(frame.number, Pass(i), elapsed[i]);
                     head = (head + 1)%QUERY_FRAMES;
                     --pending;
@@ -204,6 +221,9 @@ namespace renderer
         {
             if(!recordingframe || drawtex) return 0;
             activepasses.set(pass);
+            if(pass >= GI_SPATIAL_1 && pass <= GI_SPATIAL_32) activepasses.set(GI_SPATIAL_TOTAL);
+            if(pass == GI_TEMPORAL || pass == GI_VARIANCE || pass == GI_UPSAMPLE || (pass >= GI_SPATIAL_1 && pass <= GI_SPATIAL_32))
+                activepasses.set(GI_RECONSTRUCTION_TOTAL);
             return recordingframe;
         }
 
@@ -240,7 +260,11 @@ namespace renderer
             {
                 const int count = min(16, MAX_SCOPES - recording->allocated);
                 glGenQueries_(2*count, recording->queries + 2*recording->allocated);
-                if(!recording->queries[2*recording->allocated]) return -1;
+                if(!recording->queries[2*recording->allocated])
+                {
+                    recording->incomplete.set(pass);
+                    return -1;
+                }
                 recording->allocated += count;
             }
             const int scope = recording->used++;

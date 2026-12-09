@@ -24,8 +24,9 @@ namespace renderer
 
                 struct Target
                 {
-                    GLuint texture = 0, auxiliary = 0, fbo = 0;
+                    GLuint texture = 0, auxiliary = 0, statistics = 0, fbo = 0;
                     GLenum auxiliaryattachment = GL_NONE;
+                    GLenum format = GL_RGBA32F;
                     int width = 0, height = 0;
 
                     void cleanup()
@@ -33,15 +34,16 @@ namespace renderer
                         if(fbo) glDeleteFramebuffers_(1, &fbo);
                         if(texture) glDeleteTextures(1, &texture);
                         if(auxiliary) glDeleteTextures(1, &auxiliary);
+                        if(statistics) glDeleteTextures(1, &statistics);
                         *this = {};
                     }
 
-                    static void attach(GLuint &name, GLenum attachment, int w, int h)
+                    static void attach(GLuint &name, GLenum attachment, int w, int h, GLenum format = GL_RGBA32F)
                     {
                         glGenTextures(1, &name);
                         if(!name) return;
                         glBindTexture(GL_TEXTURE_RECTANGLE, name);
-                        glTexImage2D(GL_TEXTURE_RECTANGLE, 0, GL_RGBA32F, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
+                        glTexImage2D(GL_TEXTURE_RECTANGLE, 0, format, w, h, 0, format == GL_R32F ? GL_RED : GL_RGBA, GL_FLOAT, nullptr);
                         glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
                         glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
                         glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -49,15 +51,15 @@ namespace renderer
                         glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_RECTANGLE, name, 0);
                     }
 
-                    bool setup(int w, int h, GLenum extra = GL_NONE)
+                    bool setup(int w, int h, GLenum extra = GL_NONE, GLenum storage = GL_RGBA32F)
                     {
-                        if(width == w && height == h && auxiliaryattachment == extra) return fbo != 0;
+                        if(width == w && height == h && auxiliaryattachment == extra && format == storage) return fbo != 0;
                         cleanup();
                         glGenFramebuffers_(1, &fbo);
                         if(!fbo) return false;
 
                         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, fbo);
-                        attach(texture, GL_COLOR_ATTACHMENT0, w, h);
+                        attach(texture, GL_COLOR_ATTACHMENT0, w, h, storage);
                         if(extra != GL_NONE)
                         {
                             attach(auxiliary, extra, w, h);
@@ -73,6 +75,24 @@ namespace renderer
                         width = w;
                         height = h;
                         auxiliaryattachment = extra;
+                        format = storage;
+                        return true;
+                    }
+
+                    bool setstatistics(bool enabled)
+                    {
+                        if(enabled == bool(statistics)) return true;
+                        bind();
+                        if(enabled)
+                        {
+                            attach(statistics, GL_COLOR_ATTACHMENT2, width, height);
+                            return statistics && glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+                        }
+                        glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_RECTANGLE, 0, 0);
+                        const GLenum outputs[] = { GL_COLOR_ATTACHMENT0, auxiliaryattachment };
+                        glDrawBuffers_(auxiliaryattachment == GL_COLOR_ATTACHMENT1 ? 2 : 1, outputs);
+                        glDeleteTextures(1, &statistics);
+                        statistics = 0;
                         return true;
                     }
 
@@ -84,7 +104,7 @@ namespace renderer
 
                     uint64_t bytes() const
                     {
-                        return uint64_t(width)*height*(auxiliary ? 32 : 16);
+                        return uint64_t(width)*height*((format == GL_R32F ? 4 : 16) + (auxiliary ? 16 : 0) + (statistics ? 16 : 0));
                     }
                 };
 
@@ -245,7 +265,11 @@ namespace renderer
                     }
                 };
 
-                Target raw, history[2], diagnostic, upsampled, composed;
+                Target raw, history[2], diagnostic, upsampled, composed, variance;
+                SpatialBuffers spatial;
+                int spatialwidth, spatialheight;
+                bool spatialguided, momentsvalid;
+                GLuint varianceseed, lastspatialfbo;
                 HistoryKey previous;
                 matrix4 previousprojection;
                 bool historyvalid, statssubmitted, shaderaliases, diagnosticshaders;
@@ -263,6 +287,8 @@ namespace renderer
                     lastreset = reason;
                     ++resetcount;
                     historyvalid = false;
+                    momentsvalid = false;
+                    lastspatialfbo = 0;
                     resultvalid = diagnosticvalid = adaptivevalid = false;
                     adaptiveframe = 0;
                     nominalcount = 0;
@@ -322,6 +348,46 @@ namespace renderer
                 {
                     const profiling::Scope timer(pass);
                     screenquad();
+                }
+
+                GLuint denoise(GLuint signal, GLuint guide, const OpaqueInputs &inputs, GLenum gtarget, Shader *estimate, Shader *filter,
+                               int iterations, bool guided)
+                {
+                    const Textures normal(gtarget, 1, 1), reconstruction(GL_TEXTURE_RECTANGLE, 8, 5);
+                    normal.bind(0, inputs.normal);
+                    reconstruction.bind(2, guide);
+                    if(estimate)
+                    {
+                        variance.bind();
+                        reconstruction.bind(0, signal);
+                        reconstruction.bind(1, 0);
+                        reconstruction.bind(3, 0);
+                        reconstruction.bind(4, 0);
+                        estimate->set();
+                        setdenoisegeometry(raw.width, raw.height, projmatrix, true);
+                        LOCALPARAMI(physicalVarianceSignals, TEMPORAL_DIRECT);
+                        LOCALPARAMI(physicalSpatialSeeds, filter && guided ? TEMPORAL_DIRECT : 0);
+                        draw(profiling::GI_VARIANCE);
+                        if(filter && guided) signal = spatial.radiance[0];
+                    }
+                    if(!filter) return signal;
+
+                    filter->set();
+                    setdenoisegeometry(raw.width, raw.height, projmatrix, true);
+                    LOCALPARAMI(physicalSpatialGeometryOnly, !guided);
+                    LOCALPARAMF(physicalSpatialTime, totalmillis*0.001f);
+                    loopi(iterations)
+                    {
+                        const int destination = (i + 1) & 1;
+                        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, spatial.fbo[destination]);
+                        reconstruction.bind(0, signal);
+                        reconstruction.bind(1, guided ? (i ? spatial.variance[destination ^ 1] : variance.texture) : 0);
+                        LOCALPARAMI(physicalSpatialStep, 1 << i, 0);
+                        draw(profiling::Pass(profiling::GI_SPATIAL_1 + i));
+                        signal = spatial.radiance[destination];
+                        lastspatialfbo = spatial.fbo[destination];
+                    }
+                    return signal;
                 }
 
                 struct Importance
@@ -573,19 +639,22 @@ namespace renderer
                         glGetIntegerv(packsettings[i], &previouspack[i]);
                         glPixelStorei(packsettings[i], 0);
                     }
-                    const auto inspect = [&](const char *label, const Target &target, GLenum attachment)
+                    const auto inspect = [&](const char *label, GLuint fbo, GLenum attachment)
                     {
                         GLfloat value[4];
-                        glBindFramebuffer_(GL_READ_FRAMEBUFFER, target.fbo);
+                        glBindFramebuffer_(GL_READ_FRAMEBUFFER, fbo);
                         glReadBuffer(attachment);
                         glReadPixels(x, y, 1, 1, GL_RGBA, GL_FLOAT, value);
                         conoutf("PTGI %s (%d, %d): RGB %.9g %.9g %.9g, alpha %.9g", label, x, y, value[0], value[1], value[2], value[3]);
                         glReadBuffer(GL_COLOR_ATTACHMENT0);
                     };
-                    inspect("raw", raw, GL_COLOR_ATTACHMENT0);
-                    if(historyvalid) inspect("accumulated", history[historyindex], GL_COLOR_ATTACHMENT0);
-                    if(adaptivevalid) inspect("adaptive (M2, positives, peak, converged)", history[historyindex], GL_COLOR_ATTACHMENT1);
-                    if(diagnosticvalid) inspect("diagnostic", diagnostic, GL_COLOR_ATTACHMENT0);
+                    inspect("raw", raw.fbo, GL_COLOR_ATTACHMENT0);
+                    if(historyvalid) inspect("accumulated", history[historyindex].fbo, GL_COLOR_ATTACHMENT0);
+                    if(lastspatialfbo) inspect("spatial", lastspatialfbo, GL_COLOR_ATTACHMENT0);
+                    const Target &guide = momentsvalid ? history[historyindex] : raw;
+                    if(guide.statistics) inspect("SVGF (depth, mean, mean square, signed frames)", guide.fbo, GL_COLOR_ATTACHMENT2);
+                    if(adaptivevalid) inspect("adaptive (M2, positives, peak, converged)", history[historyindex].fbo, GL_COLOR_ATTACHMENT1);
+                    if(diagnosticvalid) inspect("diagnostic", diagnostic.fbo, GL_COLOR_ATTACHMENT0);
                     loopi(sizeof(packsettings)/sizeof(*packsettings)) glPixelStorei(packsettings[i], previouspack[i]);
                     glBindBuffer_(GL_PIXEL_PACK_BUFFER, packbuffer);
                     glBindFramebuffer_(GL_READ_FRAMEBUFFER, framebuffer);
@@ -599,6 +668,9 @@ namespace renderer
             VARFP(ptgiaccumulate, 0, 1, 1, reset("progressive accumulation changed"));
             VARFP(ptgitemporal, 0, 0, 1, reset("temporal accumulation changed"));
             VARFP(ptgitemporalframes, 1, 128, 128, { if(ptgitemporal) reset("temporal history limit changed"); });
+            VARP(gispatial, 0, 1, 1);
+            VARP(gispatialiterations, 1, 5, 6);
+            VARP(givariance, 0, 1, 1);
             FVARP(ptgiintensity, 0.0f, 1.0f, 16.0f);
             VARFP(gienvimportance, 0, 1, 1, reset("environment importance sampling changed"));
             VARFP(giemissiveimportance, 0, 1, 1, reset("emissive importance sampling changed"));
@@ -608,7 +680,7 @@ namespace renderer
             VARFP(giadaptiveminsamples, 2, 64, 16777216, { if(giadaptive) reset("adaptive minimum samples changed"); });
             FVARFP(giadaptivethreshold, 0.0f, 0.02f, 1.0f, { if(giadaptive) reset("adaptive relative threshold changed"); });
             FVARFP(giadaptiveabsthreshold, 0.0f, 0.0001f, 16.0f, { if(giadaptive) reset("adaptive absolute threshold changed"); });
-            VARP(ptgidebug, 0, 0, 30);
+            VARP(ptgidebug, 0, 0, 41);
             VAR(ptgidebugbounce, 0, 1, 16);
             VAR(ptgidebugsource, 0, 0, 5);
             VAR(ptgivalidate, 0, 0, 4);
@@ -666,6 +738,10 @@ namespace renderer
                 diagnostic.cleanup();
                 upsampled.cleanup();
                 composed.cleanup();
+                variance.cleanup();
+                varianceseed = 0;
+                if(spatial.fbo[0] || spatial.failed) spatial.cleanup();
+                spatialwidth = spatialheight = 0;
                 importance.cleanup();
                 status = "disabled";
                 failedtrace[0] = 0;
@@ -682,6 +758,7 @@ namespace renderer
             Result render(const OpaqueInputs &inputs, int samples)
             {
                 if(!ptgi) return {};
+                lastspatialfbo = 0;
                 if(editmode && fullbright) return unavailable("fullbright");
                 if(!raytracing::prepare() || raytracing::scenepending()) return unavailable("waiting for the traced scene");
 
@@ -696,7 +773,9 @@ namespace renderer
                 const bool comparison = ptgiprofile && !ptgivalidate;
                 const int display = comparison ? 2 : ptgivalidate && ptgidebug != 11 ? 3 : ptgidebug;
                 const bool pathdebug = (display >= 4 && display <= 10) || (display >= 12 && display <= 27);
-                const bool countdebug = display == 11, adaptivedebug = display >= 28;
+                const bool countdebug = display == 11, adaptivedebug = display >= 28 && display <= 30;
+                const bool momentdebug = display >= 31 && display <= 34;
+                const bool spatialdebug = display >= 35;
                 const bool debugtrace = pathdebug || ptgivalidate;
                 statsSupported = statsSupported && glMemoryBarrier_ && glGetBufferSubData_;
                 const bool stats = ptgistats && statsSupported && !comparison;
@@ -731,6 +810,10 @@ namespace renderer
                 const bool temporal = ptgitemporal && !ptgistatic && !ptgivalidate && !comparison;
                 const bool usehistory = !comparison && (temporal || ptgiaccumulate);
                 const bool adaptive = giadaptive && usehistory && !temporal && !ptgivalidate;
+                const bool reconstruct = !ptgistatic && !ptgivalidate && !comparison && (temporal || !usehistory);
+                const bool wantsfilter = reconstruct && gispatial && (display <= 1 || spatialdebug);
+                const bool wantsvariance = (wantsfilter && givariance) || (reconstruct && display == 31);
+                const bool trackmoments = reconstruct && temporal && gispatial;
                 if(adaptive && hwtexunits < (bindless ? 9 : 25)) return unavailable("adaptive sampling texture units unavailable");
                 if(historyvalid)
                     if(const char *reason = key.invalidation(previous, temporal)) reset(reason);
@@ -741,7 +824,7 @@ namespace renderer
 
                 if(!shaderaliases) shaderaliases = execfile(shaderfile);
                 if(!shaderaliases) return unavailable("GI shaders unavailable");
-                if((debugtrace || countdebug || adaptivedebug) && !diagnosticshaders)
+                if((debugtrace || countdebug || adaptivedebug || momentdebug) && !diagnosticshaders)
                 {
                     diagnosticshaders = execfile("sauerract/config/glsl/lighting/gi/debug.cfg");
                     if(!diagnosticshaders) return unavailable("GI diagnostic shaders unavailable");
@@ -755,7 +838,7 @@ namespace renderer
                     return {};
                 }
                 if(!trace || trace == nullshader) return unavailable("GI trace shader failed");
-                Shader *accumulate = nullptr, *upsample = nullptr, *compose = nullptr, *count = nullptr;
+                Shader *accumulate = nullptr, *upsample = nullptr, *compose = nullptr, *count = nullptr, *moments = nullptr;
                 if(temporal)
                 {
                     defformatstring(name, "ptgi_temporal_%d_%d_%d_%d", msaa, gdepthformat, key.packednormal, stats);
@@ -778,31 +861,84 @@ namespace renderer
                 }
                 if(countdebug) count = generateshader("ptgi_count", "ptgicountshader ptgi_count");
                 if(adaptivedebug) count = generateshader("ptgi_adaptive_debug", "ptgiadaptivedebugshader ptgi_adaptive_debug");
+                if(momentdebug) moments = generateshader("ptgi_moments_debug", "ptgimomentsdebugshader ptgi_moments_debug");
+                if(moments == nullshader) moments = nullptr;
+                const DirectLayout layout = { msaa ? RESOLVE : SINGLE, gdepthformat, key.packednormal };
+                Shader *filter = wantsfilter ? loadspatialshader(layout) : nullptr;
+                Shader *estimate = wantsvariance ? loadvarianceshader(layout) : nullptr;
+                if(givariance && !estimate) filter = nullptr;
                 if(usehistory && (!accumulate || accumulate == nullshader))
                     return unavailable(temporal ? "GI temporal shader failed" : "GI accumulation shader failed");
                 if(reduced && (!upsample || upsample == nullshader)) return unavailable("GI upsampling shader failed");
                 if(display <= 1 && (!compose || compose == nullshader)) return unavailable("GI composition shader failed");
                 if((countdebug || adaptivedebug) && (!count || count == nullshader)) return unavailable("GI sampling display shader failed");
                 const DrawState drawstate;
-                const Textures sources(GL_TEXTURE_RECTANGLE, 0, adaptive ? 4 : (temporal ? 3 : 2));
+                const int sourcecount = temporal ? (trackmoments || momentdebug ? 5 : 3) : (adaptive ? 4 : 2);
+                const Textures sources(GL_TEXTURE_RECTANGLE, 0, sourcecount);
                 const Textures gbuffer(gtarget, GBUFFER_UNIT, 3);
                 const Textures base(gtarget, BASE_UNIT, key.basereceiver ? 1 : 0);
                 const SceneBindings scene(bindless, stats || distribution);
                 const GLenum historyaux = temporal || adaptive ? GL_COLOR_ATTACHMENT1 : GL_NONE;
                 if(!raw.setup(key.width, key.height, adaptive ? GL_COLOR_ATTACHMENT2 : GL_NONE) ||
                    (usehistory && (!history[0].setup(key.width, key.height, historyaux) || !history[1].setup(key.width, key.height, historyaux))) ||
-                   ((pathdebug || count) && !diagnostic.setup(key.width, key.height)) ||
+                   ((pathdebug || count || moments) && !diagnostic.setup(key.width, key.height)) ||
                    (reduced && !upsampled.setup(vieww, viewh)) || (compose && !composed.setup(vieww, viewh)))
                     return unavailable("GI framebuffer allocation failed");
                 if(!usehistory) loopi(2) history[i].cleanup();
                 if(!reduced) upsampled.cleanup();
                 if(!compose) composed.cleanup();
 
+                if(!reconstruct || !gispatial || spatialwidth != key.width || spatialheight != key.height || spatialguided != bool(givariance))
+                {
+                    if(varianceseed || spatialwidth != key.width || spatialheight != key.height)
+                    {
+                        variance.cleanup();
+                        varianceseed = 0;
+                    }
+                    if(spatial.fbo[0] || spatial.failed) spatial.cleanup();
+                    spatialwidth = key.width;
+                    spatialheight = key.height;
+                    spatialguided = givariance != 0;
+                }
+                if(filter && !spatial.setup(key.width, key.height, spatialguided)) filter = nullptr;
+                if(estimate && !filter && display != 31) estimate = nullptr;
+                if(estimate && variance.setup(key.width, key.height, GL_NONE, GL_R32F))
+                {
+                    const GLuint seed = filter && spatialguided ? spatial.radiance[0] : 0;
+                    if(seed != varianceseed)
+                    {
+                        variance.bind();
+                        glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_RECTANGLE, seed, 0);
+                        const GLenum outputs[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+                        glDrawBuffers_(seed ? 2 : 1, outputs);
+                        if(glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) estimate = nullptr;
+                        varianceseed = seed;
+                    }
+                }
+                else estimate = nullptr;
+                if(!estimate)
+                {
+                    variance.cleanup();
+                    varianceseed = 0;
+                }
+                if(spatialguided && !estimate) filter = nullptr;
+
+                bool statistics = reconstruct && (filter || moments || trackmoments);
+                if(statistics && (!raw.setstatistics(true) ||
+                   (temporal && (!history[0].setstatistics(true) || !history[1].setstatistics(true))))) statistics = false;
+                if(!statistics)
+                {
+                    raw.setstatistics(false);
+                    loopi(2) history[i].setstatistics(false);
+                    filter = estimate = nullptr;
+                    momentsvalid = false;
+                }
+
                 raw.bind();
                 glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_RECTANGLE, pathdebug ? diagnostic.texture : 0, 0);
                 const GLenum attachments[] = { GL_COLOR_ATTACHMENT0, pathdebug ? GLenum(GL_COLOR_ATTACHMENT1) : GL_NONE, GL_COLOR_ATTACHMENT2 };
-                glDrawBuffers_(adaptive ? 3 : (pathdebug ? 2 : 1), attachments);
-                if(!pathdebug && !count) diagnostic.cleanup();
+                glDrawBuffers_(adaptive || statistics ? 3 : (pathdebug ? 2 : 1), attachments);
+                if(!pathdebug && !count && !moments) diagnostic.cleanup();
                 const bool emitters = giemissiveimportance && distribution && !ptgivalidate;
                 if(emitters) importance.refresh(key.scene, key.staticgeometry, key.materialcontent, ptgistatic != 0);
                 if((stats || distribution) && !importance.bind(emitters)) return unavailable("GI distribution and statistics allocation failed");
@@ -850,6 +986,7 @@ namespace renderer
                     bindreceiver(key);
                     LOCALPARAMI(giSize, key.width, key.height);
                     LOCALPARAMI(giSettings, updatesamples, ptgibounces);
+                    if(!adaptive) LOCALPARAMI(giReconstruction, statistics);
                     LOCALPARAMI(giRoulette, girussianroulette, girussianroulettestart);
                     if(adaptive)
                     {
@@ -901,7 +1038,15 @@ namespace renderer
                     accumulate->set();
                     if(temporal)
                     {
+                        const GLenum outputs[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+                        glDrawBuffers_(statistics ? 3 : 2, outputs);
                         sources.bind(2, historyvalid ? history[historyindex].auxiliary : 0);
+                        if(statistics)
+                        {
+                            sources.bind(3, raw.statistics);
+                            sources.bind(4, momentsvalid ? history[historyindex].statistics : 0);
+                        }
+                        LOCALPARAMI(giReconstruction, statistics, historyvalid && momentsvalid, ptgitemporalframes);
                         bindreceiver(key);
                         if(historyvalid) LOCALPARAM(giPreviousProjection, previousprojection);
                         const bool sameview = historyvalid && !memcmp(previousprojection.a.v, camprojmatrix.a.v, sizeof(matrix4));
@@ -923,12 +1068,19 @@ namespace renderer
                     if(temporal) previousprojection = camprojmatrix;
                     historyindex = next;
                     historyvalid = true;
+                    momentsvalid = temporal && statistics;
                     if(temporal) nominalcount = min(nominalcount + uint(ptgisamples), uint(ptgitemporalframes*ptgisamples));
                     else if(accept) nominalcount += min(remaining, uint(updatesamples));
                     signal = history[next].texture;
                 }
                 else nominalcount = uint(updatesamples);
 
+                const GLuint guide = temporal ? history[historyindex].statistics : raw.statistics;
+                if(filter || estimate)
+                {
+                    const int iterations = display >= 35 && display <= 40 ? display - 34 : gispatialiterations;
+                    signal = denoise(signal, guide, inputs, gtarget, estimate, filter, iterations, spatialguided);
+                }
                 if(display == 2) signal = raw.texture;
                 else if(pathdebug) signal = diagnostic.texture;
                 else if(count)
@@ -942,6 +1094,16 @@ namespace renderer
                         LOCALPARAMI(giDebug, display);
                         LOCALPARAMI(giAdaptiveAvailable, adaptive);
                     }
+                    screenquad();
+                    signal = diagnostic.texture;
+                }
+                else if(moments)
+                {
+                    diagnostic.bind();
+                    sources.bind(0, guide);
+                    sources.bind(1, estimate ? variance.texture : 0);
+                    moments->set();
+                    LOCALPARAMI(giMomentDebug, display, statistics && (display != 31 || estimate));
                     screenquad();
                     signal = diagnostic.texture;
                 }
@@ -968,7 +1130,7 @@ namespace renderer
                                      (bindless ? "active (bindless)" : "active (single material batch)"));
                 statssubmitted = stats;
                 resultvalid = true;
-                diagnosticvalid = pathdebug || count;
+                diagnosticvalid = pathdebug || count || moments;
                 adaptivevalid = adaptive;
                 return { signal, display };
             }
@@ -976,7 +1138,8 @@ namespace renderer
             ICOMMAND(ptgireport, "", (),
             {
                 const uint64_t bytes = raw.bytes() + history[0].bytes() + history[1].bytes() + diagnostic.bytes() + upsampled.bytes() +
-                                       composed.bytes() + importance.capacity + importance.skybuild.bytes();
+                                       composed.bytes() + variance.bytes() + importance.capacity + importance.skybuild.bytes() +
+                                       (spatial.fbo[0] ? uint64_t(spatialwidth)*spatialheight*(spatialguided ? 40 : 32) : 0);
                 const char *reportstatus = !ptgi ? "disabled" : !lighting ? "requires lighting 1" :
                                            !physical() ? "waiting for Physical lighting in the main view" : status;
                 conoutf("PTGI %s, trace %d x %d, depth limit %d, nominal spp %u, %" PRIu64 " bytes",

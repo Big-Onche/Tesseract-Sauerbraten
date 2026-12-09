@@ -20,11 +20,17 @@ namespace renderer
             {
                 GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3, GL_COLOR_ATTACHMENT4
             };
-            struct SpatialBuffers
+
+            void allocaterectangle(GLuint texture, GLenum format, GLenum channels, int width, int height)
             {
-                GLuint radiance[2], variance[2], fbo[2];
-                bool failed;
-            };
+                if(!texture) return;
+                glBindTexture(GL_TEXTURE_RECTANGLE, texture);
+                glTexImage2D(GL_TEXTURE_RECTANGLE, 0, format, width, height, 0, channels, GL_FLOAT, nullptr);
+                glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
             struct TemporalView
             {
                 matrix4 projection, unjittered, rotation, viewprojection, world;
@@ -241,7 +247,7 @@ namespace renderer
                     loopi(2) if(!(signals & (1 << i)))
                     {
                         if(history[i][0] || history[i][1]) releasehistorytextures(i);
-                        if(spatialbuffers[i].fbo[0] || spatialbuffers[i].failed) releasespatial(spatialbuffers[i]);
+                        if(spatialbuffers[i].fbo[0] || spatialbuffers[i].failed) spatialbuffers[i].cleanup();
                     }
                     if(!signals) cleanup();
                 }
@@ -260,21 +266,10 @@ namespace renderer
                     history[index][0] = history[index][1] = 0;
                 }
 
-                void allocaterectangle(GLuint texture, GLenum format, GLenum channels)
-                {
-                    if(!texture) return;
-                    glBindTexture(GL_TEXTURE_RECTANGLE, texture);
-                    glTexImage2D(GL_TEXTURE_RECTANGLE, 0, format, width, height, 0, channels, GL_FLOAT, nullptr);
-                    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                }
-
                 void allocatetextures(int index, GLenum format, GLenum channels)
                 {
                     glGenTextures(2, history[index]);
-                    for(GLuint texture : history[index]) allocaterectangle(texture, format, channels);
+                    for(GLuint texture : history[index]) allocaterectangle(texture, format, channels, width, height);
                 }
 
                 bool setuphistory(int mask, GLint previousfbo)
@@ -339,50 +334,6 @@ namespace renderer
                     varianceconfigured = varianceseeds = 0;
                 }
 
-                void releasespatial(SpatialBuffers &buffers)
-                {
-                    glDeleteFramebuffers_(2, buffers.fbo);
-                    glDeleteTextures(2, buffers.radiance);
-                    glDeleteTextures(2, buffers.variance);
-                    buffers = {};
-                }
-
-                bool setupspatial(SpatialBuffers &buffers, GLint previousfbo)
-                {
-                    if(buffers.failed) return false;
-                    if(buffers.fbo[0]) return true;
-                    GLint previoustexture;
-                    glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &previoustexture);
-                    glGenTextures(2, buffers.radiance);
-                    glGenTextures(2, buffers.variance);
-                    glGenFramebuffers_(2, buffers.fbo);
-                    bool complete = true;
-                    loopi(2)
-                    {
-                        if(!buffers.radiance[i] || !buffers.variance[i] || !buffers.fbo[i])
-                        {
-                            complete = false;
-                            break;
-                        }
-                        allocaterectangle(buffers.radiance[i], GL_RGBA32F, GL_RGBA);
-                        allocaterectangle(buffers.variance[i], GL_R32F, GL_RED);
-                        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, buffers.fbo[i]);
-                        glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, attachments[0], GL_TEXTURE_RECTANGLE, buffers.radiance[i], 0);
-                        glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, attachments[1], GL_TEXTURE_RECTANGLE, buffers.variance[i], 0);
-                        glDrawBuffers_(2, attachments);
-                        complete &= glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-                    }
-                    glBindTexture(GL_TEXTURE_RECTANGLE, previoustexture);
-                    glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previousfbo);
-                    if(!complete)
-                    {
-                        releasespatial(buffers);
-                        buffers.failed = true;
-                        conoutf(CON_WARN, "Physical lighting could not allocate spatial buffers.");
-                    }
-                    return complete;
-                }
-
                 void setvarianceseeds(int signals)
                 {
                     if(varianceseeds == signals) return;
@@ -395,14 +346,6 @@ namespace renderer
                     }
                     glDrawBuffers_(3, buffers);
                     varianceseeds = signals;
-                }
-
-                void setspatialdepthparams()
-                {
-                    LOCALPARAMI(physicalReconstructionSize, width, height);
-                    LOCALPARAMF(physicalVarianceClip, nearplane, float(farplane));
-                    const matrix4 &projection = currentview.projection;
-                    LOCALPARAMF(physicalVarianceProjection, projection.c.z, projection.d.z, projection.c.w, projection.d.w);
                 }
 
                 void retainmoments(int signals)
@@ -426,7 +369,7 @@ namespace renderer
                         return false;
                     }
                     const bool both = signals == TEMPORAL_ALL;
-                    allocaterectangle(variancetexture, both ? GL_RG32F : GL_R32F, both ? GL_RG : GL_RED);
+                    allocaterectangle(variancetexture, both ? GL_RG32F : GL_R32F, both ? GL_RG : GL_RED, width, height);
                     glBindTexture(GL_TEXTURE_RECTANGLE, previoustexture);
                     glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, variancefbo);
                     glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, variancetexture, 0);
@@ -483,7 +426,8 @@ namespace renderer
                     }
                     glBindTexture(GL_TEXTURE_RECTANGLE, geometry);
                     program.set();
-                    setspatialdepthparams();
+                    setdenoisegeometry(width, height, currentview.projection);
+                    LOCALPARAMI(physicalSpatialGeometryOnly, 0);
                     LOCALPARAMF(physicalSpatialTime, totalmillis*0.001f);
                     int source = 0;
                     loopi(iterations)
@@ -580,7 +524,7 @@ namespace renderer
         {
             releasehistoryfbos();
             releasevariance();
-            for(SpatialBuffers &buffers : spatialbuffers) if(buffers.fbo[0] || buffers.failed) releasespatial(buffers);
+            for(SpatialBuffers &buffers : spatialbuffers) if(buffers.fbo[0] || buffers.failed) buffers.cleanup();
             loopi(HISTORY_COUNT) if(history[i][0] || history[i][1])
             {
                 glDeleteTextures(2, history[i]);
@@ -625,6 +569,59 @@ namespace renderer
         VAR(lightingtemporaldebug, 0, 0, 9);
         VAR(lightingtemporalsignal, 0, 0, 1);
         VAR(lightingtemporalreason, 0, 0, 15);
+        void SpatialBuffers::cleanup()
+        {
+            glDeleteFramebuffers_(2, fbo);
+            glDeleteTextures(2, radiance);
+            glDeleteTextures(2, variance);
+            *this = {};
+        }
+
+        bool SpatialBuffers::setup(int width, int height, bool varianceguided)
+        {
+            if(failed) return false;
+            if(fbo[0]) return true;
+            GLint previoustexture, previousfbo;
+            glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &previoustexture);
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousfbo);
+            glGenTextures(2, radiance);
+            if(varianceguided) glGenTextures(2, variance);
+            glGenFramebuffers_(2, fbo);
+            bool complete = true;
+            loopi(2)
+            {
+                if(!radiance[i] || (varianceguided && !variance[i]) || !fbo[i])
+                {
+                    complete = false;
+                    break;
+                }
+                allocaterectangle(radiance[i], GL_RGBA32F, GL_RGBA, width, height);
+                allocaterectangle(variance[i], GL_R32F, GL_RED, width, height);
+                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, fbo[i]);
+                glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, attachments[0], GL_TEXTURE_RECTANGLE, radiance[i], 0);
+                if(varianceguided) glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, attachments[1], GL_TEXTURE_RECTANGLE, variance[i], 0);
+                glDrawBuffers_(varianceguided ? 2 : 1, attachments);
+                complete &= glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+            }
+            glBindTexture(GL_TEXTURE_RECTANGLE, previoustexture);
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previousfbo);
+            if(!complete)
+            {
+                cleanup();
+                failed = true;
+                conoutf(CON_WARN, "Physical lighting could not allocate spatial buffers.");
+            }
+            return complete;
+        }
+
+        void setdenoisegeometry(int width, int height, const matrix4 &projection, bool gi)
+        {
+            LOCALPARAMI(physicalReconstructionSize, width, height);
+            LOCALPARAMI(physicalReconstructionGI, gi);
+            LOCALPARAMF(physicalVarianceClip, nearplane, float(farplane));
+            LOCALPARAMF(physicalVarianceProjection, projection.c.z, projection.d.z, projection.c.w, projection.d.w);
+        }
+
         VARFP(lightingvariance, 0, TEMPORAL_ALL, TEMPORAL_ALL, for(TemporalBuffers &buffers : histories) buffers.variancefailed = 0);
         VAR(lightingvariancedebug, 0, 0, 4);
         VARP(lightingspatial, 0, 1, 1);
@@ -881,9 +878,9 @@ namespace renderer
                 SpatialBuffers &buffers = spatialbuffers[i];
                 if(!(spatialrequested & statistics & signal))
                 {
-                    if(buffers.fbo[0] || buffers.failed) releasespatial(buffers);
+                    if(buffers.fbo[0] || buffers.failed) buffers.cleanup();
                 }
-                else if(setupspatial(buffers, previousfbo)) seeds |= signal;
+                else if(buffers.setup(width, height)) seeds |= signal;
             }
 
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, historyfbos[side]);
@@ -967,7 +964,7 @@ namespace renderer
                     setvarianceseeds(0);
                     loopi(2) if(seeds & (1 << i))
                     {
-                        releasespatial(spatialbuffers[i]);
+                        spatialbuffers[i].cleanup();
                         spatialbuffers[i].failed = true;
                     }
                     seeds = 0;
@@ -979,7 +976,7 @@ namespace renderer
                     variance->set();
                     LOCALPARAMI(physicalVarianceSignals, statistics);
                     LOCALPARAMI(physicalSpatialSeeds, seeds);
-                    setspatialdepthparams();
+                    setdenoisegeometry(width, height, currentview.projection);
                     profiling::Scope timer(stream == TEMPORAL_DIRECT ? profiling::PHYSICAL_DIRECT_VARIANCE :
                                            stream == TEMPORAL_SKY ? profiling::PHYSICAL_SKY_VARIANCE : profiling::PHYSICAL_VARIANCE);
                     screenquad();

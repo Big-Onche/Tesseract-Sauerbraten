@@ -7,6 +7,7 @@ struct vec;
 struct extentity;
 struct lightshape;
 struct Shader;
+struct matrix4;
 
 namespace renderer
 {
@@ -36,6 +37,17 @@ namespace renderer
             unsigned int radiance[2] = {}, variance[2] = {};
             int signals = 0, inputstatistics = 0;
         };
+
+        struct SpatialBuffers
+        {
+            unsigned int radiance[2] = {}, variance[2] = {}, fbo[2] = {};
+            bool failed = false;
+
+            void cleanup();
+            bool setup(int width, int height, bool varianceguided = true);
+        };
+
+        void setdenoisegeometry(int width, int height, const matrix4 &projection, bool gi = false);
 
         struct DirectLayout
         {
