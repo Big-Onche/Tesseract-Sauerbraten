@@ -24,7 +24,7 @@ namespace renderer::lighting::baking
     void invalidatelightmaps()
     {
         if(!layout.size) return;
-        clearskybake(false);
+        resetlightmapbakes(false);
         cleanuplightmapdebug();
         cleanuplightmappages(layout);
         layout = LightmapLayout();
@@ -35,7 +35,7 @@ namespace renderer::lighting::baking
     void unloadlightmaps()
     {
         invalidatelightmaps();
-        clearskybake(true);
+        resetlightmapbakes(true);
         pending = report = false;
         allocation = -1;
     }
@@ -56,9 +56,9 @@ namespace renderer::lighting::baking
         return layout;
     }
 
-    GLuint &lightmapskytexture(uint page)
+    GLuint &lightmapbaketexture(BakeSignal signal, uint page)
     {
-        return layout.pages[page].sky;
+        return signal == INDIRECT_BAKE ? layout.pages[page].indirect : layout.pages[page].sky;
     }
 
     namespace

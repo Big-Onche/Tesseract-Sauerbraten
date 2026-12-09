@@ -347,7 +347,7 @@ namespace renderer
         {
             sky.enabled = false;
             const bool realtime = lightingsky && lightingskyintensity > 0 && !(editmode && fullbright);
-            const bool bake = baking::skybakewatching();
+            const bool bake = baking::lightmapbakewatching(baking::SKY_BAKE) || baking::lightmapbakewatching(baking::INDIRECT_BAKE);
             if(!realtime && !bake)
             {
                 sky.available = false;
@@ -473,6 +473,11 @@ namespace renderer
             return sky.available;
         }
 
+        float gibakeskyintensity()
+        {
+            return lightingsky && sky.available ? sky.intensity : 0.0f;
+        }
+
         unsigned int skyatmosphererevision()
         {
             return sky.atmosphere ? atmospherelightingrevision() : 0;
@@ -559,7 +564,7 @@ namespace renderer
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, generic);
         }
 
-        void SkyBindings::bind(bool giimportance, bool bake) const
+        void SkyBindings::bind(bool giimportance, bool bake, bool bakeintensity) const
         {
             const int sampler = giimportance ? (sky.constant ? 0 : sky.resolution) :
                                 lightingskyimportance == 0 ? 0 : lightingskyimportance == 2 || sky.atmosphere ? -1 : sky.resolution;
@@ -568,7 +573,7 @@ namespace renderer
             if(unit < 0) return;
             const float rotation = getskyboxrotation();
             LOCALPARAMF(physicalSkyRotation, cosf(rotation), sinf(rotation));
-            LOCALPARAMF(physicalSkyEmission, sky.tint.x, sky.tint.y, sky.tint.z, bake ? 1.0f : sky.intensity);
+            LOCALPARAMF(physicalSkyEmission, sky.tint.x, sky.tint.y, sky.tint.z, bake && !bakeintensity ? 1.0f : sky.intensity);
             LOCALPARAMF(physicalSkySolar, sky.solar.x, sky.solar.y, sky.solar.z, sky.solarcos);
             LOCALPARAMF(physicalSkySource, sky.constant, float(sky.atmosphere != 0), float(sky.backdrop));
             if(sky.atmosphere) bindatmospherelighting();

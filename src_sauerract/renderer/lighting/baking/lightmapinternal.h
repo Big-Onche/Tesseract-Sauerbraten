@@ -43,10 +43,11 @@ namespace renderer::lighting::baking
     GLuint createlightmaptexture(int size, GLenum format, GLenum type, const void *pixels, bool linear);
 
     extern int skybakedebug, skybakesamples, skybakeadaptive;
-    void clearskybake(bool unload);
-    GLuint skybakedtexture(uint page);
-    GLuint skybakestatstexture(uint page);
-    GLuint &lightmapskytexture(uint page);
+    extern int gibakedebug, gibakesamples, gibakeadaptive;
+    void resetlightmapbakes(bool unload);
+    GLuint bakedtexture(BakeSignal signal, uint page);
+    GLuint bakestatstexture(BakeSignal signal, uint page);
+    GLuint &lightmapbaketexture(BakeSignal signal, uint page);
 }
 
 #endif

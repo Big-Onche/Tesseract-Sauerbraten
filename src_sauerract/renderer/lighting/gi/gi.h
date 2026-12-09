@@ -7,6 +7,11 @@ namespace renderer
     {
         struct OpaqueInputs;
         struct LightStorage;
+        namespace baking
+        {
+            enum BakeSignal : int;
+            struct BakeEnvironment;
+        }
         namespace gi
         {
             constexpr int SIGNAL_UNIT = 26;
@@ -26,7 +31,9 @@ namespace renderer
             void bindparams(const Result &result);
             void worlddebugchanged();
             void renderworlddebug(const LightStorage &storage);
-            void renderskybake();
+            void renderlightmapbaketrace(baking::BakeSignal signal, const baking::BakeEnvironment &key, const LightStorage &storage);
+            void releaselightmapbakeproposals();
+            unsigned long long lightmapbakeproposalbytes();
             void drawworlddebug(int width, int height);
         }
     }

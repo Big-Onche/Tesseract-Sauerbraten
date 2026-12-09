@@ -236,9 +236,9 @@ namespace renderer
         bool materialemissioncandidate(uint material);
         const Update *publishedgeometry();
         const std::vector<std::array<uint, 2>> &materialintersectionflags();
-        bool preparereflectionmaterials();
+        bool preparereflectionmaterials(bool resident = false);
         unsigned int tracedmaterialcontentgeneration();
-        uint64_t staticocclusionsignature();
+        uint64_t staticmaterialsignature(bool occlusiononly);
         bool animatedtracedmaterials();
         bool preparebindlessmaterials();
         bool preparecoveragematerials();

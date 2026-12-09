@@ -589,7 +589,8 @@ renderer/lighting/gi/gi.o: renderer/lighting/gi/gi.h renderer/lighting/baking/wo
 renderer/lighting/baking/worlddebug.o: renderer/lighting/baking/worlddebug.h renderer/lighting/gi/gi.h engine/engine.h
 renderer/lighting/baking/lightmap.o renderer/lighting/baking/lightmapuv.o renderer/lighting/baking/lightmapatlas.o renderer/lighting/baking/lightmapsurface.o renderer/lighting/baking/lightmapdebug.o: renderer/lighting/baking/lightmapinternal.h renderer/lighting/baking/lightmap.h renderer/profiler.h engine/engine.h
 renderer/lighting/baking/lightmap.o: renderer/hmm.h
-renderer/lighting/baking/skybake.o: renderer/lighting/baking/lightmapinternal.h renderer/lighting/baking/lightmap.h renderer/profiler.h renderer/lighting/lighting.h renderer/raytracing/raytracing.h engine/engine.h
+renderer/lighting/baking/skybake.o: renderer/lighting/baking/lightmapinternal.h renderer/lighting/baking/lightmap.h renderer/profiler.h \
+	renderer/lighting/gi/gi.h renderer/lighting/lighting.h renderer/raytracing/internal.h renderer/renderer.h engine/engine.h
 engine/octarender.o engine/rendergl.o renderer/lighting/lighting.o renderer/lighting/sky.o renderer/lighting/gi/gi.o: renderer/lighting/baking/lightmap.h
 renderer/lighting/temporal.o: renderer/lighting/lighting.h renderer/profiler.h renderer/renderer.h
 engine/rendersky.o game/client.o game/entities.o game/game.o renderer/raytracing/raytracing.o: renderer/lighting/lighting.h

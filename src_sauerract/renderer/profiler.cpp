@@ -73,7 +73,10 @@ namespace renderer
                 "Lightmap resource preparation (CPU)", "Lightmap resource allocation/upload (GPU)",
                 "Lightmap debug submission (CPU)", "Lightmap debug rendering (GPU)",
                 "Sky bake receiver reconstruction (CPU)", "Sky bake ray tracing", "Sky bake accumulation", "Sky bake adaptive convergence",
-                "Sky bake atlas update", "Sky bake chart padding", "Sky bake atmosphere distribution", "Sky bake GPU workload (sum)"
+                "Sky bake atlas update", "Sky bake chart padding", "Sky bake atmosphere distribution", "Sky bake GPU workload (sum)",
+                "GI bake receiver reconstruction (CPU)", "GI bake multibounce integration", "GI bake accumulation", "GI bake convergence",
+                "GI bake atlas update", "GI bake chart padding", "GI bake atmosphere distribution",
+                "GI bake emitter candidates (CPU)", "GI bake emitter distribution", "GI bake GPU workload (sum)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
@@ -160,6 +163,9 @@ namespace renderer
                     PassSet bake;
                     for(int i = SKYBAKE_TRACE; i <= SKYBAKE_ENVIRONMENT; ++i) bake.set(i);
                     sum(SKYBAKE_TOTAL, bake);
+                    bake.reset();
+                    for(int i = GIBAKE_TRACE; i <= GIBAKE_EMITTER; ++i) if(i != GIBAKE_EMITTER_CANDIDATES) bake.set(i);
+                    sum(GIBAKE_TOTAL, bake);
                     loopi(PASS_COUNT) if(valid[i]) record(frame.number, Pass(i), elapsed[i]);
                     head = (head + 1)%QUERY_FRAMES;
                     --pending;
@@ -244,6 +250,7 @@ namespace renderer
             if(pass >= GI_TRACE && pass <= GI_CHECKERBOARD_RECONSTRUCT && pass != GI_EMITTER_CANDIDATES_CPU)
                 activepasses.set(GI_TOTAL);
             if(pass >= SKYBAKE_TRACE && pass <= SKYBAKE_ENVIRONMENT) activepasses.set(SKYBAKE_TOTAL);
+            if(pass >= GIBAKE_TRACE && pass <= GIBAKE_EMITTER && pass != GIBAKE_EMITTER_CANDIDATES) activepasses.set(GIBAKE_TOTAL);
             return recordingframe;
         }
 

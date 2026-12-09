@@ -340,9 +340,9 @@ namespace renderer
 
         static constexpr uint reflectionmaps = (1u << DIFFUSE) | (1u << GLOW) | (1u << COVERAGE) | (1u << DETAIL_DIFFUSE) | (1u << DECAL);
 
-        static bool readmaterials(std::vector<Material> &records)
+        static bool readmaterials(std::vector<Material> &records, bool resident = false)
         {
-            if(!prepare() || surfaces.empty() || !materialsupported() || surfaces.size() > size_t(materiallimit)/sizeof(Material)) return false;
+            if(!(resident ? ready() : prepare()) || surfaces.empty() || !materialsupported() || surfaces.size() > size_t(materiallimit)/sizeof(Material)) return false;
             records.clear();
             records.reserve(surfaces.size());
             for(uint i = 0; i < surfaces.size(); ++i) readmaterial(surfaces[i], i, records.emplace_back());
@@ -424,9 +424,9 @@ namespace renderer
                                   materials, batches);
         }
 
-        bool preparereflectionmaterials()
+        bool preparereflectionmaterials(bool resident)
         {
-            if(!readmaterials(reflectionstaging)) return false;
+            if(!readmaterials(reflectionstaging, resident)) return false;
             if(reflectionstaging.size() == reflectionrecords.size() &&
                !memcmp(reflectionstaging.data(), reflectionrecords.data(), reflectionrecords.size()*sizeof(Material))) return true;
             reflectionrecords.swap(reflectionstaging);
@@ -458,16 +458,16 @@ namespace renderer
             return materialcontentrevision;
         }
 
-        uint64_t staticocclusionsignature()
+        uint64_t staticmaterialsignature(bool occlusiononly)
         {
             static uint geometry = ~0u, material = ~0u;
-            static uint64_t signature;
+            static uint64_t occlusion, transport;
             static std::vector<uint> used;
             const uint revision = staticgeneration();
             if(geometry != revision)
             {
                 const Update *scene = publishedgeometry();
-                if(!scene || !scene->staticworld) return signature;
+                if(!scene || !scene->staticworld) return 0;
                 const Scene &world = scene->staticworld->geometry;
                 const auto &words = world.layouts[world.layout].words;
                 std::vector<bool> seen(reflectionrecords.size(), false);
@@ -486,10 +486,10 @@ namespace renderer
                 geometry = revision;
                 material = ~0u;
             }
-            if(material == materialcontentrevision) return signature;
+            if(material == materialcontentrevision) return occlusiononly ? occlusion : transport;
             material = materialcontentrevision;
-            signature = 14695981039346656037ull;
-            const auto append = [&](const void *bytes, size_t count)
+            occlusion = transport = 14695981039346656037ull;
+            const auto append = [](uint64_t &signature, const void *bytes, size_t count)
             {
                 const uchar *data = static_cast<const uchar *>(bytes);
                 loopi(count) signature = (signature ^ data[i])*1099511628211ull;
@@ -498,25 +498,26 @@ namespace renderer
             {
                 if(index >= reflectionrecords.size()) continue;
                 const Material &record = reflectionrecords[index];
+                append(transport, &record, sizeof(record));
                 const auto flags = classifyintersection(record);
-                append(flags.data(), sizeof(flags));
+                append(occlusion, flags.data(), sizeof(flags));
                 if(record.colorcutoff.w < 0.0f) continue;
-                append(&record.colorcutoff.w, sizeof(float));
-                append(&record.maps[COVERAGE], sizeof(uint));
+                append(occlusion, &record.colorcutoff.w, sizeof(float));
+                append(occlusion, &record.maps[COVERAGE], sizeof(uint));
                 const uint coverageflags = record.info[1] & (MODEL | TRIPLANAR | ALPHA_RED | ALPHA_RGB);
-                append(&coverageflags, sizeof(uint));
+                append(occlusion, &coverageflags, sizeof(uint));
                 if(coverageflags & TRIPLANAR)
                 {
-                    append(&record.triscale, sizeof(vec4));
-                    append(record.tribias.v, 3*sizeof(float));
+                    append(occlusion, &record.triscale, sizeof(vec4));
+                    append(occlusion, record.tribias.v, 3*sizeof(float));
                 }
                 else if(!(coverageflags & MODEL))
                 {
-                    append(record.uvs.v, 3*sizeof(float));
-                    append(record.uvt.v, 3*sizeof(float));
+                    append(occlusion, record.uvs.v, 3*sizeof(float));
+                    append(occlusion, record.uvt.v, 3*sizeof(float));
                 }
             }
-            return signature;
+            return occlusiononly ? occlusion : transport;
         }
 
         bool animatedtracedmaterials()

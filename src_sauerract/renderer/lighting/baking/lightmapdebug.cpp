@@ -1,4 +1,5 @@
 #include "lightmapinternal.h"
+#include "../lighting.h"
 #include "../../hmm.h"
 
 #include <algorithm>
@@ -88,6 +89,7 @@ namespace renderer::lighting::baking
         {
             const LightmapLayout &layout;
             bool baked;
+            int display;
             uint page = ~0u;
             uint first = 0, end = 0, last = ~0u;
             uint elementfirst = 0, elementend = 0;
@@ -106,12 +108,17 @@ namespace renderer::lighting::baking
                     if(!lightmaparea(polygon)) continue;
                     if(baked)
                     {
-                        const GLuint sky = skybakedtexture(chart.page);
-                        if(!sky) continue;
+                        const GLuint sky = display == 0 || display == 2 || display == 3 ? bakedtexture(SKY_BAKE, chart.page) : 0;
+                        const GLuint gi = display == 1 || display == 3 || display == 10 ? bakedtexture(INDIRECT_BAKE, chart.page) : 0;
+                        if(!sky && !gi) continue;
                         if(chart.page != page)
                         {
                             gle::end();
                             glBindTexture(GL_TEXTURE_2D, sky);
+                            glActiveTexture_(GL_TEXTURE1);
+                            glBindTexture(GL_TEXTURE_2D, gi);
+                            glActiveTexture_(GL_TEXTURE0);
+                            LOCALPARAMI(giBakeAvailable, sky != 0, gi != 0);
                             gle::begin(GL_TRIANGLES);
                             buffered = 0;
                             page = chart.page;
@@ -242,7 +249,8 @@ namespace renderer::lighting::baking
     void renderlightmapdebug()
     {
         const LightmapLayout &layout = lightmaplayout();
-        const bool baked = skybakeworlddebug();
+        const int display = (gibakedebug >= 1 && gibakedebug <= 3) || gibakedebug == 10 ? gibakedebug : 0;
+        const bool baked = display != 0 || skybakedebug == 1;
         if(drawtex || (!baked && (lightmapdebug < 1 || lightmapdebug > 4)) || layout.charts.empty() ||
            !loaddebugshader(baked ? "skybakeworlddebug" : "lightmapworlddebug")) return;
         LightmapProfile cpu(profiling::LIGHTMAP_DEBUG_CPU);
@@ -258,14 +266,20 @@ namespace renderer::lighting::baking
         glGetFloatv(GL_POLYGON_OFFSET_UNITS, &polygonunits);
         const GLboolean depthtest = glIsEnabled(GL_DEPTH_TEST), polygonoffset = glIsEnabled(GL_POLYGON_OFFSET_FILL);
         const GLboolean blend = glIsEnabled(GL_BLEND);
-        GLint active = 0, texture = 0, sampler = 0;
+        GLint active = 0, textures[2] = {}, samplers[2] = {};
         if(baked)
         {
             glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            loopi(2)
+            {
+                glActiveTexture_(GL_TEXTURE0 + i);
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &textures[i]);
+                glGetIntegeri_v_(GL_SAMPLER_BINDING, i, &samplers[i]);
+                glBindSampler_(i, 0);
+            }
             glActiveTexture_(GL_TEXTURE0);
-            glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
-            glGetIntegeri_v_(GL_SAMPLER_BINDING, 0, &sampler);
-            glBindSampler_(0, 0);
+            LOCALPARAMI(giBakeWorld, display, layout.size);
+            LOCALPARAMF(giBakeSkyIntensity, gibakeskyintensity());
             if(blend) glDisable(GL_BLEND);
         }
         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, msaalight ? mshdrfbo : hdrfbo);
@@ -277,7 +291,7 @@ namespace renderer::lighting::baking
         gle::deftexcoord0(4);
         gle::defcolor(baked ? 4 : 3);
         gle::begin(GL_TRIANGLES);
-        WorldDebug debug = { layout, baked };
+        WorldDebug debug = { layout, baked, display };
         while(debug.first < layout.triangles.size())
         {
             const vtxarray *array = layout.triangles[debug.first].array;
@@ -295,16 +309,24 @@ namespace renderer::lighting::baking
         if(baked)
         {
             if(blend) glEnable(GL_BLEND);
-            glBindTexture(GL_TEXTURE_2D, texture);
-            glBindSampler_(0, sampler);
+            loopi(2)
+            {
+                glActiveTexture_(GL_TEXTURE0 + i);
+                glBindTexture(GL_TEXTURE_2D, textures[i]);
+                glBindSampler_(i, samplers[i]);
+            }
             glActiveTexture_(active);
         }
     }
 
     void drawlightmapdebug(int width, int height)
     {
-        const bool baked = skybakedebug >= 2 && skybakedebug <= 7;
-        const int mode = skybakedebug >= 7 ? 6 : lightmapdebug;
+        const bool gi = (gibakedebug >= 4 && gibakedebug <= 9) || gibakedebug == 11;
+        const BakeSignal signal = gi ? INDIRECT_BAKE : SKY_BAKE;
+        const int gimodes[] = { 2, 3, 4, 5, 7, 6, 8 };
+        const int bakeview = gi ? gimodes[gibakedebug == 11 ? 6 : gibakedebug - 4] : skybakedebug;
+        const bool baked = gi || (bakeview >= 2 && bakeview <= 7);
+        const int mode = bakeview == 7 ? 6 : lightmapdebug;
         static int previewmode, previewpage;
         if(!baked && mode < 5) return;
         const LightmapLayout &layout = lightmaplayout();
@@ -314,7 +336,7 @@ namespace renderer::lighting::baking
             return;
         }
         if(!loaddebugshader(baked ? "skybakeatlasdebug" : "lightmapatlasdebug")) return;
-        if(!baked || skybakedebug == 7)
+        if(!baked || bakeview == 7)
         {
             if(preview && (previewmode != mode || previewpage != lightmapdebugpage)) cleanuplightmapdebug();
             if(!preview) preview = buildpreview(layout, mode);
@@ -331,7 +353,8 @@ namespace renderer::lighting::baking
         }
         GLint active, binding[3], samplers[3];
         glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-        const GLuint textures[] = { baked ? skybakedtexture(lightmapdebugpage) : preview, skybakestatstexture(lightmapdebugpage), preview };
+        const GLuint textures[] = { baked ? bakedtexture(signal, lightmapdebugpage) : preview, bakestatstexture(signal, lightmapdebugpage),
+                                    preview };
         loopi(baked ? 3 : 1)
         {
             glActiveTexture_(GL_TEXTURE0 + i);
@@ -343,7 +366,8 @@ namespace renderer::lighting::baking
         glActiveTexture_(GL_TEXTURE0);
         if(baked)
         {
-            LOCALPARAMI(skyBakeDisplay, skybakedebug, skybakesamples, skybakeadaptive, textures[0] != 0);
+            LOCALPARAMI(skyBakeDisplay, bakeview, gi ? gibakesamples : skybakesamples, gi ? gibakeadaptive : skybakeadaptive, textures[0] != 0);
+            LOCALPARAMI(giBakeAtlas, gi);
             LOCALPARAMI(skyBakePageSize, layout.size);
         }
         const float side = max(1.0f, min(width, height)*0.46f);
@@ -361,7 +385,9 @@ namespace renderer::lighting::baking
         resethudshader();
         const char *names[] = { "Packing", "Coverage", "World position", "Geometric normal", "Shading normal" };
         const char *bakenames[] = { "HDR Sky Lighting", "Sample count", "Convergence", "Luminance variance", "Raw E/pi", "Bake progress" };
-        draw_textf("%s  |  Lightmap page %d / %d", 24, 24, baked ? bakenames[skybakedebug - 2] : names[mode - 5], lightmapdebugpage,
-                   int(layout.pages.size()) - 1);
+        const char *ginames[] = { "HDR indirect GI", "Sample count", "Convergence", "Luminance variance", "Raw E/pi", "Bake progress",
+                                  "Estimated standard error" };
+        const char *label = gi ? ginames[bakeview - 2] : baked ? bakenames[bakeview - 2] : names[mode - 5];
+        draw_textf("%s  |  Lightmap page %d / %d", 24, 24, label, lightmapdebugpage, int(layout.pages.size()) - 1);
     }
 }

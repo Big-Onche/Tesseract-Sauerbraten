@@ -245,7 +245,7 @@ namespace renderer
             const bool checkerboard = (scaledsignals & TEMPORAL_DIRECT) != 0 && directcapturesize(width, height);
             if(synclightstorage(width, height, checkerboard))
             {
-                gi::renderskybake();
+                baking::renderlightmapbakes();
                 return;
             }
             directshader = NULL;

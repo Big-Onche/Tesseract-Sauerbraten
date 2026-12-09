@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <tuple>
 #include <vector>
 
 namespace renderer
@@ -85,13 +86,29 @@ namespace renderer
             void renderlightmapdebug();
             void drawlightmapdebug(int width, int height);
 
-            bool skybakewatching();
-            bool skybakerunning();
-            bool skybakeenvironment(uint geometry, uint64_t materials, uint sky, uint atmosphere, float rotation, const vec &sun);
-            void skybakewaiting(const char *reason);
-            void skybakebatch(Shader &trace);
-            bool skybakeoutput();
-            bool skybakeworlddebug();
+            enum BakeSignal : int { SKY_BAKE, INDIRECT_BAKE };
+            struct BakeEnvironment
+            {
+                uint geometry = 0, lights = 0, sky = 0, atmosphere = 0;
+                uint64_t materials = 0;
+                int bounces = 0;
+                float rotation = 0, roughness = 0, specular = 0, intensity = 0;
+                vec sun = vec(0);
+
+                auto key() const
+                {
+                    return std::tie(geometry, lights, sky, atmosphere, materials, bounces,
+                                    rotation, roughness, specular, intensity, sun.x, sun.y, sun.z);
+                }
+            };
+
+            extern int gibakebounces, gibakerussianroulette, gibakestats;
+            extern int gibakeenvironmentimportance, gibakeemissiveimportance;
+            bool lightmapbakewatching(BakeSignal signal);
+            bool lightmapbakerunning(BakeSignal signal);
+            void lightmapbakewaiting(BakeSignal signal, const char *reason);
+            void lightmapbakebatch(BakeSignal signal, Shader &trace);
+            void renderlightmapbakes();
         }
     }
 }

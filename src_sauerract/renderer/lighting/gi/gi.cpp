@@ -191,12 +191,13 @@ namespace renderer
                         GLint64 start = 0, size = 0;
                     };
                     static constexpr GLuint indices[] = { raytracing::NODE_BINDING, raytracing::TRIANGLE_BINDING,
-                                                          raytracing::MATERIAL_BINDING, raytracing::REFLECTION_HANDLE_BINDING, STATS_BINDING };
+                                                          raytracing::MATERIAL_BINDING, raytracing::REFLECTION_HANDLE_BINDING,
+                                                          STATS_BINDING, STATIC_LIGHT_BINDING };
                     Range previous[sizeof(indices)/sizeof(*indices)];
                     GLint generic;
-                    const bool bindless, stats;
+                    const bool bindless, stats, lights;
 
-                    SceneBindings(bool bindless, bool stats) : bindless(bindless), stats(stats)
+                    SceneBindings(bool bindless, bool stats, bool lights = false) : bindless(bindless), stats(stats), lights(lights)
                     {
                         glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &generic);
                         loopi(sizeof(indices)/sizeof(*indices)) if(use(i))
@@ -223,7 +224,7 @@ namespace renderer
 
                     bool use(int index) const
                     {
-                        return index < 3 || (index == 3 ? bindless : stats);
+                        return index < 3 || (index == 3 ? bindless : index == 4 ? stats : lights);
                     }
                 };
 
@@ -432,7 +433,8 @@ namespace renderer
                     Target skybuild;
                     size_t capacity = 0, blocklimit = 0;
                     uint leaves = 0, uploaded = 0, surfaces = 0;
-                    uint scene = 0, geometry = 0, materials = 0;
+                    uint scene = 0, geometry = 0;
+                    uint64_t materials = 0;
                     uint skysource = 0, atmosphere = 0;
                     int skymillis = 0;
                     uint64_t dynamics = 0;
@@ -464,7 +466,7 @@ namespace renderer
                         }
                     }
 
-                    void refresh(uint sceneversion, uint geometryversion, uint materialversion, bool statics,
+                    void refresh(uint sceneversion, uint geometryversion, uint64_t materialversion, bool statics,
                                  profiling::Pass pass = profiling::GI_EMITTER_CANDIDATES_CPU)
                     {
                         const bool refreshstatic = geometry != geometryversion || materials != materialversion;
@@ -798,8 +800,9 @@ namespace renderer
 
             bool environmentimportance()
             {
-                return gienvimportance && (ptgi || baking::skybakerunning() ||
-                                           (baking::giworlddebug && baking::worldreceiver.selected && (baking::giworldsignals & 1)));
+                return (baking::gibakeenvironmentimportance && baking::lightmapbakerunning(baking::INDIRECT_BAKE)) ||
+                       (gienvimportance && (ptgi || baking::lightmapbakerunning(baking::SKY_BAKE) ||
+                                           (baking::giworlddebug && baking::worldreceiver.selected && (baking::giworldsignals & 1))));
             }
 
             void recordprogressiveprofile(unsigned int frame, double milliseconds, bool accumulation)
@@ -860,109 +863,119 @@ namespace renderer
                 request(lighting != 0);
             }
 
-            void renderskybake()
+            void renderlightmapbaketrace(baking::BakeSignal signal, const baking::BakeEnvironment &key, const LightStorage &storage)
             {
                 using namespace baking;
-                if(drawtex) return;
-                if(!skybakewatching())
-                {
-                    if(bakeimportance.buffer || bakeimportance.skybuild.fbo) bakeimportance.cleanup();
-                    return;
-                }
-                if(!physical())
-                {
-                    skybakewaiting("waits for Physical lighting");
-                    return;
-                }
-                if(skybakerunning() && (!raytracing::prepare() || raytracing::scenepending()))
-                {
-                    skybakewaiting("waits for the traced scene");
-                    return;
-                }
-                if(skybakerunning() && !raytracing::preparereflectionmaterials())
-                {
-                    skybakewaiting("waits for the traced materials");
-                    return;
-                }
-                const uint atmosphere = skyatmosphererevision();
-                const float rotation = bakeskyactive() ? getskyboxrotation() : 0;
-                if(!skybakeenvironment(raytracing::staticgeneration(), raytracing::staticocclusionsignature(), skysourcerevision(),
-                                       atmosphere, rotation, atmosphere ? getdirectionallightdir() : vec(0)))
-                {
-                    skybakeoutput();
-                    return;
-                }
-                if(glslversion < 430 || !hasCompute || !glGetBufferSubData_ || !glGetInteger64v_ || !glBindSampler_)
-                {
-                    skybakewaiting("requires OpenGL 4.3 GPU baking support");
-                    return;
-                }
+                const bool indirect = signal == INDIRECT_BAKE;
+                const bool usesky = indirect ? key.intensity > 0.0f : bakeskyactive();
                 GLint blocks, bindings, combined;
                 glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
                 glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
                 glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
-                if(blocks < 7 || bindings <= raytracing::MATERIAL_BINDING || combined <= SKY_UNIT + 2)
+                const int baseblocks = indirect ? 6 : 5;
+                if(blocks < baseblocks || bindings <= raytracing::MATERIAL_BINDING || combined <= SKY_UNIT + 2)
                 {
-                    skybakewaiting("exceeds the GPU's shader storage or texture binding limits");
+                    lightmapbakewaiting(signal, "exceeds the GPU's shader storage or texture binding limits");
                     return;
                 }
-                const int coverage = raytracing::preparevisibilitycoverage();
-                const int slots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
-                const bool bindless = (coverage < 0 || hwtexunits < slots + 2) && blocks >= 8 && bindings > raytracing::REFLECTION_HANDLE_BINDING &&
+
+                const int coverage = indirect ? 0 : raytracing::preparevisibilitycoverage();
+                const int slots = indirect ? raytracing::MATERIAL_TEXTURE_UNITS :
+                                  coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
+                const bool bindless = (indirect || coverage < 0 || hwtexunits < slots + 2) &&
+                                      blocks >= baseblocks + 1 && bindings > raytracing::REFLECTION_HANDLE_BINDING &&
                                       SDL_GL_ExtensionSupported("GL_ARB_bindless_texture") && SDL_GL_ExtensionSupported("GL_NV_gpu_shader5") &&
                                       raytracing::preparebindlessmaterials();
-                if(!bindless && (coverage < 0 || hwtexunits < slots + 2))
+                if(!bindless && (coverage < 0 || hwtexunits < slots + 2 || (indirect && raytracing::preparereflectionbatches() != 1)))
                 {
-                    skybakewaiting("waits for traced coverage or requires bindless texture access for this material set");
+                    lightmapbakewaiting(signal, "requires bindless texture access for this material set");
                     return;
                 }
-                const bool distribution = atmosphere && gienvimportance && bindings > STATS_BINDING && blocks >= (bindless ? 9 : 8);
+
+                const bool environment = indirect ? gibakeenvironmentimportance : gienvimportance;
+                const bool emitters = indirect && gibakeemissiveimportance;
+                const bool atmosphere = usesky && key.atmosphere && environment;
+                const bool distribution = (atmosphere || emitters) && bindings > STATS_BINDING && blocks >= baseblocks + 1 + int(bindless);
                 if(!loadaliases() || (!*getalias("skybaketraceshader") && !execfile("sauerract/config/glsl/lighting/baking/skybake.cfg")))
                 {
-                    skybakewaiting("could not load its shader definitions");
+                    lightmapbakewaiting(signal, "could not load its shader definitions");
                     return;
                 }
                 const uint stack = max(64u, raytracing::traversalstackwords());
                 const int materialmode = bindless ? -1 : slots;
-                defformatstring(name, "skybake_trace_%d_%u_%d", materialmode + 1, stack, distribution);
+                const bool stats = indirect && gibakestats;
+                defformatstring(name, "lightmap_bake_%d_%d_%u_%d_%d", indirect, materialmode + 1, stack, distribution, stats);
                 bool pending = false;
-                Shader *trace = queueshader(name, pending, "skybaketraceshader %s %d %u %d", name, materialmode, stack, distribution);
+                Shader *trace = queueshader(name, pending, "skybaketraceshader %s %d %u %d %d %d",
+                                           name, materialmode, stack, distribution, indirect, stats);
                 if(!trace || trace == nullshader)
                 {
-                    skybakewaiting(pending ? "is preparing the trace shader" : "could not compile the trace shader");
+                    lightmapbakewaiting(signal, pending ? "is preparing the trace shader" : "could not compile the trace shader");
                     return;
                 }
 
                 const DrawState drawstate;
                 const Textures materials(GL_TEXTURE_2D, 0, bindless ? 0 : slots);
                 const Textures scratch(GL_TEXTURE_RECTANGLE, 0, 1);
-                const SceneBindings scene(bindless, distribution);
-                const SkyBindings sky(bakeskyactive(), SKY_UNIT, false);
-                if(distribution && !bakeimportance.bind(false))
+                const SceneBindings scene(bindless, distribution, indirect);
+                const SkyBindings sky(usesky, SKY_UNIT, false);
+                if(distribution)
                 {
-                    skybakewaiting("could not allocate the sky proposal storage");
-                    return;
+                    if(emitters) bakeimportance.refresh(0, key.geometry, key.materials, true, profiling::GIBAKE_EMITTER_CANDIDATES);
+                    if(!bakeimportance.bind(emitters))
+                    {
+                        lightmapbakewaiting(signal, "could not allocate proposal storage");
+                        return;
+                    }
+                    if(emitters && bakeimportance.leaves)
+                    {
+                        if(!bindless) raytracing::bindreflectionmaterials();
+                        bakeimportance.buildemitters(bindless, profiling::GIBAKE_EMITTER);
+                    }
                 }
                 const Target unused;
-                const bool proposal = distribution &&
-                                      bakeimportance.buildsky(atmosphere, rotation, sky, unused, profiling::SKYBAKE_ENVIRONMENT, true);
+                const bool proposal = distribution && atmosphere &&
+                                      bakeimportance.buildsky(key.atmosphere, key.rotation, sky, unused,
+                                                              indirect ? profiling::GIBAKE_ENVIRONMENT : profiling::SKYBAKE_ENVIRONMENT, true);
+                glActiveTexture_(GL_TEXTURE0);
                 trace->set();
                 const GLuint program = trace->program;
-                raytracing::bindscene(glGetUniformLocation_(program, "rtSceneBase"));
-                if(bindless)
+                if(indirect)
                 {
-                    raytracing::bindbindlessmaterials();
-                    raytracing::bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"),
-                                                  glGetUniformLocation_(program, "rtIgnoreIntersectionFlags"));
+                    glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, STATIC_LIGHT_BINDING, storage.staticbuffer);
+                    bindtransport(program, bindless, true, storage);
+                    LOCALPARAMI(giBakePath, key.bounces, gibakerussianroulette);
+                    if(distribution)
+                        glUniform2ui_(glGetUniformLocation_(program, "giEmitterLayout"),
+                                      emitters && bakeimportance.leaves ? bakeimportance.uploaded : 0u, bakeimportance.leaves);
                 }
-                else raytracing::bindvisibilitycoverage(program, 0);
-                glActiveTexture_(GL_TEXTURE0);
-                glUniform1f_(glGetUniformLocation_(program, "rtTime"), 0.0f);
-                LOCALPARAMI(giStatic, 1);
-                LOCALPARAMI(giEnvironmentImportance, gienvimportance);
+                else
+                {
+                    raytracing::bindscene(glGetUniformLocation_(program, "rtSceneBase"));
+                    if(bindless)
+                    {
+                        raytracing::bindbindlessmaterials();
+                        raytracing::bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"),
+                                                      glGetUniformLocation_(program, "rtIgnoreIntersectionFlags"));
+                    }
+                    else raytracing::bindvisibilitycoverage(program, 0);
+                    glUniform1f_(glGetUniformLocation_(program, "rtTime"), 0.0f);
+                    LOCALPARAMI(giStatic, 1);
+                }
+                LOCALPARAMI(giEnvironmentImportance, environment);
                 LOCALPARAMI(giAtmosphereDistribution, proposal);
-                sky.bind(gienvimportance != 0, true);
-                skybakebatch(*trace);
+                sky.bind(environment, true, indirect);
+                lightmapbakebatch(signal, *trace);
+            }
+
+            void releaselightmapbakeproposals()
+            {
+                if(bakeimportance.buffer) bakeimportance.cleanup();
+            }
+
+            unsigned long long lightmapbakeproposalbytes()
+            {
+                return bakeimportance.capacity + bakeimportance.skybuild.bytes();
             }
 
             void renderworlddebug(const LightStorage &storage)
