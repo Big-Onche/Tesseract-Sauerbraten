@@ -82,31 +82,47 @@ namespace renderer::lighting::baking
     {
         const int width = chart.atlas.w, height = chart.atlas.h;
         sources.assign(width*height, -1);
-        std::vector<int> queue;
-        if(layout.padding) queue.reserve(sources.size());
         for(size_t i = 0; i < chart.texels; ++i)
         {
             const LightmapTexel &texel = layout.texels[chart.firsttexel + i];
-            const int pixel = texel.y*width + texel.x;
-            sources[pixel] = int(i);
-            if(layout.padding) queue.push_back(pixel);
+            sources[texel.y*width + texel.x] = int(i);
         }
+        if(!layout.padding || !chart.texels) return;
 
-        size_t first = 0;
-        for(int distance = 0; distance < layout.padding && first < queue.size(); ++distance)
+        // Find the closest original donor, including the corners of the square filter guard.
+        // Padding is never a donor and every lookup stays within the owning chart.
+        const int radius = layout.padding;
+        std::vector<int> rowdonors(sources.size(), -1);
+        for(int y = 0; y < height; ++y)
         {
-            const size_t end = queue.size();
-            for(; first < end; ++first)
+            const int row = y*width;
+            int donor = -1;
+            for(int x = 0; x < width; ++x)
             {
-                const int pixel = queue[first], x = pixel%width, y = pixel/width;
-                for(int row = max(0, y - 1); row <= min(height - 1, y + 1); ++row)
-                    for(int col = max(0, x - 1); col <= min(width - 1, x + 1); ++col)
-                    {
-                        const int next = row*width + col;
-                        if(sources[next] >= 0) continue;
-                        sources[next] = sources[pixel];
-                        queue.push_back(next);
-                    }
+                if(sources[row + x] >= 0) donor = x;
+                if(donor >= 0 && x - donor <= radius) rowdonors[row + x] = donor;
+            }
+            donor = -1;
+            for(int x = width - 1; x >= 0; --x)
+            {
+                if(sources[row + x] >= 0) donor = x;
+                int &closest = rowdonors[row + x];
+                if(donor >= 0 && donor - x <= radius && (closest < 0 || donor - x < x - closest)) closest = donor;
+            }
+        }
+        for(int y = 0; y < height; ++y) for(int x = 0; x < width; ++x)
+        {
+            int &source = sources[y*width + x];
+            if(source >= 0) continue;
+            int best = 2*radius*radius + 1;
+            for(int row = max(0, y - radius); row <= min(height - 1, y + radius); ++row)
+            {
+                const int donor = rowdonors[row*width + x];
+                if(donor < 0) continue;
+                const int dx = donor - x, dy = row - y, distance = dx*dx + dy*dy;
+                if(distance >= best) continue;
+                best = distance;
+                source = sources[row*width + donor];
             }
         }
     }

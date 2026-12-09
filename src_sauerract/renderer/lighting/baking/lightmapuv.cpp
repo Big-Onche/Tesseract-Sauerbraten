@@ -409,7 +409,8 @@ namespace renderer::lighting::baking
         layout.projections.reserve(layout.triangles.size());
         for(uint id = 0; id < layout.triangles.size(); ++id) layout.projections.push_back(lightmapprojection(layout, id));
         unfoldlightmaps(layout);
-        constexpr int overlap = 1;
+        // Include both the neighboring bilinear tap and its closest coverage donor at a tile boundary.
+        constexpr int overlap = 2;
         const int limit = min(128, layout.size - 2*layout.padding) - 2*overlap;
         using TileKey = std::tuple<uint, int, int>;
         struct Tile
@@ -490,10 +491,10 @@ namespace renderer::lighting::baking
         }
     }
 
-    vec2 lightmapatlasuv(const LightmapLayout &layout, const LightmapChart &chart, const vec2 &grid)
+    vec2 lightmapatlasuv(const LightmapLayout &layout, const LightmapChart &chart, const LightmapPoint &grid)
     {
-        return vec2(grid.x - chart.samples.x + chart.atlas.x + layout.padding, grid.y - chart.samples.y + chart.atlas.y + layout.padding)
-            .div(float(layout.size));
+        return vec2(float((grid.x - chart.samples.x + chart.atlas.x + layout.padding)/layout.size),
+                    float((grid.y - chart.samples.y + chart.atlas.y + layout.padding)/layout.size));
     }
 
     vec2 lightmapbaseweights(const LightmapTriangle &triangle, const vec &basepos)
@@ -531,7 +532,7 @@ namespace renderer::lighting::baking
             const LightmapRect &rect = chart.tile;
             if(point.x < rect.x - 1e-7 || point.x > rect.x + rect.w + 1e-7 ||
                point.y < rect.y - 1e-7 || point.y > rect.y + rect.h + 1e-7) continue;
-            uv = lightmapatlasuv(layout, chart, vec2(float(point.x), float(point.y)));
+            uv = lightmapatlasuv(layout, chart, point);
             return int(id);
         }
         return -1;

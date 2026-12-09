@@ -196,7 +196,7 @@ namespace renderer::lighting::baking
                         }
                     }
                     vec color = colorvalue(chartcolor(lightmapdebug == 3 || diagnostic == 10 ? chart.page : id));
-                    if(diagnostic == 6)
+                    if(diagnostic == 6 || (baked && diagnostic == 0))
                     {
                         const vertex *v = triangle.array->vdata;
                         color.cross(v[triangle.index[0]].pos, v[triangle.index[1]].pos, v[triangle.index[2]].pos)
@@ -207,10 +207,9 @@ namespace renderer::lighting::baking
                                       (chart.atlas.x + chart.atlas.w - 0.5f)*scale, (chart.atlas.y + chart.atlas.h - 0.5f)*scale);
                     auto emit = [&](const LightmapPoint &point)
                     {
-                        const vec2 weights = lightmapweights(projection, point), grid(float(point.x), float(point.y));
-                        const vec2 uv = lightmapatlasuv(layout, chart, grid);
+                        const vec2 weights = lightmapweights(projection, point), uv = lightmapatlasuv(layout, chart, point);
                         gle::attrib(vec(positions[0]).add(vec(a).mul(weights.x)).add(vec(b).mul(weights.y)));
-                        gle::attrib(uv.x, uv.y, grid.x, grid.y);
+                        gle::attrib(uv.x, uv.y, float(point.x), float(point.y));
                         if(baked) gle::attrib(bounds);
                         gle::attrib(color);
                     };

@@ -151,7 +151,8 @@ namespace renderer::lighting::baking
         {
             layout.revision = ++revision;
             layout.size = min(lightmapatlassize, hwtexsize);
-            layout.padding = lightmappadding;
+            // Level-zero bilinear filtering needs a one-texel guard, including the diagonal tap.
+            layout.padding = max(1, lightmappadding);
             layout.density = lightmapdensity;
             collectlightmaps(layout);
             projectlightmaps(layout);
@@ -202,6 +203,7 @@ namespace renderer::lighting::baking
             glBindTexture(GL_TEXTURE_2D, texture);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             glTexImage2D(GL_TEXTURE_2D, 0, format, size, size, 0, GL_RGBA, type, pixels);

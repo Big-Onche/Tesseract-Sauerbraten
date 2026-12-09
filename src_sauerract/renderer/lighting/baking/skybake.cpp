@@ -714,10 +714,10 @@ namespace renderer::lighting::baking
             }
         }
 
-        void inspectgitexel(int page, int x, int y)
+        void inspectbaketexel(const Bake &job, int page, int x, int y)
         {
             const LightmapLayout &layout = lightmaplayout();
-            if(page >= 0 && size_t(page) < gi.pages.size() && gi.pages[page].history && x >= 0 && y >= 0 && x < layout.size && y < layout.size)
+            if(page >= 0 && size_t(page) < job.pages.size() && job.pages[page].history && x >= 0 && y >= 0 && x < layout.size && y < layout.size)
             {
                 size_t index = 0;
                 for(uint id : placements[page].charts)
@@ -731,15 +731,16 @@ namespace renderer::lighting::baking
                         GLint previous;
                         glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previous);
                         glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
-                        glBindBuffer_(GL_COPY_READ_BUFFER, gi.pages[page].history);
+                        glBindBuffer_(GL_COPY_READ_BUFFER, job.pages[page].history);
                         glGetBufferSubData_(GL_COPY_READ_BUFFER, index*sizeof(Moments), sizeof(history), &history);
                         glBindBuffer_(GL_COPY_READ_BUFFER, previous);
                         const LightmapReceiver receiver = lightmapreceiver(layout.triangles[texel.triangle], texel.triangle, texel.weights);
                         const float count = history.mean.w;
                         const float variance = count > 1 ? max(history.variance.x, 0.0f)/(count - 1) : 0;
-                        conoutf("GI %d/%d/%d: E/pi (%.8g %.8g %.8g), %u samples, variance %.8g, standard error %.8g, adaptive %d",
-                                page, x, y, history.mean.x, history.mean.y, history.mean.z, uint(count), variance,
+                        conoutf("%s %d/%d/%d: E/pi (%.8g %.8g %.8g), %u samples, variance %.8g, standard error %.8g, adaptive %d",
+                                job.name(), page, x, y, history.mean.x, history.mean.y, history.mean.z, uint(count), variance,
                                 sqrtf(variance/max(count, 1.0f)), history.variance.w > 0);
+                        conoutf("Chart %u, source triangle %u", id, texel.triangle);
                         conoutf("Position %.8g %.8g %.8g, geometric normal %.6g %.6g %.6g, shading normal %.6g %.6g %.6g",
                                 receiver.position.x, receiver.position.y, receiver.position.z,
                                 receiver.geometric.x, receiver.geometric.y, receiver.geometric.z,
@@ -749,10 +750,11 @@ namespace renderer::lighting::baking
                     }
                 }
             }
-            conoutf("No allocated GI receiver at atlas page %d, texel (%d, %d).", page, x, y);
+            conoutf("%s has no physical receiver at atlas page %d, texel (%d, %d).", job.name(), page, x, y);
         }
 
         ICOMMAND(skybakestatus, "", (), sky.status());
+        ICOMMAND(skybaketexel, "iii", (int *page, int *x, int *y), inspectbaketexel(sky, *page, *x, *y));
         ICOMMAND(bakelightmaps, "", (),
         {
             if(!preparestart(true)) return;
@@ -770,7 +772,7 @@ namespace renderer::lighting::baking
             else conoutf("Finish the sky bake before saving its atlas.");
         });
         ICOMMAND(gibakestatus, "", (), gi.status());
-        ICOMMAND(gibaketexel, "iii", (int *page, int *x, int *y), inspectgitexel(*page, *x, *y));
+        ICOMMAND(gibaketexel, "iii", (int *page, int *x, int *y), inspectbaketexel(gi, *page, *x, *y));
         ICOMMAND(bakegi, "", (), startbake(gi));
         ICOMMAND(resumegibake, "", (), startbake(gi));
         ICOMMAND(pausegibake, "", (), { if(gi.bakestate == RUNNING) gi.stop(PAUSED); });
