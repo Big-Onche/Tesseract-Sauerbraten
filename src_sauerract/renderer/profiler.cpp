@@ -65,7 +65,8 @@ namespace renderer
                 "GI comparison full trace", "GI comparison environment without visibility", "GI comparison emissive without visibility",
                 "GI comparison without environment NEE", "GI comparison without emissive NEE",
                 "GI SVGF variance", "GI a-trous step 1", "GI a-trous step 2", "GI a-trous step 4", "GI a-trous step 8",
-                "GI a-trous step 16", "GI a-trous step 32", "GI spatial filtering (sum)", "GI reconstruction (sum)"
+                "GI a-trous step 16", "GI a-trous step 32", "GI spatial filtering (sum)", "GI reconstruction (sum)",
+                "GI packed path tracing", "GI checkerboard reconstruction", "GI GPU workload (sum)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
@@ -132,7 +133,11 @@ namespace renderer
                     PassSet spatial, reconstruction;
                     for(int i = GI_SPATIAL_1; i <= GI_SPATIAL_32; ++i) spatial.set(i);
                     reconstruction = spatial;
-                    reconstruction.set(GI_TEMPORAL).set(GI_VARIANCE).set(GI_UPSAMPLE);
+                    reconstruction.set(GI_TEMPORAL).set(GI_VARIANCE).set(GI_UPSAMPLE).set(GI_CHECKERBOARD_RECONSTRUCT);
+                    PassSet gi = reconstruction;
+                    gi.set(GI_TRACE).set(GI_PACKED_TRACE).set(GI_PREVIEW_TRACE).set(GI_ACCUMULATE).set(GI_ADAPTIVE_ACCUMULATE)
+                      .set(GI_COMPOSE).set(GI_ENVIRONMENT_DISTRIBUTION).set(GI_EMITTER_DISTRIBUTION);
+                    for(int i = GI_PROFILE_FULL; i <= GI_PROFILE_EMITTER_OFF; ++i) gi.set(i);
                     const auto sum = [&](Pass pass, const PassSet &components)
                     {
                         const PassSet measured = valid & components;
@@ -144,6 +149,7 @@ namespace renderer
                     };
                     sum(GI_SPATIAL_TOTAL, spatial);
                     sum(GI_RECONSTRUCTION_TOTAL, reconstruction);
+                    sum(GI_TOTAL, gi);
                     loopi(PASS_COUNT) if(valid[i]) record(frame.number, Pass(i), elapsed[i]);
                     head = (head + 1)%QUERY_FRAMES;
                     --pending;
@@ -222,8 +228,11 @@ namespace renderer
             if(!recordingframe || drawtex) return 0;
             activepasses.set(pass);
             if(pass >= GI_SPATIAL_1 && pass <= GI_SPATIAL_32) activepasses.set(GI_SPATIAL_TOTAL);
-            if(pass == GI_TEMPORAL || pass == GI_VARIANCE || pass == GI_UPSAMPLE || (pass >= GI_SPATIAL_1 && pass <= GI_SPATIAL_32))
+            if(pass == GI_TEMPORAL || pass == GI_VARIANCE || pass == GI_UPSAMPLE || pass == GI_CHECKERBOARD_RECONSTRUCT ||
+               (pass >= GI_SPATIAL_1 && pass <= GI_SPATIAL_32))
                 activepasses.set(GI_RECONSTRUCTION_TOTAL);
+            if(pass >= GI_TRACE && pass <= GI_CHECKERBOARD_RECONSTRUCT && pass != GI_EMITTER_CANDIDATES_CPU)
+                activepasses.set(GI_TOTAL);
             return recordingframe;
         }
 
@@ -238,8 +247,8 @@ namespace renderer
                 sample.ms[pass] = float(ms);
                 sample.valid.set(pass);
             }
-            if(pass == GI_TRACE || pass == GI_ACCUMULATE || pass == GI_ADAPTIVE_ACCUMULATE)
-                lighting::gi::recordprogressiveprofile(frame, ms, pass != GI_TRACE);
+            if(pass == GI_TRACE || pass == GI_PACKED_TRACE || pass == GI_ACCUMULATE || pass == GI_ADAPTIVE_ACCUMULATE)
+                lighting::gi::recordprogressiveprofile(frame, ms, pass == GI_ACCUMULATE || pass == GI_ADAPTIVE_ACCUMULATE);
             if(pass == FRAME)
             {
                 latestframe = frame;
