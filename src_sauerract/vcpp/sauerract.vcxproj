@@ -444,6 +444,8 @@
     <ClInclude Include="..\renderer\lighting\lighting.h" />
     <ClInclude Include="..\renderer\lighting\gi\gi.h" />
     <ClInclude Include="..\renderer\lighting\baking\worlddebug.h" />
+    <ClInclude Include="..\renderer\lighting\baking\lightmap.h" />
+    <ClInclude Include="..\renderer\lighting\baking\lightmapinternal.h" />
     <ClInclude Include="..\renderer\raytracing\raytracing.h" />
     <ClInclude Include="..\renderer\raytracing\internal.h" />
     <ClInclude Include="..\renderer\profiler.h" />
@@ -865,6 +867,26 @@
     </ClCompile>
     <ClCompile Include="..\renderer\lighting\baking\worlddebug.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmap.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmapuv.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmapatlas.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmapsurface.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmapdebug.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <LanguageStandard>stdcpp17</LanguageStandard>
     </ClCompile>
     <ClCompile Include="..\renderer\lighting\temporal.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>

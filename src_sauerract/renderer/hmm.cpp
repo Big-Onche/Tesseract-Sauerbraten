@@ -3845,6 +3845,57 @@ namespace renderer
             return camera1->o.dist_to_bb(extent.bbmin, extent.bbmax) <= hmmdistance ? 1 : 2;
         }
 
+        bool visitbasegeometry(const vtxarray &va, basegeometryvisitor visit, void *data)
+        {
+            auto found = regioncaches.find(&va);
+            if(found == regioncaches.end() || !found->second.active) return false;
+            const regioncache &cache = found->second;
+            const stainmesh &mesh = cache.stains;
+            size_t offset = 0;
+            loopi(cache.draws.size())
+            {
+                const elementset &draw = cache.draws[i];
+                const size_t end = offset + draw.length;
+                for(; offset + 2 < end; offset += 3)
+                {
+                    stainvertex triangle[3];
+                    loopk(3)
+                    {
+                        const uint index = mesh.indices[offset + k] - va.voffset;
+                        triangle[k] = index < uint(va.verts) ?
+                            stainvertex{ va.vdata[index + va.voffset].basepos, vec(0, 0, 0) } : mesh.vertices[index - va.verts];
+                    }
+                    visit(i, triangle, data);
+                }
+                const cachedelement &element = cache.elements[i];
+                if(!element.source) continue;
+                const sourcemesh &source = element.source->geometry;
+                for(const instancegroup &group : element.groups)
+                {
+                    const int mode = groupmode(group, true, false);
+                    if(!mode) continue;
+                    for(uint j = group.first; j < group.first + group.count; ++j)
+                    {
+                        const instance &tile = mesh.instances[j];
+                        for(size_t first = 0; first + 2 < source.indices.size(); first += 3)
+                        {
+                            stainvertex triangle[3];
+                            loopk(3)
+                            {
+                                const sourcemesh::vertex &v = source.vertices[source.indices[first + k]];
+                                const vec2 uv = vec2(tile.tile).add(v.repeat).add(v.phase);
+                                const vec base = staintileposition(tile, uv);
+                                triangle[k] = { base, vec(tile.normal).mul(mode == 1 ? v.height*tile.origin.w + tile.tangent.w : 0.0f) };
+                            }
+                            if(group.reversed) swap(triangle[1], triangle[2]);
+                            visit(i, triangle, data);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
         void drawshadowindices(vtxarray *va)
         {
             if(!va->tris) return;

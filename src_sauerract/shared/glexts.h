@@ -560,6 +560,10 @@ extern PFNGLVERTEXATTRIBDIVISORPROC glVertexAttribDivisor_;
 #define GL_PIXEL_UNPACK_BUFFER            0x88EC
 #endif
 
+#ifndef GL_PIXEL_UNPACK_BUFFER_BINDING
+#define GL_PIXEL_UNPACK_BUFFER_BINDING    0x88EF
+#endif
+
 #ifndef GL_ARB_uniform_buffer_object
 #define GL_ARB_uniform_buffer_object 1
 #define GL_UNIFORM_BUFFER                 0x8A11

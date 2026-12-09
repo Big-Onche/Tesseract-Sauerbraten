@@ -2,6 +2,7 @@
 #include "../hdr.h"
 #include "../raytracing/raytracing.h"
 #include "lighting.h"
+#include "baking/lightmap.h"
 #include "baking/worlddebug.h"
 #include "gi/gi.h"
 
@@ -88,6 +89,7 @@ namespace renderer
             requested = false;
             resetphysical();
             baking::clearworldreceiver();
+            baking::unloadlightmaps();
             clearmaplights();
         }
 
@@ -281,6 +283,7 @@ namespace renderer
             // Standard shader programs are destroyed by the renderer's shader manager.
             directshader = NULL;
             requested = false;
+            baking::unloadlightmaps();
             resetphysical();
         }
     }

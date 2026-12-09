@@ -5,6 +5,7 @@
 #include "../renderer/raytracing/raytracing.h"
 #include "../renderer/skylight.h"
 #include "../renderer/hmm.h"
+#include "../renderer/lighting/baking/lightmap.h"
 
 #include <unordered_map>
 
@@ -1286,6 +1287,7 @@ vtxarray *newva(const ivec &o, int size)
 
 void destroyva(vtxarray *va, bool reparent)
 {
+    renderer::lighting::baking::invalidatelightmaps();
     renderer::hmm::remove(va);
     wverts -= va->verts;
     wtris -= va->tris + va->blends + va->alphatris + va->decaltris;
@@ -1863,6 +1865,7 @@ void octarender(bool worldcleared, bool authoredchanged)          // creates VAs
     flushvbo();
     renderer::hmm::endbuild();
     renderer::raytracing::worldready(authoredchanged);
+    if(authoredchanged) renderer::lighting::baking::invalidatelightmaps();
 
     explicitsky = 0;
     loopv(valist)

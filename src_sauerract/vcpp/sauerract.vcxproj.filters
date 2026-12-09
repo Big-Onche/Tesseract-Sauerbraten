@@ -190,6 +190,21 @@
     <ClCompile Include="..\renderer\lighting\baking\worlddebug.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmap.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmapuv.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmapatlas.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmapsurface.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\lightmapdebug.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\lighting\temporal.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
@@ -454,6 +469,12 @@
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\lighting\baking\worlddebug.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\lighting\baking\lightmap.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\lighting\baking\lightmapinternal.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\raytracing\raytracing.h">

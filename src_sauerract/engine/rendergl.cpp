@@ -2,6 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/lighting/baking/lightmap.h"
 #include "../renderer/lighting/gi/gi.h"
 #include "../renderer/lighting/lighting.h"
 #include "../renderer/particles/particles.h"
@@ -2715,6 +2716,7 @@ void gl_drawview()
     GLERROR;
 
     renderer::hmm::renderdebug();
+    renderer::lighting::baking::renderlightmapdebug();
     GLERROR;
 
     if(editmode)
@@ -2983,6 +2985,7 @@ void gl_drawhud()
     glEnable(GL_BLEND);
     drawlighttimers();
     if(!mainmenu) renderer::lighting::gi::drawworlddebug(w, h);
+    if(!mainmenu) renderer::lighting::baking::drawlightmapdebug(w, h);
 
     debugparticles();
 
@@ -3110,7 +3113,11 @@ void gl_drawframe()
         renderer::lighting::invalidatelightinghistory();
         gl_drawmainmenu();
     }
-    else gl_drawview();
+    else
+    {
+        renderer::lighting::baking::updatelightmaps();
+        gl_drawview();
+    }
     UI::render();
     gl_drawhud();
     if(renderer::profiling::recordingframe) renderer::profiling::endframe();
@@ -3119,6 +3126,7 @@ void gl_drawframe()
 
 void cleanupgl()
 {
+    renderer::lighting::baking::unloadlightmaps();
     clearminimap();
     renderer::hmm::cleanupgpu();
     renderer::profiling::cleanup();

@@ -68,7 +68,10 @@ namespace renderer
                 "GI a-trous step 16", "GI a-trous step 32", "GI spatial filtering (sum)", "GI reconstruction (sum)",
                 "GI packed path tracing", "GI checkerboard reconstruction", "GI GPU workload (sum)",
                 "GI world-space trace and accumulation", "GI world-space display", "GI world-space atmosphere distribution (GPU)",
-                "GI world-space emitter candidates (CPU)", "GI world-space emitter distribution (GPU)"
+                "GI world-space emitter candidates (CPU)", "GI world-space emitter distribution (GPU)",
+                "Lightmap authored surfaces (CPU)", "Lightmap UV generation (CPU)", "Lightmap atlas packing (CPU)", "Lightmap UV rasterization (CPU)",
+                "Lightmap resource preparation (CPU)", "Lightmap resource allocation/upload (GPU)",
+                "Lightmap debug submission (CPU)", "Lightmap debug rendering (GPU)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
