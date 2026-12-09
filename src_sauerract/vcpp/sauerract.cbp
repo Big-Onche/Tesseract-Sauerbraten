@@ -248,6 +248,7 @@
 		<Unit filename="../renderer/lighting/baking/lightmapatlas.cpp" />
 		<Unit filename="../renderer/lighting/baking/lightmapsurface.cpp" />
 		<Unit filename="../renderer/lighting/baking/lightmapdebug.cpp" />
+		<Unit filename="../renderer/lighting/baking/skybake.cpp" />
 		<Unit filename="../renderer/lighting/baking/lightmap.h" />
 		<Unit filename="../renderer/lighting/baking/lightmapinternal.h" />
 		<Unit filename="../renderer/lighting/temporal.cpp" />

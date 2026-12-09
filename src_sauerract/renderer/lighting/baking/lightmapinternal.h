@@ -41,6 +41,12 @@ namespace renderer::lighting::baking
     void cleanuplightmapdebug();
     size_t lightmapdebugbytes();
     GLuint createlightmaptexture(int size, GLenum format, GLenum type, const void *pixels, bool linear);
+
+    extern int skybakedebug, skybakesamples, skybakeadaptive;
+    void clearskybake(bool unload);
+    GLuint skybakedtexture(uint page);
+    GLuint skybakestatstexture(uint page);
+    GLuint &lightmapskytexture(uint page);
 }
 
 #endif

@@ -46,7 +46,7 @@ namespace renderer::lighting::baking
             return bvec4(uchar(clamp(color.x, 0.0f, 255.0f)), uchar(clamp(color.y, 0.0f, 255.0f)), uchar(clamp(color.z, 0.0f, 255.0f)), 255);
         }
 
-        GLuint buildpreview(const LightmapLayout &layout)
+        GLuint buildpreview(const LightmapLayout &layout, int mode)
         {
             LightmapProfile cpu(profiling::LIGHTMAP_RESOURCES_CPU);
             const int size = layout.size;
@@ -57,7 +57,7 @@ namespace renderer::lighting::baking
                 const LightmapChart &chart = layout.charts[id];
                 if(chart.page != uint(lightmapdebugpage)) continue;
                 const LightmapRect &rect = chart.atlas;
-                if(lightmapdebug == 5)
+                if(mode == 5)
                 {
                     bvec4 color = chartcolor(id), border(240, 240, 240, 255);
                     for(int y = 0; y < rect.h; ++y) for(int x = 0; x < rect.w; ++x)
@@ -71,11 +71,11 @@ namespace renderer::lighting::baking
                 {
                     const LightmapTexel &texel = layout.texels[chart.firsttexel + i];
                     bvec4 color(72, 218, 145, 255);
-                    if(lightmapdebug >= 7)
+                    if(mode >= 7)
                     {
                         const LightmapReceiver receiver = lightmapreceiver(layout.triangles[chart.triangle], chart.triangle, texel.weights);
-                        if(lightmapdebug == 7) color = directioncolor(vec(receiver.position).mul(2.0f/max(worldsize, 1)).sub(1.0f));
-                        else color = directioncolor(lightmapdebug == 8 ? receiver.geometric : receiver.shading);
+                        if(mode == 7) color = directioncolor(vec(receiver.position).mul(2.0f/max(worldsize, 1)).sub(1.0f));
+                        else color = directioncolor(mode == 8 ? receiver.geometric : receiver.shading);
                     }
                     pixels[(rect.y + texel.y)*size + rect.x + texel.x] = color;
                 }
@@ -87,6 +87,8 @@ namespace renderer::lighting::baking
         struct WorldDebug
         {
             const LightmapLayout &layout;
+            bool baked;
+            uint page = ~0u;
             uint first = 0, end = 0, last = ~0u;
             uint elementfirst = 0, elementend = 0;
             LightmapPolygon lastprojection = {};
@@ -102,14 +104,31 @@ namespace renderer::lighting::baking
                     const LightmapChart &chart = layout.charts[id];
                     const LightmapPolygon polygon = cliplightmap(projection, chart.tile);
                     if(!lightmaparea(polygon)) continue;
+                    if(baked)
+                    {
+                        const GLuint sky = skybakedtexture(chart.page);
+                        if(!sky) continue;
+                        if(chart.page != page)
+                        {
+                            gle::end();
+                            glBindTexture(GL_TEXTURE_2D, sky);
+                            gle::begin(GL_TRIANGLES);
+                            buffered = 0;
+                            page = chart.page;
+                        }
+                    }
                     const vec color = colorvalue(chartcolor(lightmapdebug == 3 ? chart.page : id));
+                    const float scale = 1.0f/layout.size;
+                    const vec4 bounds((chart.atlas.x + 0.5f)*scale, (chart.atlas.y + 0.5f)*scale,
+                                      (chart.atlas.x + chart.atlas.w - 0.5f)*scale, (chart.atlas.y + chart.atlas.h - 0.5f)*scale);
                     auto emit = [&](const LightmapPoint &point)
                     {
                         const vec2 weights = lightmapweights(projection, point), grid(float(point.x), float(point.y));
                         const vec2 uv = lightmapatlasuv(layout, chart, grid);
                         gle::attrib(vec(positions[0]).add(vec(a).mul(weights.x)).add(vec(b).mul(weights.y)));
                         gle::attrib(uv.x, uv.y, grid.x, grid.y);
-                        gle::attrib(color);
+                        if(baked) gle::attrib(bounds);
+                        else gle::attrib(color);
                     };
                     for(int i = 1; i + 1 < polygon.count; ++i)
                     {
@@ -223,7 +242,9 @@ namespace renderer::lighting::baking
     void renderlightmapdebug()
     {
         const LightmapLayout &layout = lightmaplayout();
-        if(drawtex || lightmapdebug < 1 || lightmapdebug > 4 || layout.charts.empty() || !loaddebugshader("lightmapworlddebug")) return;
+        const bool baked = skybakeworlddebug();
+        if(drawtex || (!baked && (lightmapdebug < 1 || lightmapdebug > 4)) || layout.charts.empty() ||
+           !loaddebugshader(baked ? "skybakeworlddebug" : "lightmapworlddebug")) return;
         LightmapProfile cpu(profiling::LIGHTMAP_DEBUG_CPU);
         profiling::Scope gpu(profiling::LIGHTMAP_DEBUG_GPU);
         LOCALPARAMI(lightmapmode, lightmapdebug);
@@ -236,6 +257,17 @@ namespace renderer::lighting::baking
         glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &polygonfactor);
         glGetFloatv(GL_POLYGON_OFFSET_UNITS, &polygonunits);
         const GLboolean depthtest = glIsEnabled(GL_DEPTH_TEST), polygonoffset = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+        const GLboolean blend = glIsEnabled(GL_BLEND);
+        GLint active = 0, texture = 0, sampler = 0;
+        if(baked)
+        {
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            glActiveTexture_(GL_TEXTURE0);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+            glGetIntegeri_v_(GL_SAMPLER_BINDING, 0, &sampler);
+            glBindSampler_(0, 0);
+            if(blend) glDisable(GL_BLEND);
+        }
         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, msaalight ? mshdrfbo : hdrfbo);
         glEnable(GL_DEPTH_TEST);
         glDepthMask(GL_FALSE);
@@ -243,9 +275,9 @@ namespace renderer::lighting::baking
         glEnable(GL_POLYGON_OFFSET_FILL);
         gle::defvertex();
         gle::deftexcoord0(4);
-        gle::defcolor();
+        gle::defcolor(baked ? 4 : 3);
         gle::begin(GL_TRIANGLES);
-        WorldDebug debug = { layout };
+        WorldDebug debug = { layout, baked };
         while(debug.first < layout.triangles.size())
         {
             const vtxarray *array = layout.triangles[debug.first].array;
@@ -260,21 +292,32 @@ namespace renderer::lighting::baking
         glDepthMask(depthwrite);
         if(!depthtest) glDisable(GL_DEPTH_TEST);
         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, GLuint(target));
+        if(baked)
+        {
+            if(blend) glEnable(GL_BLEND);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glBindSampler_(0, sampler);
+            glActiveTexture_(active);
+        }
     }
 
     void drawlightmapdebug(int width, int height)
     {
-        if(lightmapdebug < 5) return;
+        const bool baked = skybakedebug >= 2 && skybakedebug <= 7;
+        const int mode = skybakedebug >= 7 ? 6 : lightmapdebug;
+        static int previewmode, previewpage;
+        if(!baked && mode < 5) return;
         const LightmapLayout &layout = lightmaplayout();
         if(size_t(lightmapdebugpage) >= layout.pages.size())
         {
             if(layout.size) draw_textf("Lightmap page %d unavailable (%d pages)", 24, 24, lightmapdebugpage, int(layout.pages.size()));
             return;
         }
-        if(!loaddebugshader("lightmapatlasdebug")) return;
-        if(!preview)
+        if(!loaddebugshader(baked ? "skybakeatlasdebug" : "lightmapatlasdebug")) return;
+        if(!baked || skybakedebug == 7)
         {
-            preview = buildpreview(layout);
+            if(preview && (previewmode != mode || previewpage != lightmapdebugpage)) cleanuplightmapdebug();
+            if(!preview) preview = buildpreview(layout, mode);
             if(!preview)
             {
                 failedrevision = layout.revision;
@@ -283,21 +326,42 @@ namespace renderer::lighting::baking
                 return;
             }
             previewbytes = size_t(layout.size)*layout.size*4;
+            previewmode = mode;
+            previewpage = lightmapdebugpage;
         }
-        GLint active, binding;
+        GLint active, binding[3], samplers[3];
         glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        const GLuint textures[] = { baked ? skybakedtexture(lightmapdebugpage) : preview, skybakestatstexture(lightmapdebugpage), preview };
+        loopi(baked ? 3 : 1)
+        {
+            glActiveTexture_(GL_TEXTURE0 + i);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding[i]);
+            glGetIntegeri_v_(GL_SAMPLER_BINDING, i, &samplers[i]);
+            glBindSampler_(i, 0);
+            glBindTexture(GL_TEXTURE_2D, textures[i]);
+        }
         glActiveTexture_(GL_TEXTURE0);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
-        glBindTexture(GL_TEXTURE_2D, preview);
+        if(baked)
+        {
+            LOCALPARAMI(skyBakeDisplay, skybakedebug, skybakesamples, skybakeadaptive, textures[0] != 0);
+            LOCALPARAMI(skyBakePageSize, layout.size);
+        }
         const float side = max(1.0f, min(width, height)*0.46f);
         {
             profiling::Scope gpu(profiling::LIGHTMAP_DEBUG_GPU);
             hudquad(24, 24 + FONTH, side, side, 0, 1, 1, -1);
         }
-        glBindTexture(GL_TEXTURE_2D, GLuint(binding));
+        loopi(baked ? 3 : 1)
+        {
+            glActiveTexture_(GL_TEXTURE0 + i);
+            glBindTexture(GL_TEXTURE_2D, GLuint(binding[i]));
+            glBindSampler_(i, samplers[i]);
+        }
         glActiveTexture_(GLenum(active));
         resethudshader();
         const char *names[] = { "Packing", "Coverage", "World position", "Geometric normal", "Shading normal" };
-        draw_textf("%s  |  Lightmap page %d / %d", 24, 24, names[lightmapdebug - 5], lightmapdebugpage, int(layout.pages.size()) - 1);
+        const char *bakenames[] = { "HDR Sky Lighting", "Sample count", "Convergence", "Luminance variance", "Raw E/pi", "Bake progress" };
+        draw_textf("%s  |  Lightmap page %d / %d", 24, 24, baked ? bakenames[skybakedebug - 2] : names[mode - 5], lightmapdebugpage,
+                   int(layout.pages.size()) - 1);
     }
 }

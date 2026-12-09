@@ -3,6 +3,7 @@
 #include "../../raytracing/internal.h"
 #include "../../renderer.h"
 #include "../baking/worlddebug.h"
+#include "../baking/lightmap.h"
 #include "../lighting.h"
 #include "gi.h"
 
@@ -611,7 +612,7 @@ namespace renderer
                     }
 
                     bool buildsky(uint revision, float rotation, const SkyBindings &bindings, const Target &trace,
-                                  profiling::Pass pass = profiling::GI_ENVIRONMENT_DISTRIBUTION)
+                                  profiling::Pass pass = profiling::GI_ENVIRONMENT_DISTRIBUTION, bool bake = false)
                     {
                         if(!revision) return false;
                         const uint source = skysourcerevision();
@@ -630,7 +631,7 @@ namespace renderer
                         else trace.bind();
                         const profiling::Scope timer(pass);
                         shader->set();
-                        bindings.bind(true);
+                        bindings.bind(true, bake);
                         glViewport(0, 0, SKY_COLUMNS, SKY_ROWS);
                         LOCALPARAMI(giSkyBuildStage, 0);
                         screenquad();
@@ -649,7 +650,7 @@ namespace renderer
                         skymillis = totalmillis;
                         return skyvalid = true;
                     }
-                } importance;
+                } importance, bakeimportance;
 
                 struct WorldHistory
                 {
@@ -797,7 +798,8 @@ namespace renderer
 
             bool environmentimportance()
             {
-                return gienvimportance && (ptgi || (baking::giworlddebug && baking::worldreceiver.selected && (baking::giworldsignals & 1)));
+                return gienvimportance && (ptgi || baking::skybakerunning() ||
+                                           (baking::giworlddebug && baking::worldreceiver.selected && (baking::giworldsignals & 1)));
             }
 
             void recordprogressiveprofile(unsigned int frame, double milliseconds, bool accumulation)
@@ -848,6 +850,7 @@ namespace renderer
                 request(false);
                 cleanuprealtime();
                 worlddebug.cleanup();
+                bakeimportance.cleanup();
                 shaderaliases = false;
             }
 
@@ -855,6 +858,111 @@ namespace renderer
             {
                 if(!baking::giworlddebug) worlddebug.cleanup();
                 request(lighting != 0);
+            }
+
+            void renderskybake()
+            {
+                using namespace baking;
+                if(drawtex) return;
+                if(!skybakewatching())
+                {
+                    if(bakeimportance.buffer || bakeimportance.skybuild.fbo) bakeimportance.cleanup();
+                    return;
+                }
+                if(!physical())
+                {
+                    skybakewaiting("waits for Physical lighting");
+                    return;
+                }
+                if(skybakerunning() && (!raytracing::prepare() || raytracing::scenepending()))
+                {
+                    skybakewaiting("waits for the traced scene");
+                    return;
+                }
+                if(skybakerunning() && !raytracing::preparereflectionmaterials())
+                {
+                    skybakewaiting("waits for the traced materials");
+                    return;
+                }
+                const uint atmosphere = skyatmosphererevision();
+                const float rotation = bakeskyactive() ? getskyboxrotation() : 0;
+                if(!skybakeenvironment(raytracing::staticgeneration(), raytracing::staticocclusionsignature(), skysourcerevision(),
+                                       atmosphere, rotation, atmosphere ? getdirectionallightdir() : vec(0)))
+                {
+                    skybakeoutput();
+                    return;
+                }
+                if(glslversion < 430 || !hasCompute || !glGetBufferSubData_ || !glGetInteger64v_ || !glBindSampler_)
+                {
+                    skybakewaiting("requires OpenGL 4.3 GPU baking support");
+                    return;
+                }
+                GLint blocks, bindings, combined;
+                glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
+                glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
+                glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
+                if(blocks < 7 || bindings <= raytracing::MATERIAL_BINDING || combined <= SKY_UNIT + 2)
+                {
+                    skybakewaiting("exceeds the GPU's shader storage or texture binding limits");
+                    return;
+                }
+                const int coverage = raytracing::preparevisibilitycoverage();
+                const int slots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
+                const bool bindless = (coverage < 0 || hwtexunits < slots + 2) && blocks >= 8 && bindings > raytracing::REFLECTION_HANDLE_BINDING &&
+                                      SDL_GL_ExtensionSupported("GL_ARB_bindless_texture") && SDL_GL_ExtensionSupported("GL_NV_gpu_shader5") &&
+                                      raytracing::preparebindlessmaterials();
+                if(!bindless && (coverage < 0 || hwtexunits < slots + 2))
+                {
+                    skybakewaiting("waits for traced coverage or requires bindless texture access for this material set");
+                    return;
+                }
+                const bool distribution = atmosphere && gienvimportance && bindings > STATS_BINDING && blocks >= (bindless ? 9 : 8);
+                if(!loadaliases() || (!*getalias("skybaketraceshader") && !execfile("sauerract/config/glsl/lighting/baking/skybake.cfg")))
+                {
+                    skybakewaiting("could not load its shader definitions");
+                    return;
+                }
+                const uint stack = max(64u, raytracing::traversalstackwords());
+                const int materialmode = bindless ? -1 : slots;
+                defformatstring(name, "skybake_trace_%d_%u_%d", materialmode + 1, stack, distribution);
+                bool pending = false;
+                Shader *trace = queueshader(name, pending, "skybaketraceshader %s %d %u %d", name, materialmode, stack, distribution);
+                if(!trace || trace == nullshader)
+                {
+                    skybakewaiting(pending ? "is preparing the trace shader" : "could not compile the trace shader");
+                    return;
+                }
+
+                const DrawState drawstate;
+                const Textures materials(GL_TEXTURE_2D, 0, bindless ? 0 : slots);
+                const Textures scratch(GL_TEXTURE_RECTANGLE, 0, 1);
+                const SceneBindings scene(bindless, distribution);
+                const SkyBindings sky(bakeskyactive(), SKY_UNIT, false);
+                if(distribution && !bakeimportance.bind(false))
+                {
+                    skybakewaiting("could not allocate the sky proposal storage");
+                    return;
+                }
+                const Target unused;
+                const bool proposal = distribution &&
+                                      bakeimportance.buildsky(atmosphere, rotation, sky, unused, profiling::SKYBAKE_ENVIRONMENT, true);
+                trace->set();
+                const GLuint program = trace->program;
+                raytracing::bindscene(glGetUniformLocation_(program, "rtSceneBase"));
+                if(bindless)
+                {
+                    raytracing::bindbindlessmaterials();
+                    raytracing::bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"),
+                                                  glGetUniformLocation_(program, "rtIgnoreIntersectionFlags"));
+                }
+                else raytracing::bindvisibilitycoverage(program, 0);
+                glActiveTexture_(GL_TEXTURE0);
+                glUniform1f_(glGetUniformLocation_(program, "rtTime"), 0.0f);
+                LOCALPARAMI(giStatic, 1);
+                LOCALPARAMI(giEnvironmentImportance, gienvimportance);
+                LOCALPARAMI(giAtmosphereDistribution, proposal);
+                sky.bind(gienvimportance != 0, true);
+                skybakebatch(*trace);
             }
 
             void renderworlddebug(const LightStorage &storage)

@@ -84,6 +84,14 @@ namespace renderer
             void updatelightmaps();
             void renderlightmapdebug();
             void drawlightmapdebug(int width, int height);
+
+            bool skybakewatching();
+            bool skybakerunning();
+            bool skybakeenvironment(uint geometry, uint64_t materials, uint sky, uint atmosphere, float rotation, const vec &sun);
+            void skybakewaiting(const char *reason);
+            void skybakebatch(Shader &trace);
+            bool skybakeoutput();
+            bool skybakeworlddebug();
         }
     }
 }

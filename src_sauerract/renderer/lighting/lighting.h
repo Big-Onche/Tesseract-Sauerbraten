@@ -146,6 +146,7 @@ namespace renderer
         bool updatesky(bool sunactive, GPULight &light);
         unsigned int skytexture();
         bool skyactive();
+        bool bakeskyactive();
         unsigned int skyatmosphererevision();
         unsigned int skysourcerevision();
 
@@ -153,7 +154,7 @@ namespace renderer
         {
             explicit SkyBindings(bool enabled, int textureunit, bool diagnostics);
             ~SkyBindings();
-            void bind(bool giimportance = false) const;
+            void bind(bool giimportance = false, bool bake = false) const;
             SkyBindings(const SkyBindings &) = delete;
             SkyBindings &operator=(const SkyBindings &) = delete;
 

@@ -24,6 +24,7 @@ namespace renderer::lighting::baking
     void invalidatelightmaps()
     {
         if(!layout.size) return;
+        clearskybake(false);
         cleanuplightmapdebug();
         cleanuplightmappages(layout);
         layout = LightmapLayout();
@@ -34,11 +35,16 @@ namespace renderer::lighting::baking
     void unloadlightmaps()
     {
         invalidatelightmaps();
+        clearskybake(true);
         pending = report = false;
         allocation = -1;
     }
 
-    VARFP(lightmaps, 0, 0, 1, { if(lightmaps) pending = true; else unloadlightmaps(); });
+    VARFP(lightmaps, 0, 0, 1,
+    {
+        if(!lightmaps) unloadlightmaps();
+        else if(!layout.size) pending = true;
+    });
     FVARFP(lightmapdensity, 1.0f, 8.0f, 256.0f, invalidatelightmaps());
     VARFP(lightmapatlassize, 64, 512, 2048, invalidatelightmaps());
     VARFP(lightmappadding, 0, 2, 16, invalidatelightmaps());
@@ -48,6 +54,11 @@ namespace renderer::lighting::baking
     const LightmapLayout &lightmaplayout()
     {
         return layout;
+    }
+
+    GLuint &lightmapskytexture(uint page)
+    {
+        return layout.pages[page].sky;
     }
 
     namespace
@@ -214,12 +225,12 @@ namespace renderer::lighting::baking
         LightmapProfile cpu(profiling::LIGHTMAP_RESOURCES_CPU);
         profiling::Scope gpu(profiling::LIGHTMAP_RESOURCES_GPU);
         // L35 initializes the page before reading or filtering its contents.
-        const GLuint sky = createlightmaptexture(layout.size, GL_RGBA16F, GL_HALF_FLOAT, nullptr, true);
+        const GLuint sky = page.sky ? page.sky : createlightmaptexture(layout.size, GL_RGBA16F, GL_HALF_FLOAT, nullptr, true);
         if(!sky) return nullptr;
-        const GLuint indirect = createlightmaptexture(layout.size, GL_RGBA16F, GL_HALF_FLOAT, nullptr, true);
+        const GLuint indirect = page.indirect ? page.indirect : createlightmaptexture(layout.size, GL_RGBA16F, GL_HALF_FLOAT, nullptr, true);
         if(!indirect)
         {
-            glDeleteTextures(1, &sky);
+            if(!page.sky) glDeleteTextures(1, &sky);
             return nullptr;
         }
         page.sky = sky;

@@ -71,7 +71,9 @@ namespace renderer
                 "GI world-space emitter candidates (CPU)", "GI world-space emitter distribution (GPU)",
                 "Lightmap authored surfaces (CPU)", "Lightmap UV generation (CPU)", "Lightmap atlas packing (CPU)", "Lightmap UV rasterization (CPU)",
                 "Lightmap resource preparation (CPU)", "Lightmap resource allocation/upload (GPU)",
-                "Lightmap debug submission (CPU)", "Lightmap debug rendering (GPU)"
+                "Lightmap debug submission (CPU)", "Lightmap debug rendering (GPU)",
+                "Sky bake receiver reconstruction (CPU)", "Sky bake ray tracing", "Sky bake accumulation", "Sky bake adaptive convergence",
+                "Sky bake atlas update", "Sky bake chart padding", "Sky bake atmosphere distribution", "Sky bake GPU workload (sum)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
@@ -155,6 +157,9 @@ namespace renderer
                     sum(GI_SPATIAL_TOTAL, spatial);
                     sum(GI_RECONSTRUCTION_TOTAL, reconstruction);
                     sum(GI_TOTAL, gi);
+                    PassSet bake;
+                    for(int i = SKYBAKE_TRACE; i <= SKYBAKE_ENVIRONMENT; ++i) bake.set(i);
+                    sum(SKYBAKE_TOTAL, bake);
                     loopi(PASS_COUNT) if(valid[i]) record(frame.number, Pass(i), elapsed[i]);
                     head = (head + 1)%QUERY_FRAMES;
                     --pending;
@@ -238,6 +243,7 @@ namespace renderer
                 activepasses.set(GI_RECONSTRUCTION_TOTAL);
             if(pass >= GI_TRACE && pass <= GI_CHECKERBOARD_RECONSTRUCT && pass != GI_EMITTER_CANDIDATES_CPU)
                 activepasses.set(GI_TOTAL);
+            if(pass >= SKYBAKE_TRACE && pass <= SKYBAKE_ENVIRONMENT) activepasses.set(SKYBAKE_TOTAL);
             return recordingframe;
         }
 

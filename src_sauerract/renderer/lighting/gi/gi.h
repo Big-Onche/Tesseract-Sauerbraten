@@ -26,6 +26,7 @@ namespace renderer
             void bindparams(const Result &result);
             void worlddebugchanged();
             void renderworlddebug(const LightStorage &storage);
+            void renderskybake();
             void drawworlddebug(int width, int height);
         }
     }

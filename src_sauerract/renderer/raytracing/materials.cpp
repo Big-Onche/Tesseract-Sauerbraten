@@ -458,6 +458,67 @@ namespace renderer
             return materialcontentrevision;
         }
 
+        uint64_t staticocclusionsignature()
+        {
+            static uint geometry = ~0u, material = ~0u;
+            static uint64_t signature;
+            static std::vector<uint> used;
+            const uint revision = staticgeneration();
+            if(geometry != revision)
+            {
+                const Update *scene = publishedgeometry();
+                if(!scene || !scene->staticworld) return signature;
+                const Scene &world = scene->staticworld->geometry;
+                const auto &words = world.layouts[world.layout].words;
+                std::vector<bool> seen(reflectionrecords.size(), false);
+                used.clear();
+                if(words.size() >= 4 && words[3] < words.size())
+                {
+                    const uint *shading = words.data() + words[3];
+                    for(uint i = 0; i < shading[0]; ++i)
+                    {
+                        const uint index = shading[5 + 4*i] >> 3;
+                        if(index >= seen.size() || seen[index]) continue;
+                        seen[index] = true;
+                        used.push_back(index);
+                    }
+                }
+                geometry = revision;
+                material = ~0u;
+            }
+            if(material == materialcontentrevision) return signature;
+            material = materialcontentrevision;
+            signature = 14695981039346656037ull;
+            const auto append = [&](const void *bytes, size_t count)
+            {
+                const uchar *data = static_cast<const uchar *>(bytes);
+                loopi(count) signature = (signature ^ data[i])*1099511628211ull;
+            };
+            for(uint index : used)
+            {
+                if(index >= reflectionrecords.size()) continue;
+                const Material &record = reflectionrecords[index];
+                const auto flags = classifyintersection(record);
+                append(flags.data(), sizeof(flags));
+                if(record.colorcutoff.w < 0.0f) continue;
+                append(&record.colorcutoff.w, sizeof(float));
+                append(&record.maps[COVERAGE], sizeof(uint));
+                const uint coverageflags = record.info[1] & (MODEL | TRIPLANAR | ALPHA_RED | ALPHA_RGB);
+                append(&coverageflags, sizeof(uint));
+                if(coverageflags & TRIPLANAR)
+                {
+                    append(&record.triscale, sizeof(vec4));
+                    append(record.tribias.v, 3*sizeof(float));
+                }
+                else if(!(coverageflags & MODEL))
+                {
+                    append(record.uvs.v, 3*sizeof(float));
+                    append(record.uvt.v, 3*sizeof(float));
+                }
+            }
+            return signature;
+        }
+
         bool animatedtracedmaterials()
         {
             return animatedmaterials;

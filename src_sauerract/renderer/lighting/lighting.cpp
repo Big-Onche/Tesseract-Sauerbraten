@@ -243,7 +243,11 @@ namespace renderer
             if(!physical()) return;
             int width = 0, height = 0;
             const bool checkerboard = (scaledsignals & TEMPORAL_DIRECT) != 0 && directcapturesize(width, height);
-            if(synclightstorage(width, height, checkerboard)) return;
+            if(synclightstorage(width, height, checkerboard))
+            {
+                gi::renderskybake();
+                return;
+            }
             directshader = NULL;
             resetphysical();
         }

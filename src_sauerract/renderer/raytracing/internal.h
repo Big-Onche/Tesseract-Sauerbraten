@@ -238,6 +238,7 @@ namespace renderer
         const std::vector<std::array<uint, 2>> &materialintersectionflags();
         bool preparereflectionmaterials();
         unsigned int tracedmaterialcontentgeneration();
+        uint64_t staticocclusionsignature();
         bool animatedtracedmaterials();
         bool preparebindlessmaterials();
         bool preparecoveragematerials();

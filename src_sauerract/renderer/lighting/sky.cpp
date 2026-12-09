@@ -3,6 +3,7 @@
 #include "../raytracing/raytracing.h"
 #include "lighting.h"
 #include "gi/gi.h"
+#include "baking/lightmap.h"
 
 #include <memory>
 #include <vector>
@@ -60,7 +61,7 @@ namespace renderer
                 size_t capacity = 0;
                 int resolution = 0;
                 uint32_t revision = 0, updates = 0, atmosphererevision = 0;
-                bool enabled = false, sourcechecked = false, explicitHDR = false, backdrop = false;
+                bool enabled = false, available = false, sourcechecked = false, explicitHDR = false, backdrop = false;
                 string hdr = {};
                 bvec tintbytes = bvec(0, 0, 0);
                 vec tint = vec(0), chroma = vec(0), solar = vec(0), radiancepeak = vec(0);
@@ -345,8 +346,15 @@ namespace renderer
         bool updatesky(bool sunactive, GPULight &light)
         {
             sky.enabled = false;
-            if(!lightingsky || lightingskyintensity <= 0 || (editmode && fullbright)) return false;
-            if(sky.tintbytes != skyboxcolour)
+            const bool realtime = lightingsky && lightingskyintensity > 0 && !(editmode && fullbright);
+            const bool bake = baking::skybakewatching();
+            if(!realtime && !bake)
+            {
+                sky.available = false;
+                return false;
+            }
+            const bool tintchanged = sky.tintbytes != skyboxcolour;
+            if(tintchanged)
             {
                 invalidatelightinghistory(TEMPORAL_SKY);
                 sky.tintbytes = skyboxcolour;
@@ -413,11 +421,13 @@ namespace renderer
                 sky.resolution = 0;
                 sky.aliases.clear();
             }
+            else if(tintchanged) ++sky.revision;
             sky.backdrop = !vec(sky.radiancepeak).mul(sky.tint).iszero();
-            sky.enabled = sky.constant > 0 || sky.atmosphere || sky.backdrop;
+            sky.available = sky.constant > 0 || sky.atmosphere || sky.backdrop;
+            sky.enabled = realtime && sky.available;
             // Procedural scattering has no CPU alias table. Use a hemisphere PDF with full support.
-            const bool build = sky.enabled && !sky.atmosphere &&
-                               (lightingskyimportance == 1 || (!sky.constant && gi::environmentimportance())) &&
+            const bool build = sky.available && !sky.atmosphere &&
+                               ((realtime && lightingskyimportance == 1) || (!sky.constant && gi::environmentimportance())) &&
                                sky.resolution != lightingskydistributionres;
             if(build)
             {
@@ -426,9 +436,9 @@ namespace renderer
                 recordcpu(profiling::SKY_DISTRIBUTION_CPU, start);
                 uploaddistribution();
             }
-            if(sky.enabled && !sky.distribution) uploaddistribution();
+            if(sky.available && !sky.distribution) uploaddistribution();
             if(directionalchange || build) recordcpu(profiling::SKY_RESOURCES_CPU, syncstart);
-            if(!sky.enabled && sky.radiance.empty()) return false;
+            if(!realtime || (!sky.enabled && sky.radiance.empty())) return false;
             light = makelight(SKY_LIGHT_ID, SKY, VISIBLE | SHADOW | DYNAMIC_SHADOW | (sky.enabled ? uint32_t(ENABLED) : 0u),
                               sky.tint, sky.intensity);
             light.metadata[3] = sky.revision;
@@ -456,6 +466,11 @@ namespace renderer
         bool skyactive()
         {
             return sky.enabled;
+        }
+
+        bool bakeskyactive()
+        {
+            return sky.available;
         }
 
         unsigned int skyatmosphererevision()
@@ -544,16 +559,16 @@ namespace renderer
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, generic);
         }
 
-        void SkyBindings::bind(bool giimportance) const
+        void SkyBindings::bind(bool giimportance, bool bake) const
         {
             const int sampler = giimportance ? (sky.constant ? 0 : sky.resolution) :
                                 lightingskyimportance == 0 ? 0 : lightingskyimportance == 2 || sky.atmosphere ? -1 : sky.resolution;
-            LOCALPARAMI(physicalSkySettings, unit < 0 ? 0 : lightingskysamples, sampler, lightingskydebug,
+            LOCALPARAMI(physicalSkySettings, unit < 0 ? 0 : bake ? 1 : lightingskysamples, sampler, bake ? 0 : lightingskydebug,
                         lightingskyvisibility ? lightingskymask : 0);
             if(unit < 0) return;
             const float rotation = getskyboxrotation();
             LOCALPARAMF(physicalSkyRotation, cosf(rotation), sinf(rotation));
-            LOCALPARAMF(physicalSkyEmission, sky.tint.x, sky.tint.y, sky.tint.z, sky.intensity);
+            LOCALPARAMF(physicalSkyEmission, sky.tint.x, sky.tint.y, sky.tint.z, bake ? 1.0f : sky.intensity);
             LOCALPARAMF(physicalSkySolar, sky.solar.x, sky.solar.y, sky.solar.z, sky.solarcos);
             LOCALPARAMF(physicalSkySource, sky.constant, float(sky.atmosphere != 0), float(sky.backdrop));
             if(sky.atmosphere) bindatmospherelighting();
