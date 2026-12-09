@@ -537,4 +537,94 @@ namespace renderer::lighting::baking
         }
         return -1;
     }
+
+    void buildlightmapfilterguides(const LightmapLayout &layout, std::vector<LightmapFilterGuide> &guides)
+    {
+        struct Cell
+        {
+            uint texel, chart;
+            LightmapPoint point;
+        };
+        using Key = std::tuple<uint, int, int>;
+        std::map<Key, Cell> cells;
+        guides.resize(layout.texels.size());
+        loopi(layout.charts.size())
+        {
+            const LightmapChart &chart = layout.charts[i];
+            for(size_t j = 0; j < chart.texels; ++j)
+            {
+                uint index = uint(chart.firsttexel + j);
+                const LightmapTexel &texel = layout.texels[index];
+                const int x = chart.samples.x + texel.x - layout.padding, y = chart.samples.y + texel.y - layout.padding;
+                const auto [it, inserted] = cells.try_emplace({ chart.surface, x, y }, Cell{ index, uint(i), {} });
+                LightmapFilterGuide &guide = guides[index];
+                guide.geometric.w = float(it->second.texel);
+                if(!inserted) continue;
+                it->second.point = lightmapgridpoint(layout.projections[texel.triangle], texel.weights);
+                const LightmapReceiver receiver = lightmapreceiver(layout.triangles[texel.triangle], texel.triangle, texel.weights);
+                guide.position = vec4(receiver.position, layout.density);
+                guide.geometric = vec4(receiver.geometric, float(index));
+                const bool suspect = lightmapinvalidorigin(layout.triangles[texel.triangle], receiver);
+                guide.shading = vec4(receiver.shading, float(chart.surface + 1)*(suspect ? -1.0f : 1.0f));
+                for(uint &link : guide.links) link = ~0u;
+            }
+        }
+
+        std::vector<std::pair<double, double>> intervals;
+        auto connected = [&](const Cell &a, const Cell &b)
+        {
+            if(guides[a.texel].shading.w < 0 || guides[b.texel].shading.w < 0) return false;
+            if(layout.texels[a.texel].triangle == layout.texels[b.texel].triangle) return true;
+            // Endpoints can flank an empty sliver of a joined chart. Require continuous projected coverage.
+            // The chart's overlap includes the neighboring cell even when it is packed on another page.
+            intervals.clear();
+            const uint charts[] = { a.chart, b.chart };
+            loopk(a.chart == b.chart ? 1 : 2)
+            {
+                const LightmapChart &chart = layout.charts[charts[k]];
+                for(uint ref = chart.firsttriangle; ref < chart.firsttriangle + chart.triangles; ++ref)
+                {
+                    const LightmapPolygon &triangle = layout.projections[layout.charttriangles[ref]];
+                    double lo = 0, hi = 1;
+                    loopi(3)
+                    {
+                        const LightmapPoint &origin = triangle.points[i];
+                        const LightmapPoint edge = subtract(triangle.points[(i + 1)%3], origin);
+                        const double da = cross(edge, subtract(a.point, origin)), db = cross(edge, subtract(b.point, origin));
+                        const double tolerance = 1e-8*(fabs(edge.x) + fabs(edge.y));
+                        if(da < -tolerance && db < -tolerance)
+                        {
+                            lo = 2;
+                            break;
+                        }
+                        if(da < -tolerance) lo = max(lo, (da + tolerance)/(da - db));
+                        if(db < -tolerance) hi = min(hi, (da + tolerance)/(da - db));
+                    }
+                    if(lo <= hi) intervals.emplace_back(lo, hi);
+                }
+            }
+            std::sort(intervals.begin(), intervals.end());
+            double covered = 0;
+            for(const auto &[first, last] : intervals)
+            {
+                if(first > covered + 1e-8) return false;
+                covered = max(covered, last);
+                if(covered >= 1.0 - 1e-8) return true;
+            }
+            return false;
+        };
+        constexpr int offsets[4][2] = { {0, 1}, {1, -1}, {1, 0}, {1, 1} };
+        for(const auto &[key, cell] : cells)
+        {
+            const auto [surface, x, y] = key;
+            loopi(4)
+            {
+                const auto neighbor = cells.find({ surface, x + offsets[i][0], y + offsets[i][1] });
+                if(neighbor == cells.end() || !connected(cell, neighbor->second)) continue;
+                const uint id = neighbor->second.texel;
+                guides[cell.texel].links[i + 4] = id;
+                guides[id].links[3 - i] = cell.texel;
+            }
+        }
+    }
 }

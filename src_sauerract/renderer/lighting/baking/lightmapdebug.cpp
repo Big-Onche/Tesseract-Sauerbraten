@@ -191,8 +191,9 @@ namespace renderer::lighting::baking
                     if(!lightmaparea(polygon)) continue;
                     if(baked)
                     {
-                        const GLuint sky = display == 2 || display == 3 ? bakedtexture(SKY_BAKE, chart.page) : 0;
-                        const GLuint gi = display == 1 || display == 3 || display == 10 ? bakedtexture(INDIRECT_BAKE, chart.page) : 0;
+                        const GLuint sky = display == 2 || display == 3 ? displaybakedtexture(SKY_BAKE, chart.page) : 0;
+                        const GLuint gi = display == 10 ? bakedtexture(INDIRECT_BAKE, chart.page) :
+                                          display == 1 || display == 3 ? displaybakedtexture(INDIRECT_BAKE, chart.page) : 0;
                         if(!sky && !gi && !diagnostic) continue;
                         if(chart.page != page)
                         {

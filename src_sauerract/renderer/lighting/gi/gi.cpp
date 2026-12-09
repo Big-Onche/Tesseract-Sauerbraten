@@ -724,7 +724,7 @@ namespace renderer
                     alias("lightmapbakeshaderabi", "");
                     const bool loaded = execfile("sauerract/config/glsl/lighting/baking/skybake.cfg");
                     identflags = flags;
-                    return bakealiases = loaded && !strcmp(getalias("lightmapbakeshaderabi"), "4");
+                    return bakealiases = loaded && !strcmp(getalias("lightmapbakeshaderabi"), "5");
                 }
 
                 void inspectpixel(int x, int y)

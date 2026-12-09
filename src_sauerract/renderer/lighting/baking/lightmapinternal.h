@@ -17,6 +17,12 @@ namespace renderer::lighting::baking
     };
 
     extern int lightmapdebug, lightmapdebugpage;
+    struct LightmapFilterGuide
+    {
+        vec4 position, geometric, shading;
+        uint links[8];
+    };
+    void buildlightmapfilterguides(const LightmapLayout &layout, std::vector<LightmapFilterGuide> &guides);
     LightmapPolygon cliplightmap(LightmapPolygon polygon, const LightmapRect &bounds);
     double lightmaparea(const LightmapPolygon &polygon);
     vec2 lightmapweights(const LightmapPolygon &triangle, const LightmapPoint &point, bool clampweights = true);
@@ -38,6 +44,7 @@ namespace renderer::lighting::baking
     extern int gibakedebug, gibakesamples, gibakeadaptive;
     void resetlightmapbakes(bool unload);
     GLuint bakedtexture(BakeSignal signal, uint page);
+    GLuint displaybakedtexture(BakeSignal signal, uint page);
     GLuint bakestatstexture(BakeSignal signal, uint page);
     GLuint &lightmapbaketexture(BakeSignal signal, uint page);
 }

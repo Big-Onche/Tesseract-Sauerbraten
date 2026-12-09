@@ -29,6 +29,9 @@ namespace renderer::lighting::baking
     VARP(gibakeadaptiveresample, 0, 16, 1024);
     VARP(gibakestats, 0, 0, 1);
     VAR(lightmapraydiagnostics, 0, 0, 1);
+    VARP(skybakedenoise, 0, 1, 1);
+    VARP(gibakedenoise, 0, 1, 1);
+    VAR(lightmapbakeraw, 0, 0, 1);
     VAR(gibakedebug, 0, 0, 11);
     VARP(lightmapbakehud, 0, 1, 1);
     VARP(lightmapbakepreview, 0, 0, 1);
@@ -64,8 +67,9 @@ namespace renderer::lighting::baking
         };
         struct Page
         {
-            GLuint history = 0, stats = 0;
+            GLuint history = 0, stats = 0, filtered = 0;
             uint dirtyfirst = ~0u, dirtyend = 0;
+            bool published = false;
         };
 
         struct Export
@@ -110,6 +114,10 @@ namespace renderer::lighting::baking
             bool probe = false, retry = false, publicationfailed = false, swept = false;
             GLuint pending = 0, readback = 0;
             int lastpublish = 0;
+            int filteriterations = 0;
+            GLuint filterchanges = 0;
+            bool filterpending = false, filterfailed = false;
+            std::vector<uchar> filterdirty;
             GLsync fence = nullptr;
             double seconds = 0;
             Uint64 lastsubmit = 0;
@@ -135,6 +143,12 @@ namespace renderer::lighting::baking
                 return indirect() ? gibakeadaptive : skybakeadaptive;
             }
 
+            int denoiseiterations() const
+            {
+                if(!(indirect() ? gibakedenoise : skybakedenoise)) return 0;
+                return clamp(getvar(indirect() ? "gispatialiterations" : "skylightingspatialiterations"), 1, 6);
+            }
+
             profiling::Pass pass(profiling::Pass skyPass) const
             {
                 return indirect() ? profiling::Pass(profiling::GIBAKE_RECEIVERS + (skyPass - profiling::SKYBAKE_RECEIVERS)) : skyPass;
@@ -150,6 +164,7 @@ namespace renderer::lighting::baking
             void hudstatus(string &line, size_t valid) const;
             void batch(Shader &trace);
             void publish();
+            void denoise();
         };
         Bake sky = { SKY_BAKE }, gi = { INDIRECT_BAKE };
 
@@ -164,6 +179,9 @@ namespace renderer::lighting::baking
         uint programtickets[UPDATE_STAGES], scratchcount;
         std::vector<Placement> placements;
         std::vector<BatchTexel> receivers;
+        GLuint filterprogram, filterguides, filterscratch[2];
+        uint filterticket;
+        bool filtershaderfailed;
         PFNGLFENCESYNCPROC fencesync;
         PFNGLCLIENTWAITSYNCPROC pollsync;
         PFNGLDELETESYNCPROC deletesync;
@@ -266,6 +284,7 @@ namespace renderer::lighting::baking
                     texture = 0;
                 }
                 if(page.history) glDeleteBuffers_(1, &page.history);
+                if(page.filtered) glDeleteTextures(1, &page.filtered);
             }
             pages.clear();
             currentpage = firsttexel = submittedpages = sweep = 0;
@@ -282,6 +301,11 @@ namespace renderer::lighting::baking
             seconds = 0;
             lastsubmit = 0;
             lastpublish = 0;
+            filteriterations = 0;
+            if(filterchanges) glDeleteBuffers_(1, &filterchanges);
+            filterchanges = 0;
+            filterpending = filterfailed = false;
+            filterdirty.clear();
         }
 
         void Bake::stop(Run state)
@@ -362,6 +386,56 @@ namespace renderer::lighting::baking
             return true;
         }
 
+        void releasefiltergeometry()
+        {
+            if(filterguides) glDeleteBuffers_(1, &filterguides);
+            glDeleteBuffers_(2, filterscratch);
+            filterguides = filterscratch[0] = filterscratch[1] = 0;
+        }
+
+        bool preparefilterprogram()
+        {
+            if(filtershaderfailed) return false;
+            if(filterprogram) return true;
+            if(!filterticket)
+            {
+                const int flags = identflags;
+                identflags &= ~IDF_PERSIST;
+                const bool loaded = execfile("sauerract/config/glsl/lighting/spatial.cfg") &&
+                                    execfile("sauerract/config/glsl/lighting/baking/lightmapdenoise.cfg");
+                identflags = flags;
+                std::unique_ptr<char[]> source(loaded ? executestr("lightmapdenoisesource") : nullptr);
+                if(!source || !source[0])
+                {
+                    filtershaderfailed = true;
+                    return false;
+                }
+                const char *sources[] = { "#version 430\n", source.get() };
+                filterticket = queuecomputeprogram("Geometry-guided lightmap spatial filter", sources, 2);
+            }
+            if(!pollcomputeprogram(filterticket, filterprogram)) return false;
+            filtershaderfailed = !filterprogram || glGetUniformLocation_(filterprogram, "lightmapFilterRange") < 0;
+            if(filtershaderfailed) conoutf(CON_WARN, "Lightmap denoising could not load its compute shader.");
+            return !filtershaderfailed;
+        }
+
+        bool preparefiltergeometry(const LightmapLayout &layout)
+        {
+            if(filterguides) return true;
+            static_assert(sizeof(LightmapFilterGuide) == 80);
+            GLint64 maxblock = 0;
+            glGetInteger64v_(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &maxblock);
+            const size_t count = layout.texels.size();
+            if(count*sizeof(LightmapFilterGuide) > size_t(maxblock)) return false;
+            std::vector<LightmapFilterGuide> guides;
+            buildlightmapfilterguides(layout, guides);
+            if(upload(filterguides, count*sizeof(LightmapFilterGuide), guides.data(), GL_STATIC_DRAW) &&
+               upload(filterscratch[0], count*2*sizeof(vec4), nullptr, GL_DYNAMIC_COPY) &&
+               upload(filterscratch[1], count*2*sizeof(vec4), nullptr, GL_DYNAMIC_COPY)) return true;
+            releasefiltergeometry();
+            return false;
+        }
+
         bool prepareplacement(const LightmapPage &atlas, const LightmapLayout &layout, Placement &page)
         {
             if(page.pixels) return true;
@@ -378,7 +452,8 @@ namespace renderer::lighting::baking
                 for(uint i = 0; i < chart.texels; ++i)
                 {
                     const LightmapTexel &texel = layout.texels[chart.firsttexel + i];
-                    pixels[base + i] = { uint(chart.atlas.x + texel.x), uint(chart.atlas.y + texel.y), base + i, 0 };
+                    pixels[base + i] = { uint(chart.atlas.x + texel.x), uint(chart.atlas.y + texel.y), base + i,
+                                         uint(chart.firsttexel + i) << 1 };
                 }
                 if(layout.padding)
                 {
@@ -406,7 +481,7 @@ namespace renderer::lighting::baking
                         if(dilation[i] < 0) continue;
                         const uint source = base + uint(dilation[i]), x = chart.atlas.x + i%chart.atlas.w, y = chart.atlas.y + i/chart.atlas.w;
                         if(pixels[source][0] != x || pixels[source][1] != y)
-                            pixels[atlas.valid + next[source]++] = { x, y, source, 1 };
+                            pixels[atlas.valid + next[source]++] = { x, y, source, pixels[source][3] | 1u };
                     }
                     base += uint(chart.texels);
                 }
@@ -664,7 +739,7 @@ namespace renderer::lighting::baking
                     history.resize(layout.pages[i].valid);
                     glBindBuffer_(GL_COPY_READ_BUFFER, page.history);
                     glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, history.size()*sizeof(Moments), history.data());
-                    bytes += history.size()*sizeof(Moments) + size_t(layout.size)*layout.size*24;
+                    bytes += history.size()*sizeof(Moments) + size_t(layout.size)*layout.size*(page.filtered ? 32 : 24);
                     for(const Moments &texel : history)
                     {
                         const uint count = uint(texel.mean.w);
@@ -686,6 +761,8 @@ namespace renderer::lighting::baking
                 glBindBuffer_(GL_COPY_READ_BUFFER, buffer);
             }
             uint64_t shared = size_t(scratchcount)*sizeof(BatchTexel) + (dummy ? size_t(tracewidth)*traceheight*4 : 0);
+            if(filterguides) shared += layout.texels.size()*(sizeof(LightmapFilterGuide) + 4*sizeof(vec4));
+            if(filterchanges) bytes += (layout.texels.size() + layout.triangles.size())*sizeof(uint);
             shared += ::renderer::lighting::gi::lightmapbakeproposalbytes();
             for(const Placement &page : placements) shared += page.pixelcount*sizeof(Pixel);
             if(pending) bytes += completionwords*sizeof(uint);
@@ -722,10 +799,15 @@ namespace renderer::lighting::baking
             for(const Placement &page : placements)
                 if(page.pixels) glDeleteBuffers_(1, &page.pixels);
             placements.clear();
+            releasefiltergeometry();
         }
 
         void releasescratch()
         {
+            if(filterticket) cancelcomputeprogram(filterticket);
+            if(filterprogram) glDeleteProgram_(filterprogram);
+            filterprogram = filterticket = 0;
+            filtershaderfailed = false;
             loopi(UPDATE_STAGES)
             {
                 if(programtickets[i]) cancelcomputeprogram(programtickets[i]);
@@ -1137,11 +1219,180 @@ namespace renderer::lighting::baking
                     stop(PAUSED);
                     return;
                 }
+                if(denoiseiterations())
+                {
+                    if(filterdirty.empty()) filterdirty.resize(layout.triangles.size());
+                    uint base = 0;
+                    for(uint id : placement.charts)
+                    {
+                        const LightmapChart &chart = layout.charts[id];
+                        const uint end = base + uint(chart.texels);
+                        if(base < page.dirtyend && end > page.dirtyfirst) filterdirty[chart.surface] = 1;
+                        base = end;
+                        if(base >= page.dirtyend) break;
+                    }
+                    filterpending = true;
+                }
+                page.published = true;
                 page.dirtyfirst = ~0u;
                 page.dirtyend = 0;
                 lastpublish = totalmillis;
             }
             invalidatelightmapraydebug();
+        }
+
+        void Bake::denoise()
+        {
+            const int iterations = denoiseiterations();
+            if(!iterations)
+            {
+                filteriterations = 0;
+                return;
+            }
+            if(filterfailed || !lastpublish || (!filterpending && iterations == filteriterations) || !preparefilterprogram()) return;
+
+            const LightmapLayout &layout = lightmaplayout();
+            const bool all = iterations != filteriterations;
+            if(pages.size() != layout.pages.size()) return;
+            for(uint i = 0; i < pages.size(); ++i) if(layout.pages[i].valid && !pages[i].published) return;
+
+            struct Range { uint first, end; };
+            const auto append = [](std::vector<Range> &ranges, uint first, uint end)
+            {
+                if(first >= end) return;
+                if(!ranges.empty() && ranges.back().end == first) ranges.back().end = end;
+                else ranges.push_back({ first, end });
+            };
+            std::vector<std::vector<Range>> pageRanges(pages.size());
+            std::vector<Range> spatialRanges;
+            for(const LightmapChart &chart : layout.charts)
+                if(all || filterdirty[chart.surface]) append(spatialRanges, uint(chart.firsttexel), uint(chart.firsttexel + chart.texels));
+            for(uint i = 0; i < pages.size(); ++i)
+            {
+                uint base = 0;
+                for(uint id : placements[i].charts)
+                {
+                    const LightmapChart &chart = layout.charts[id];
+                    const uint end = base + uint(chart.texels);
+                    if(all || filterdirty[chart.surface]) append(pageRanges[i], base, end);
+                    base = end;
+                }
+            }
+
+            profiling::Scope timer(pass(profiling::SKYBAKE_ATLAS));
+            const BatchBindings bindings;
+            const BufferBinding guideBinding(2), inputBinding(3), placementBinding(4), outputBinding(5), changeBinding(6);
+            if(!preparefiltergeometry(layout))
+            {
+                filterfailed = true;
+                conoutf(CON_WARN, "%s: could not allocate lightmap filter storage.", name());
+                return;
+            }
+            std::vector<ushort> zero;
+            for(uint i = 0; i < pages.size(); ++i)
+            {
+                if(pageRanges[i].empty() || pages[i].filtered) continue;
+                if(zero.empty()) zero.resize(size_t(layout.size)*layout.size*4);
+                pages[i].filtered = createlightmaptexture(layout.size, GL_RGBA16F, GL_HALF_FLOAT, zero.data(), true);
+                if(!pages[i].filtered)
+                {
+                    filterfailed = true;
+                    conoutf(CON_WARN, "%s: could not allocate a filtered atlas page.", name());
+                    return;
+                }
+            }
+
+            glUseProgram_(filterprogram);
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 2, filterguides);
+            const size_t countbytes = layout.texels.size()*sizeof(uint);
+            if(filterchanges)
+            {
+                const std::vector<uint> zeroChanges(layout.triangles.size(), 0);
+                glBindBuffer_(GL_SHADER_STORAGE_BUFFER, filterchanges);
+                glBufferSubData_(GL_SHADER_STORAGE_BUFFER, countbytes, zeroChanges.size()*sizeof(uint), zeroChanges.data());
+            }
+            else
+            {
+                const std::vector<uint> zeroChanges(layout.texels.size() + layout.triangles.size(), 0);
+                if(!upload(filterchanges, zeroChanges.size()*sizeof(uint), zeroChanges.data(), GL_DYNAMIC_COPY))
+                {
+                    filterfailed = true;
+                    conoutf(CON_WARN, "%s: could not allocate lightmap filter change tracking.", name());
+                    return;
+                }
+            }
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 6, filterchanges);
+            glUniform1ui_(glGetUniformLocation_(filterprogram, "lightmapFilterTexels"), uint(layout.texels.size()));
+            glUniform1i_(glGetUniformLocation_(filterprogram, "lightmapFilterAll"), all);
+            const GLint location = glGetUniformLocation_(filterprogram, "lightmapFilterRange");
+            const auto run = [&](uint first, uint end, int stride, int stage)
+            {
+                constexpr uint maxrecords = 65535*groupsize;
+                while(first < end)
+                {
+                    const uint count = min(end - first, maxrecords);
+                    glUniform4i_(location, first, count, stride, stage);
+                    glDispatchCompute_((count + groupsize - 1)/groupsize, 1, 1);
+                    first += count;
+                }
+            };
+
+            // Read only the published raw atlas. Adaptive moments and the integration history never receive filter output.
+            GLint previousStats;
+            glActiveTexture_(GL_TEXTURE1);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousStats);
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 3, filterscratch[1]);
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 5, filterscratch[0]);
+            for(uint i = 0; i < pages.size(); ++i)
+            {
+                if(pageRanges[i].empty()) continue;
+                glActiveTexture_(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, bakedtexture(signal, i));
+                glActiveTexture_(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, pages[i].stats);
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 4, placements[i].pixels);
+                for(const Range &range : pageRanges[i]) run(range.first, range.end, 1, 0);
+            }
+            glBindTexture(GL_TEXTURE_2D, GLuint(previousStats));
+            glActiveTexture_(GL_TEXTURE0);
+            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+
+            int side = 0;
+            for(int i = -1; i <= iterations; ++i)
+            {
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 3, filterscratch[side]);
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 5, filterscratch[side ^ 1]);
+                // Finish at unit stride so residuals from wide taps can diffuse between adjacent grid phases.
+                const int stride = i < 0 || i == iterations ? 1 : 1 << i;
+                for(const Range &range : spatialRanges) run(range.first, range.end, stride, i < 0 ? 1 : 2);
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                side ^= 1;
+            }
+
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 3, filterscratch[side]);
+            for(uint i = 0; i < pages.size(); ++i)
+            {
+                if(pageRanges[i].empty()) continue;
+                glBindImageTexture_(0, pages[i].filtered, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+                const Placement &placement = placements[i];
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 4, placement.pixels);
+                const uint valid = uint(layout.pages[i].valid);
+                for(const Range &range : pageRanges[i])
+                {
+                    run(range.first, range.end, 1, 3);
+                    run(valid + placement.paddingends[range.first], valid + placement.paddingends[range.end], 1, 3);
+                }
+            }
+            glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+            if(const GLenum error = glGetError())
+            {
+                filterfailed = true;
+                conoutf(CON_WARN, "%s: OpenGL error 0x%X while filtering the atlas.", name(), uint(error));
+                return;
+            }
+            filteriterations = iterations;
+            filterpending = false;
+            std::fill(filterdirty.begin(), filterdirty.end(), 0);
         }
 
         void Bake::hudstatus(string &line, size_t valid) const
@@ -1242,6 +1493,14 @@ namespace renderer::lighting::baking
         if(page >= pages.size() || !pages[page].stats) return 0;
         const LightmapPage &atlas = lightmaplayout().pages[page];
         return signal == INDIRECT_BAKE ? atlas.indirect : atlas.sky;
+    }
+
+    GLuint displaybakedtexture(BakeSignal signal, uint page)
+    {
+        const Bake &job = bake(signal);
+        if(!lightmapbakeraw && !job.filterfailed && job.filteriterations > 0 && job.filteriterations == job.denoiseiterations() &&
+           page < job.pages.size() && job.pages[page].filtered) return job.pages[page].filtered;
+        return bakedtexture(signal, page);
     }
 
     GLuint bakestatstexture(BakeSignal signal, uint page)
@@ -1357,6 +1616,7 @@ namespace renderer::lighting::baking
             key.materials = raytracing::staticmaterialsignature(true);
             if(bake(SKY_BAKE).environment(key)) ::renderer::lighting::gi::renderlightmapbaketrace(SKY_BAKE, key, storage);
             bake(SKY_BAKE).publish();
+            bake(SKY_BAKE).denoise();
             skybakeoutput();
         }
         if(indirect)
@@ -1370,6 +1630,7 @@ namespace renderer::lighting::baking
             key.intensity = gibakeskyintensity();
             if(bake(INDIRECT_BAKE).environment(key)) ::renderer::lighting::gi::renderlightmapbaketrace(INDIRECT_BAKE, key, storage);
             bake(INDIRECT_BAKE).publish();
+            bake(INDIRECT_BAKE).denoise();
         }
     }
 }
