@@ -23,11 +23,14 @@ namespace renderer::lighting::baking
     LightmapPoint lightmapgridpoint(const LightmapPolygon &triangle, const vec2 &weights);
     vec2 lightmapbaseweights(const LightmapTriangle &triangle, const vec &basepos);
     vec unpackworlddirection(const bvec4 &packed);
+    bool lightmapinvalidorigin(const LightmapTriangle &triangle, const LightmapReceiver &receiver);
     void projectlightmaps(LightmapLayout &layout);
     void packlightmaps(LightmapLayout &layout);
     void rasterlightmaps(LightmapLayout &layout);
     void cleanuplightmappages(LightmapLayout &layout);
     void cleanuplightmapdebug();
+    void invalidatelightmapraydebug();
+    bool lightmapraydebugvalues(BakeSignal signal, uint page, int mode, std::vector<vec4> &values);
     size_t lightmapdebugbytes();
     GLuint createlightmaptexture(int size, GLenum format, GLenum type, const void *pixels, bool linear);
 

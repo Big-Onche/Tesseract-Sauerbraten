@@ -28,6 +28,7 @@ namespace renderer::lighting::baking
     FVARP(gibakeadaptivethreshold, 0, 0.02f, 1);
     VARP(gibakeadaptiveresample, 0, 16, 1024);
     VARP(gibakestats, 0, 0, 1);
+    VAR(lightmapraydiagnostics, 0, 0, 1);
     VAR(gibakedebug, 0, 0, 11);
     VARP(lightmapbakehud, 0, 1, 1);
     VARP(lightmapbakepreview, 0, 0, 1);
@@ -45,14 +46,15 @@ namespace renderer::lighting::baking
         struct Moments
         {
             vec4 mean, variance;
-            Pixel work, paths;
+            Pixel work, paths, rayevents;
+            vec4 raymetrics;
         };
         struct BatchTexel
         {
             Receiver receiver;
             Moments moments;
         };
-        static_assert(sizeof(Receiver) == 80 && sizeof(Moments) == 64 && sizeof(BatchTexel) == 144 && sizeof(Pixel) == 16);
+        static_assert(sizeof(Receiver) == 80 && sizeof(Moments) == 96 && sizeof(BatchTexel) == 176 && sizeof(Pixel) == 16);
 
         struct Placement
         {
@@ -247,6 +249,7 @@ namespace renderer::lighting::baking
         void Bake::resetpages()
         {
             endpoll();
+            invalidatelightmapraydebug();
             if(!indirect())
             {
                 output.close(true);
@@ -439,6 +442,19 @@ namespace renderer::lighting::baking
             return true;
         }
 
+        uint bakehash(uint value)
+        {
+            value = (value ^ (value >> 16))*0x7feb352du;
+            value = (value ^ (value >> 15))*0x846ca68bu;
+            return value ^ (value >> 16);
+        }
+
+        uint bakevertexhash(const vec &position)
+        {
+            return bakehash(uint(int(position.x*8))) ^ bakehash(uint(int(position.y*8)) + 0x9e3779b9u) ^
+                   bakehash(uint(int(position.z*8)) + 0x85ebca77u);
+        }
+
         void reconstruct(const LightmapLayout &layout, const Placement &page, uint first, uint count)
         {
             receivers.clear();
@@ -454,10 +470,18 @@ namespace renderer::lighting::baking
                     {
                         const size_t texelid = chart.firsttexel + index - base;
                         const LightmapTexel &texel = layout.texels[texelid];
-                        const LightmapReceiver receiver = lightmapreceiver(layout.triangles[texel.triangle], texel.triangle, texel.weights);
+                        const LightmapTriangle &triangle = layout.triangles[texel.triangle];
+                        const LightmapReceiver receiver = lightmapreceiver(triangle, texel.triangle, texel.weights);
+                        uint signature = 0;
+                        bool suspect = false;
+                        if(lightmapraydiagnostics)
+                        {
+                            for(uint vertex : triangle.index) signature += bakevertexhash(triangle.array->vdata[vertex].pos);
+                            suspect = lightmapinvalidorigin(triangle, receiver);
+                        }
                         // Only covered texels enter the trace batch. Padding copies the finished history during publication.
-                        receivers.push_back({ { vec4(receiver.position, 0), vec4(receiver.positionerror, 0), vec4(receiver.geometric, 0),
-                                              vec4(receiver.sampling, 0), { texel.seed, chart.surface, 0, 0 } }, {} });
+                        receivers.push_back({ { vec4(receiver.position, 0), vec4(receiver.positionerror, float(suspect)), vec4(receiver.geometric, 0),
+                                              vec4(receiver.sampling, 0), { texel.seed, chart.surface, signature, 0 } }, {} });
                     }
                 }
                 if(end >= first + count) break;
@@ -624,7 +648,9 @@ namespace renderer::lighting::baking
         {
             const LightmapLayout &layout = lightmaplayout();
             uint64_t processed = 0, finished = 0, samples = 0, bytes = 0;
-            std::array<uint64_t, 4> work = {}, paths = {};
+            std::array<uint64_t, 4> work = {}, paths = {}, rayevents = {};
+            double rayattempts = 0, firsthits = 0, sumdistance = 0;
+            float maxdisplacement = 0;
             if(submittedpages)
             {
                 GLint buffer;
@@ -649,7 +675,12 @@ namespace renderer::lighting::baking
                         {
                             work[j] += texel.work[j];
                             paths[j] += texel.paths[j];
+                            rayevents[j] += texel.rayevents[j];
                         }
+                        sumdistance += texel.raymetrics.x;
+                        firsthits += texel.raymetrics.y;
+                        maxdisplacement = max(maxdisplacement, texel.raymetrics.z);
+                        rayattempts += texel.raymetrics.w;
                     }
                 }
                 glBindBuffer_(GL_COPY_READ_BUFFER, buffer);
@@ -673,7 +704,15 @@ namespace renderer::lighting::baking
                 conoutf("%llu instrumented samples: %llu generated paths, %llu ClosestHit, %llu AnyHit, %.2f mean hits/path, %llu roulette exits",
                         (unsigned long long)paths[2], (unsigned long long)work[3], (unsigned long long)work[2], (unsigned long long)work[0],
                         work[3] ? double(paths[0])/work[3] : 0, (unsigned long long)paths[1]);
-            else conoutf("%llu AnyHit queries", (unsigned long long)work[0]);
+            else conoutf("%llu Sky visibility queries", (unsigned long long)work[0]);
+            if(rayattempts > 0)
+            {
+                conoutf("Ray origins: %.0f diagnostic attempts, %llu suspect origins, %llu hemisphere violations, %llu near hits, %llu self hits",
+                        rayattempts, (unsigned long long)rayevents[3], (unsigned long long)rayevents[0],
+                        (unsigned long long)rayevents[1], (unsigned long long)rayevents[2]);
+                conoutf("First hits %.0f, mean distance %.8g, max origin displacement %.8g", firsthits,
+                        sumdistance/max(firsthits, 1.0), maxdisplacement);
+            }
             if(confirmedexhausted) conoutf("%u texels exhausted their invalid-sample retries.", confirmedexhausted);
             if(*waiting) conoutf("%s %s.", name(), waiting);
         }
@@ -746,6 +785,13 @@ namespace renderer::lighting::baking
                                 receiver.geometric.x, receiver.geometric.y, receiver.geometric.z,
                                 receiver.shading.x, receiver.shading.y, receiver.shading.z);
                         conoutf("Sampling normal %.6g %.6g %.6g", receiver.sampling.x, receiver.sampling.y, receiver.sampling.z);
+                        if(history.raymetrics.w > 0)
+                        {
+                            conoutf("Ray diagnostics: %u suspect origins, %u hemisphere violations, %u near hits, %u self hits, %u rejects",
+                                    history.rayevents[3], history.rayevents[0], history.rayevents[1], history.rayevents[2], history.work[1]);
+                            conoutf("First hits %.0f, mean distance %.8g, max origin displacement %.8g", history.raymetrics.y,
+                                    history.raymetrics.x/max(history.raymetrics.y, 1.0f), history.raymetrics.z);
+                        }
                         return;
                     }
                 }
@@ -1095,6 +1141,7 @@ namespace renderer::lighting::baking
                 page.dirtyend = 0;
                 lastpublish = totalmillis;
             }
+            invalidatelightmapraydebug();
         }
 
         void Bake::hudstatus(string &line, size_t valid) const
@@ -1201,6 +1248,46 @@ namespace renderer::lighting::baking
     {
         const auto &pages = bake(signal).pages;
         return page < pages.size() ? pages[page].stats : 0;
+    }
+
+    bool lightmapraydebugvalues(BakeSignal signal, uint page, int mode, std::vector<vec4> &values)
+    {
+        const auto &pages = bake(signal).pages;
+        if(page >= pages.size() || !pages[page].history) return false;
+        std::vector<Moments> history(lightmaplayout().pages[page].valid);
+        GLint previous;
+        glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previous);
+        glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
+        glBindBuffer_(GL_COPY_READ_BUFFER, pages[page].history);
+        glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, history.size()*sizeof(Moments), history.data());
+        glBindBuffer_(GL_COPY_READ_BUFFER, previous);
+        values.reserve(history.size());
+        for(const Moments &texel : history)
+        {
+            if(mode == 19)
+            {
+                const float attempts = float(texel.paths[3]);
+                values.emplace_back(sqrtf(float(texel.work[1])/max(attempts, 1.0f)), 0, 0, float(attempts > 0));
+                continue;
+            }
+            const vec4 &metrics = texel.raymetrics;
+            if(mode <= 18)
+            {
+                const uint events[] = { texel.rayevents[3], texel.rayevents[2], texel.rayevents[1], texel.rayevents[0] };
+                values.emplace_back(sqrtf(float(events[mode - 15])/max(metrics.w, 1.0f)), 0, 0, float(metrics.w > 0));
+            }
+            else if(mode == 20)
+            {
+                const float distance = clamp(log2f(1 + metrics.x/max(metrics.y, 1.0f))/12.0f, 0.0f, 1.0f);
+                values.emplace_back(distance, distance, metrics.y > 0 ? distance : 0.25f, float(metrics.w > 0));
+            }
+            else
+            {
+                const float displacement = clamp(log2f(1 + 1024*metrics.z)/8.0f, 0.0f, 1.0f);
+                values.emplace_back(displacement, displacement, displacement, float(metrics.w > 0));
+            }
+        }
+        return true;
     }
 
     void lightmapbakebatch(BakeSignal signal, Shader &trace)

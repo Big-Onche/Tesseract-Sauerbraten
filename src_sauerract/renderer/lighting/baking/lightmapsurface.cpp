@@ -27,15 +27,46 @@ namespace renderer::lighting::baking
         {
             ab[i] = double(b.pos[i]) - a.pos[i];
             ac[i] = double(c.pos[i]) - a.pos[i];
-            const double du = ab[i]*u, dv = ac[i]*v;
+        }
+        const vec area(float(ab[1]*ac[2] - ab[2]*ac[1]), float(ab[2]*ac[0] - ab[0]*ac[2]), float(ab[0]*ac[1] - ab[1]*ac[0]));
+        receiver.geometric = vec(area).safenormalize();
+        double launch[3] = { w, u, v };
+        const float area2 = area.squaredlen();
+        if(area2 > 0.0f)
+        {
+            const vec position = vec(a.pos).add(vec(b.pos).sub(a.pos).mul(float(u))).add(vec(c.pos).sub(a.pos).mul(float(v)));
+            // Reserve enough in-plane clearance for position storage and the shared GPU offset's rounding.
+            const vec rounding = vec(position).abs().mul(2*FLT_EPSILON).max(vec(1e-6f));
+            const vec edges[] = { vec(c.pos).sub(b.pos), vec(a.pos).sub(c.pos), vec(b.pos).sub(a.pos) };
+            double margin[3], total = 0, spare = 0;
+            bool needsinset = false;
+            loopi(3)
+            {
+                margin[i] = vec().cross(area, edges[i]).abs().dot(rounding)/area2;
+                total += margin[i];
+                spare += max(launch[i] - margin[i], 0.0);
+                needsinset |= launch[i] < margin[i];
+            }
+            if(needsinset && total < 0.25)
+            {
+                // Keep the displacement within floating-point precision, even on a very skinny triangle.
+                double interior[3];
+                loopi(3) interior[i] = margin[i] + max(launch[i] - margin[i], 0.0)*(1.0 - total)/spare;
+                const double du = interior[1] - u, dv = interior[2] - v;
+                bool withinerror = true;
+                loopi(3) withinerror &= fabs(ab[i]*du + ac[i]*dv) <= 4*rounding[i];
+                if(withinerror) loopi(3) launch[i] = interior[i];
+            }
+        }
+        loopi(3)
+        {
+            const double du = ab[i]*launch[1], dv = ac[i]*launch[2];
             const double position = double(a.pos[i]) + (du + dv);
             receiver.position[i] = float(position);
             // Bound reconstruction and float storage error. The shared GPU offset also accounts for traversal arithmetic.
             receiver.positionerror[i] = float(fabs(double(receiver.position[i]) - position) +
                                               4*DBL_EPSILON*(fabs(double(a.pos[i])) + fabs(du) + fabs(dv)));
         }
-        receiver.geometric = vec(float(ab[1]*ac[2] - ab[2]*ac[1]), float(ab[2]*ac[0] - ab[0]*ac[2]),
-                                 float(ab[0]*ac[1] - ab[1]*ac[0])).safenormalize();
         const vec an = unpackworlddirection(a.norm), bn = unpackworlddirection(b.norm), cn = unpackworlddirection(c.norm);
         receiver.shading = vec(an).mul(float(w)).add(vec(bn).mul(float(u))).add(vec(cn).mul(float(v))).safenormalize();
         // Keep the interpolated normal available for inspection even if the frame is unusable for transport.
@@ -50,6 +81,42 @@ namespace renderer::lighting::baking
         receiver.layertexture = triangle.layertexture;
         receiver.dimension = uchar(a.tc.z);
         return receiver;
+    }
+
+    bool lightmapinvalidorigin(const LightmapTriangle &triangle, const LightmapReceiver &receiver)
+    {
+        const vec &normal = receiver.geometric;
+        const vertex *v = triangle.array->vdata;
+        loopi(3)
+        {
+            const vec &a = v[triangle.index[i]].pos, &b = v[triangle.index[(i + 1)%3]].pos;
+            const vec inward = vec().cross(normal, vec(b).sub(a));
+            const vec relative = vec(receiver.position).sub(a);
+            const vec error = vec(receiver.positionerror).add(vec(relative).abs().mul(4*FLT_EPSILON));
+            if(relative.dot(inward) < -vec(inward).abs().dot(error)) return true;
+        }
+
+        // Mirror the launch offset for the octree test. The actual ray uses physicalOffsetOrigin in GLSL.
+        const vec error = vec(receiver.position).abs().mul(1.78814e-7f).max(vec(1e-6f)).add(receiver.positionerror);
+        vec origin = vec(receiver.position).add(vec(normal).mul(error.dot(vec(normal).abs())));
+        loopi(3) if(normal[i] != 0) origin[i] = std::nextafter(origin[i], normal[i] > 0 ? FLT_MAX : -FLT_MAX);
+        if(!worldroot || !insideworld(origin)) return false;
+        ivec cubeorigin;
+        int size;
+        const cube &cell = lookupcube(ivec(origin), 0, cubeorigin, size);
+        if(isempty(cell) || (cell.material & MAT_ALPHA)) return false;
+        clipplanes bounds;
+        genclipbounds(cell, cubeorigin, size, bounds);
+        const vec delta = vec(origin).sub(bounds.o).abs();
+        loopi(3) if(!(delta[i] + error[i] < bounds.r[i])) return false;
+        if(isentirelysolid(cell)) return true;
+        loopi(6)
+        {
+            plane planes[2];
+            const int count = genclipplane(cell, i, bounds.v, planes);
+            loopj(count) if(planes[j].dist(origin) >= -error.dot(vec(planes[j]).abs())) return false;
+        }
+        return true;
     }
 
     namespace
@@ -182,8 +249,27 @@ namespace renderer::lighting::baking
                 // Overlapping tile borders use the same receiver and sample stream.
                 const uint seed = uint(x + bounds.x)*0x9e3779b1u ^ uint(y + bounds.y)*0x85ebca77u;
                 const LightmapPolygon projection = layout.projections[cell.triangle];
-                layout.texels.push_back({ ushort(x + layout.padding), ushort(y + layout.padding), lightmapweights(projection, cell.point),
-                                          cell.triangle, seed });
+                const LightmapTriangle &source = layout.triangles[cell.triangle];
+                vec2 weights = lightmapweights(projection, cell.point);
+                if(lightmapinvalidorigin(source, lightmapreceiver(source, cell.triangle, weights)))
+                {
+                    const LightmapPolygon covered = cliplightmap(projection, { x + bounds.x, y + bounds.y, 1, 1 });
+                    const LightmapPoint center = interior(covered);
+                    // Retry only inside the same covered footprint and keep the closest acceptable point.
+                    double best = 2;
+                    for(int candidate = -1; candidate < covered.count; ++candidate)
+                    {
+                        const LightmapPoint &corner = candidate < 0 ? center : covered.points[candidate];
+                        const LightmapPoint point = { 0.5*(center.x + corner.x), 0.5*(center.y + corner.y) };
+                        const double dx = point.x - cell.point.x, dy = point.y - cell.point.y, distance = dx*dx + dy*dy;
+                        if(distance >= best) continue;
+                        const vec2 alternate = lightmapweights(projection, point);
+                        if(lightmapinvalidorigin(source, lightmapreceiver(source, cell.triangle, alternate))) continue;
+                        best = distance;
+                        weights = alternate;
+                    }
+                }
+                layout.texels.push_back({ ushort(x + layout.padding), ushort(y + layout.padding), weights, cell.triangle, seed });
             }
             chart.texels = layout.texels.size() - chart.firsttexel;
             LightmapPage &page = layout.pages[chart.page];

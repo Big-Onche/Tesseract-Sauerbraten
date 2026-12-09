@@ -122,6 +122,7 @@ namespace renderer
             };
 
             extern int gibakebounces, gibakerussianroulette, gibakestats;
+            extern int lightmapraydiagnostics;
             extern int gibakeenvironmentimportance, gibakeemissiveimportance;
             bool lightmapbakewatching(BakeSignal signal);
             bool lightmapbakerunning(BakeSignal signal);

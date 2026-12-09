@@ -724,7 +724,7 @@ namespace renderer
                     alias("lightmapbakeshaderabi", "");
                     const bool loaded = execfile("sauerract/config/glsl/lighting/baking/skybake.cfg");
                     identflags = flags;
-                    return bakealiases = loaded && !strcmp(getalias("lightmapbakeshaderabi"), "3");
+                    return bakealiases = loaded && !strcmp(getalias("lightmapbakeshaderabi"), "4");
                 }
 
                 void inspectpixel(int x, int y)
@@ -926,10 +926,11 @@ namespace renderer
                 const uint stack = max(64u, raytracing::traversalstackwords());
                 const int materialmode = bindless ? -1 : slots;
                 const bool stats = indirect && gibakestats;
-                defformatstring(name, "lightmap_bake_%d_%d_%u_%d_%d", indirect, materialmode + 1, stack, distribution, stats);
+                const bool raydiagnostics = lightmapraydiagnostics != 0;
+                defformatstring(name, "lightmap_bake_%d_%d_%u_%d_%d_%d", indirect, materialmode + 1, stack, distribution, stats, raydiagnostics);
                 bool pending = false;
-                Shader *trace = queueshader(name, pending, "skybaketraceshader %s %d %u %d %d %d",
-                                           name, materialmode, stack, distribution, indirect, stats);
+                Shader *trace = queueshader(name, pending, "skybaketraceshader %s %d %u %d %d %d %d",
+                                           name, materialmode, stack, distribution, indirect, stats, raydiagnostics);
                 if(!trace || trace == nullshader)
                 {
                     lightmapbakewaiting(signal, pending ? "is preparing the trace shader" : "could not compile the trace shader");

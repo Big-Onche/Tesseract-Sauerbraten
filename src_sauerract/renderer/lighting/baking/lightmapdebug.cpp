@@ -9,7 +9,8 @@
 
 namespace renderer::lighting::baking
 {
-    VARF(lightmapsignaldebug, 0, 0, 14, cleanuplightmapdebug());
+    VARF(lightmapsignaldebug, 0, 0, 21, cleanuplightmapdebug());
+    VARF(lightmapraydebugsky, 0, 0, 1, invalidatelightmapraydebug());
     VAR(lightmapnearest, 0, 0, 1);
     FVARP(skybakeintensity, 0.0f, 1.0f, 16.0f);
     FVARP(gibakeintensity, 0.0f, 1.0f, 16.0f);
@@ -98,9 +99,22 @@ namespace renderer::lighting::baking
             std::vector<vec4> pixels(size_t(layout.size)*layout.size, vec4(0, 0, 0, 0));
             std::vector<int> dilation;
             const float scale = 1.0f/max(worldsize, 1);
+            std::vector<vec4> rayvalues;
+            size_t raybase = 0;
+            if(mode >= 15 && !lightmapraydebugvalues(lightmapraydebugsky ? SKY_BAKE : INDIRECT_BAKE, page, mode, rayvalues)) return 0;
             for(const LightmapChart &chart : layout.charts)
             {
                 if(chart.page != page) continue;
+                if(mode >= 15)
+                {
+                    for(size_t i = 0; i < chart.texels; ++i)
+                    {
+                        const LightmapTexel &texel = layout.texels[chart.firsttexel + i];
+                        pixels[size_t(chart.atlas.y + texel.y)*layout.size + chart.atlas.x + texel.x] = rayvalues[raybase + i];
+                    }
+                    raybase += chart.texels;
+                    continue;
+                }
                 lightmapdilation(layout, chart, dilation);
                 std::vector<vec> values;
                 if(mode == 5 || mode == 11 || mode == 12 || mode == 14)
@@ -370,6 +384,13 @@ namespace renderer::lighting::baking
         size_t bytes = previewbytes;
         for(GLuint texture : diagnosticpages) if(texture) bytes += size_t(lightmaplayout().size)*lightmaplayout().size*16;
         return bytes;
+    }
+
+    void invalidatelightmapraydebug()
+    {
+        if(lightmapsignaldebug < 15) return;
+        for(GLuint texture : diagnosticpages) if(texture) glDeleteTextures(1, &texture);
+        diagnosticpages.clear();
     }
 
     int lightmapbakesignalmode()
