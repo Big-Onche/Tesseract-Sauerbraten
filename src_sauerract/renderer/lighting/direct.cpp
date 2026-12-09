@@ -509,6 +509,7 @@ namespace renderer
                 if(inputs.packedstencil) glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, target, 0, 0);
             }
 
+            if(!diagnostic && layout.capture != DEBUG_CAPTURE) gi::renderworlddebug(storage);
             const gi::Result indirect = layout.indirect && !diagnostic && layout.capture != DEBUG_CAPTURE ?
                                         gi::render(inputs, samplecount) : gi::Result{};
             const ScopedSignalTextures gibinding(GL_TEXTURE_RECTANGLE, gi::SIGNAL_UNIT, indirect.texture ? 1 : 0, &indirect.texture);

@@ -443,6 +443,7 @@
     <ClInclude Include="..\renderer\impactfx.h" />
     <ClInclude Include="..\renderer\lighting\lighting.h" />
     <ClInclude Include="..\renderer\lighting\gi\gi.h" />
+    <ClInclude Include="..\renderer\lighting\baking\worlddebug.h" />
     <ClInclude Include="..\renderer\raytracing\raytracing.h" />
     <ClInclude Include="..\renderer\raytracing\internal.h" />
     <ClInclude Include="..\renderer\profiler.h" />
@@ -860,6 +861,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\renderer\lighting\gi\gi.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\worlddebug.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\renderer\lighting\temporal.cpp">

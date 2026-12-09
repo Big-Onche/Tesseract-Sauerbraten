@@ -6,6 +6,7 @@ namespace renderer
     namespace lighting
     {
         struct OpaqueInputs;
+        struct LightStorage;
         namespace gi
         {
             constexpr int SIGNAL_UNIT = 26;
@@ -23,6 +24,9 @@ namespace renderer
             void cleanup();
             Result render(const OpaqueInputs &inputs, int samples);
             void bindparams(const Result &result);
+            void worlddebugchanged();
+            void renderworlddebug(const LightStorage &storage);
+            void drawworlddebug(int width, int height);
         }
     }
 }

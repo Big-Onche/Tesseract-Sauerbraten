@@ -66,7 +66,9 @@ namespace renderer
                 "GI comparison without environment NEE", "GI comparison without emissive NEE",
                 "GI SVGF variance", "GI a-trous step 1", "GI a-trous step 2", "GI a-trous step 4", "GI a-trous step 8",
                 "GI a-trous step 16", "GI a-trous step 32", "GI spatial filtering (sum)", "GI reconstruction (sum)",
-                "GI packed path tracing", "GI checkerboard reconstruction", "GI GPU workload (sum)"
+                "GI packed path tracing", "GI checkerboard reconstruction", "GI GPU workload (sum)",
+                "GI world-space trace and accumulation", "GI world-space display", "GI world-space atmosphere distribution (GPU)",
+                "GI world-space emitter candidates (CPU)", "GI world-space emitter distribution (GPU)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;

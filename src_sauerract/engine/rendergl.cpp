@@ -2,6 +2,7 @@
 
 #include "engine.h"
 #include "../renderer/hmm.h"
+#include "../renderer/lighting/gi/gi.h"
 #include "../renderer/lighting/lighting.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/profiler.h"
@@ -2979,9 +2980,9 @@ void gl_drawhud()
     setfont("default_outline");
 
     debuglights();
-
     glEnable(GL_BLEND);
     drawlighttimers();
+    if(!mainmenu) renderer::lighting::gi::drawworlddebug(w, h);
 
     debugparticles();
 

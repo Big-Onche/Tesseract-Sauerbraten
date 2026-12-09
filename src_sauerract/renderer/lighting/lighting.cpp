@@ -2,6 +2,7 @@
 #include "../hdr.h"
 #include "../raytracing/raytracing.h"
 #include "lighting.h"
+#include "baking/worlddebug.h"
 #include "gi/gi.h"
 
 extern int tqaaframe, amd_eal_bug;
@@ -86,6 +87,7 @@ namespace renderer
             mapready = false;
             requested = false;
             resetphysical();
+            baking::clearworldreceiver();
             clearmaplights();
         }
 

@@ -127,6 +127,7 @@ CLIENT_OBJS= \
 	renderer/lighting/lights.o \
 	renderer/lighting/direct.o \
 	renderer/lighting/gi/gi.o \
+	renderer/lighting/baking/worlddebug.o \
 	renderer/lighting/temporal.o \
 	renderer/lighting/sampling.o \
 	renderer/lighting/shadows.o \
@@ -576,8 +577,10 @@ renderer/lighting/shadows.o renderer/lighting/sun.o renderer/lighting/point.o re
 renderer/lighting/sky.o: renderer/lighting/lighting.h renderer/profiler.h
 renderer/lighting/lighting.o: renderer/hdr.h
 renderer/lighting/direct.o: renderer/profiler.h renderer/raytracing/raytracing.h renderer/renderer.h renderer/lighting/gi/gi.h
-renderer/lighting/lighting.o: renderer/lighting/gi/gi.h
-renderer/lighting/gi/gi.o: renderer/lighting/gi/gi.h renderer/lighting/lighting.h renderer/profiler.h renderer/raytracing/internal.h renderer/renderer.h
+engine/rendergl.o: renderer/lighting/gi/gi.h
+renderer/lighting/lighting.o: renderer/lighting/gi/gi.h renderer/lighting/baking/worlddebug.h
+renderer/lighting/gi/gi.o: renderer/lighting/gi/gi.h renderer/lighting/baking/worlddebug.h renderer/lighting/lighting.h renderer/profiler.h renderer/raytracing/internal.h renderer/renderer.h
+renderer/lighting/baking/worlddebug.o: renderer/lighting/baking/worlddebug.h renderer/lighting/gi/gi.h engine/engine.h
 renderer/lighting/temporal.o: renderer/lighting/lighting.h renderer/profiler.h renderer/renderer.h
 engine/rendersky.o game/client.o game/entities.o game/game.o renderer/raytracing/raytracing.o: renderer/lighting/lighting.h
 renderer/lighting/sampling.o renderer/lighting/shadows.o: renderer/raytracing/raytracing.h

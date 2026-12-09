@@ -2,6 +2,7 @@
 #include "../../profiler.h"
 #include "../../raytracing/internal.h"
 #include "../../renderer.h"
+#include "../baking/worlddebug.h"
 #include "../lighting.h"
 #include "gi.h"
 
@@ -356,6 +357,23 @@ namespace renderer
                     LOCALPARAMF(physicalMaterialScale, key.roughness, key.specular);
                 }
 
+                void bindtransport(GLuint program, bool bindless, bool statics, const LightStorage &storage)
+                {
+                    raytracing::bindscene(glGetUniformLocation_(program, "rtSceneBase"));
+                    if(bindless) raytracing::bindbindlessmaterials();
+                    else
+                    {
+                        raytracing::bindreflectionmaterials();
+                        raytracing::bindreflectionbatch(glGetUniformLocation_(program, "rtMaterialRange"), 0);
+                    }
+                    raytracing::bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"),
+                                                  glGetUniformLocation_(program, "rtIgnoreIntersectionFlags"));
+                    if(statics) glUniform1f_(glGetUniformLocation_(program, "rtTime"), 0.0f);
+                    LOCALPARAMI(giSunSlot, storage.sunactive ? storage.sunslot : -1);
+                    LOCALPARAMI(physicalLightCounts, storage.staticcount, statics ? 0 : storage.dynamiccount);
+                    LOCALPARAMI(giStatic, statics);
+                }
+
                 void draw(profiling::Pass pass)
                 {
                     const profiling::Scope timer(pass);
@@ -445,7 +463,8 @@ namespace renderer
                         }
                     }
 
-                    void refresh(uint sceneversion, uint geometryversion, uint materialversion, bool statics)
+                    void refresh(uint sceneversion, uint geometryversion, uint materialversion, bool statics,
+                                 profiling::Pass pass = profiling::GI_EMITTER_CANDIDATES_CPU)
                     {
                         const bool refreshstatic = geometry != geometryversion || materials != materialversion;
                         if(!refreshstatic && scene == sceneversion && staticonly == statics) return;
@@ -493,7 +512,7 @@ namespace renderer
                         staticonly = statics;
                         dynamics = signature;
                         if(start)
-                            profiling::record(profiling::track(profiling::GI_EMITTER_CANDIDATES_CPU), profiling::GI_EMITTER_CANDIDATES_CPU,
+                            profiling::record(profiling::track(pass), pass,
                                               1000.0*(SDL_GetPerformanceCounter() - start)/SDL_GetPerformanceFrequency());
                     }
 
@@ -540,7 +559,7 @@ namespace renderer
                         return true;
                     }
 
-                    void buildemitters(bool bindless)
+                    void buildemitters(bool bindless, profiling::Pass pass = profiling::GI_EMITTER_DISTRIBUTION)
                     {
                         if(!leaves) return;
                         if(!emitterdirty) return;
@@ -559,7 +578,7 @@ namespace renderer
                             delete[] source;
                         }
                         if(!program) return;
-                        const profiling::Scope timer(profiling::GI_EMITTER_DISTRIBUTION);
+                        const profiling::Scope timer(pass);
                         GLint previous = 0;
                         glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
                         glUseProgram_(program);
@@ -591,7 +610,8 @@ namespace renderer
                         emitterdirty = false;
                     }
 
-                    bool buildsky(uint revision, float rotation, const SkyBindings &bindings, const Target &trace)
+                    bool buildsky(uint revision, float rotation, const SkyBindings &bindings, const Target &trace,
+                                  profiling::Pass pass = profiling::GI_ENVIRONMENT_DISTRIBUTION)
                     {
                         if(!revision) return false;
                         const uint source = skysourcerevision();
@@ -608,7 +628,7 @@ namespace renderer
                             skybuild.bind();
                         }
                         else trace.bind();
-                        const profiling::Scope timer(profiling::GI_ENVIRONMENT_DISTRIBUTION);
+                        const profiling::Scope timer(pass);
                         shader->set();
                         bindings.bind(true);
                         glViewport(0, 0, SKY_COLUMNS, SKY_ROWS);
@@ -630,6 +650,57 @@ namespace renderer
                         return skyvalid = true;
                     }
                 } importance;
+
+                struct WorldHistory
+                {
+                    uint receiver, geometry, scene, material, statics, dynamics, sky, atmosphere;
+                    int animatedtime, bounces, estimator, roulette, roulettestart, environment, emissive, signals, kernel, seed;
+                    bool staticonly;
+                    float rotation, roughness, specular;
+
+                    auto key() const
+                    {
+                        return std::tie(receiver, geometry, scene, material, statics, dynamics, sky, atmosphere, animatedtime,
+                                        bounces, estimator, roulette, roulettestart, environment, emissive, signals, kernel,
+                                        seed, staticonly, rotation, roughness, specular);
+                    }
+                };
+
+                struct WorldDebug
+                {
+                    Target history[2];
+                    Importance importance;
+                    WorldHistory previous = {};
+                    int current = 0;
+                    uint submitted = 0;
+                    bool loaded = false;
+                    const char *status = "";
+                    string failedshader = {};
+
+                    void cleanup()
+                    {
+                        loopi(2) history[i].cleanup();
+                        importance.cleanup();
+                        baking::cleanupworldread();
+                        loaded = false;
+                        submitted = 0;
+                        status = "";
+                        failedshader[0] = 0;
+                    }
+
+                    void setstatus(const char *next)
+                    {
+                        if(!strcmp(next, status)) return;
+                        status = next;
+                        if(*next) conoutf("GI world %s.", next);
+                    }
+                } worlddebug;
+
+                bool loadaliases()
+                {
+                    if(!shaderaliases) shaderaliases = execfile(shaderfile);
+                    return shaderaliases;
+                }
 
                 void inspectpixel(int x, int y)
                 {
@@ -677,7 +748,9 @@ namespace renderer
                 }
             }
 
-            VARFP(ptgi, 0, 0, 1, { if(!ptgi) cleanup(); else request(lighting != 0); });
+            namespace { void cleanuprealtime(); }
+
+            VARFP(ptgi, 0, 0, 1, { if(!ptgi) cleanuprealtime(); request(lighting != 0); });
             VARP(ptgibounces, 1, 4, 16);
             VARP(ptgisamples, 1, 1, 64);
             FVARP(ptgiresolution, 0.25f, 0.25f, 1.0f);
@@ -724,7 +797,7 @@ namespace renderer
 
             bool environmentimportance()
             {
-                return ptgi && gienvimportance;
+                return gienvimportance && (ptgi || (baking::giworlddebug && baking::worldreceiver.selected && (baking::giworldsignals & 1)));
             }
 
             void recordprogressiveprofile(unsigned int frame, double milliseconds, bool accumulation)
@@ -744,28 +817,230 @@ namespace renderer
 
             void request(bool physical)
             {
-                raytracing::require(raytracing::DIFFUSE_GI, physical && ptgi);
+                raytracing::require(raytracing::DIFFUSE_GI, physical && (ptgi || baking::giworlddebug));
+            }
+
+            namespace
+            {
+                void cleanuprealtime()
+                {
+                    loopi(2) traces[i].cleanup();
+                    resolved.cleanup();
+                    loopi(2) history[i].cleanup();
+                    diagnostic.cleanup();
+                    upsampled.cleanup();
+                    composed.cleanup();
+                    variance.cleanup();
+                    varianceseed = 0;
+                    if(spatial.fbo[0] || spatial.failed) spatial.cleanup();
+                    spatialwidth = spatialheight = 0;
+                    importance.cleanup();
+                    status = "disabled";
+                    failedtrace[0] = 0;
+                    diagnosticshaders = false;
+                    nextsample = 0;
+                    reset("GI cleanup");
+                }
             }
 
             void cleanup()
             {
                 request(false);
-                loopi(2) traces[i].cleanup();
-                resolved.cleanup();
-                loopi(2) history[i].cleanup();
-                diagnostic.cleanup();
-                upsampled.cleanup();
-                composed.cleanup();
-                variance.cleanup();
-                varianceseed = 0;
-                if(spatial.fbo[0] || spatial.failed) spatial.cleanup();
-                spatialwidth = spatialheight = 0;
-                importance.cleanup();
-                status = "disabled";
-                failedtrace[0] = 0;
-                shaderaliases = diagnosticshaders = false;
-                nextsample = 0;
-                reset("GI cleanup");
+                cleanuprealtime();
+                worlddebug.cleanup();
+                shaderaliases = false;
+            }
+
+            void worlddebugchanged()
+            {
+                if(!baking::giworlddebug) worlddebug.cleanup();
+                request(lighting != 0);
+            }
+
+            void renderworlddebug(const LightStorage &storage)
+            {
+                using namespace baking;
+                if(!giworlddebug || drawtex) return;
+                finishworldread();
+                if(!worldreceiver.selected)
+                {
+                    worlddebug.submitted = 0;
+                    worlddebug.setstatus("receiver is unset. Use giworldpick or giworldset");
+                    return;
+                }
+                if(editmode && fullbright)
+                {
+                    worlddebug.setstatus("waits for fullbright 0");
+                    return;
+                }
+                if(!raytracing::prepare() || raytracing::scenepending())
+                {
+                    worlddebug.setstatus("waits for the traced scene");
+                    return;
+                }
+                if(!raytracing::preparereflectionmaterials())
+                {
+                    worlddebug.setstatus("waits for traced materials");
+                    return;
+                }
+
+                const bool indirect = (giworldsignals & 1) != 0, staticonly = giworldstatic != 0;
+                const float rotation = skyactive() ? getskyboxrotation() : 0;
+                WorldHistory key = {};
+                key.receiver = worldreceiver.revision;
+                key.geometry = raytracing::staticgeneration();
+                key.scene = staticonly ? 0 : raytracing::generation();
+                key.material = raytracing::tracedmaterialcontentgeneration();
+                lightstoragerevisions(key.statics, key.dynamics);
+                if(staticonly) key.dynamics = 0;
+                key.sky = skysourcerevision();
+                key.atmosphere = skyatmosphererevision();
+                key.animatedtime = !staticonly && raytracing::animatedtracedmaterials() ? lastmillis : 0;
+                key.bounces = ptgibounces;
+                key.estimator = ptgiestimator;
+                key.roulette = girussianroulette;
+                key.roulettestart = girussianroulettestart;
+                key.environment = gienvimportance;
+                key.emissive = giemissiveimportance;
+                key.signals = giworldsignals;
+                key.kernel = giworldkernel;
+                key.seed = giworldseed;
+                key.staticonly = staticonly;
+                key.rotation = rotation;
+                key.roughness = pbrroughnessscale;
+                key.specular = pbrspecularscale;
+                if(worlddebug.previous.key() != key.key())
+                {
+                    worlddebug.submitted = 0;
+                    worlddebug.previous = key;
+                }
+                const uint remaining = uint(giworldtarget) - min(uint(giworldtarget), worlddebug.submitted);
+                const int samples = min(giworldsamples, int(remaining));
+                if(!samples)
+                {
+                    worlddebug.setstatus("");
+                    if(worlddebug.submitted) readworldresult(worlddebug.history[worlddebug.current].fbo, worlddebug.submitted);
+                    return;
+                }
+                bool bindless, stats, distribution;
+                if(!capabledrawing(bindless, stats, distribution))
+                {
+                    worlddebug.setstatus("requires the OpenGL PTGI capabilities");
+                    return;
+                }
+                bindless = bindless && raytracing::preparebindlessmaterials();
+                if(!bindless && (hwtexunits < 23 || raytracing::preparereflectionbatches() != 1))
+                {
+                    worlddebug.setstatus("requires bindless texture access for this material set");
+                    return;
+                }
+                if(loadaliases() && !worlddebug.loaded)
+                    worlddebug.loaded = execfile("sauerract/config/glsl/lighting/baking/worlddebug.cfg");
+                if(!worlddebug.loaded)
+                {
+                    worlddebug.setstatus("shader definitions unavailable");
+                    return;
+                }
+                const uint stack = max(64u, raytracing::traversalstackwords());
+                defformatstring(name, "giworld_trace_%d_%u_%d", bindless, stack, distribution);
+                if(!strcmp(worlddebug.failedshader, name)) return;
+                bool pending = false;
+                Shader *trace = queueshader(name, pending, "giworldtraceshader %s %d %u %d", name, bindless, stack, distribution);
+                if(pending)
+                {
+                    worlddebug.setstatus("waits for the validation shader");
+                    return;
+                }
+                if(!trace || trace == nullshader)
+                {
+                    copystring(worlddebug.failedshader, name);
+                    worlddebug.setstatus("validation shader failed");
+                    return;
+                }
+
+                const int next = worlddebug.current ^ 1;
+                Target &target = worlddebug.history[next];
+                const Target &previous = worlddebug.history[worlddebug.current];
+                const DrawState drawstate;
+                const Textures materials(GL_TEXTURE_2D, 0, bindless ? 0 : raytracing::MATERIAL_TEXTURE_UNITS);
+                const Textures allocation(GL_TEXTURE_RECTANGLE, 0, 1);
+                const Textures historytextures(GL_TEXTURE_RECTANGLE, ADAPTIVE_UNIT, 2);
+                const SceneBindings scene(bindless, distribution);
+                const SkyBindings sky(skyactive(), SKY_UNIT, false);
+                if(!target.setup(1, 1, GL_COLOR_ATTACHMENT1))
+                {
+                    worlddebug.setstatus("could not allocate HDR history");
+                    return;
+                }
+                Importance &proposals = worlddebug.importance;
+                const bool emitters = distribution && indirect && giemissiveimportance;
+                if(emitters) proposals.refresh(key.scene, key.geometry, key.material, staticonly, profiling::GI_WORLD_EMITTER_CANDIDATES);
+                if(distribution && !proposals.bind(emitters))
+                {
+                    worlddebug.setstatus("could not allocate proposal storage");
+                    return;
+                }
+                if(emitters && proposals.leaves)
+                {
+                    if(!bindless) raytracing::bindreflectionmaterials();
+                    proposals.buildemitters(bindless, profiling::GI_WORLD_EMITTER);
+                }
+                const bool atmosphere = distribution && indirect && gienvimportance &&
+                                        proposals.buildsky(key.atmosphere, rotation, sky, target, profiling::GI_WORLD_ENVIRONMENT);
+                target.bind();
+                trace->set();
+                const GLuint program = trace->program;
+                bindtransport(program, bindless, staticonly, storage);
+                sky.bind(gienvimportance != 0);
+                LOCALPARAMI(giEnvironmentImportance, gienvimportance);
+                LOCALPARAMI(giAtmosphereDistribution, atmosphere);
+                LOCALPARAMI(giEstimator, ptgiestimator);
+                LOCALPARAMI(giRoulette, girussianroulette, girussianroulettestart);
+                if(distribution)
+                    glUniform2ui_(glGetUniformLocation_(program, "giEmitterLayout"), emitters && proposals.leaves ? proposals.uploaded : 0u,
+                                  proposals.leaves);
+                LOCALPARAM(giWorldPosition, worldreceiver.position);
+                LOCALPARAM(giWorldNg, worldreceiver.geometric);
+                LOCALPARAM(giWorldNormal, worldreceiver.shading);
+                LOCALPARAMI(giWorldSettings, samples, ptgibounces, giworldsignals, giworldkernel);
+                LOCALPARAMI(giWorldSeed, giworldseed);
+                LOCALPARAMI(giWorldHistoryValid, worlddebug.submitted != 0);
+                historytextures.bind(0, previous.texture);
+                historytextures.bind(1, previous.auxiliary);
+                glUniform1ui_(glGetUniformLocation_(program, "giSampleBase"), worlddebug.submitted);
+                draw(profiling::GI_WORLD_TRACE);
+                worlddebug.submitted += uint(samples);
+                worlddebug.current = next;
+                worlddebug.setstatus("");
+                readworldresult(target.fbo, worlddebug.submitted);
+            }
+
+            void drawworlddebug(int width, int height)
+            {
+                using namespace baking;
+                if(!giworlddebug || !worldreceiver.selected || !worlddebug.submitted || worlddebug.previous.receiver != worldreceiver.revision ||
+                   worlddebug.previous.signals != giworldsignals || !physical() || (editmode && fullbright)) return;
+                const Target &target = worlddebug.history[worlddebug.current];
+                const float size = min(width, height)*0.12f, x = width - size - 20, y = 20;
+                {
+                    const DrawState drawstate;
+                    const Textures textures(GL_TEXTURE_RECTANGLE, 0, 2);
+                    if(!setdebugshader("giworldhud")) return;
+                    textures.bind(0, target.texture);
+                    textures.bind(1, target.auxiliary);
+                    LOCALPARAMI(giWorldDisplay, giworlddebug);
+                    LOCALPARAM(giWorldDisplayNormal, giworlddebug == 5 ? worldreceiver.geometric : worldreceiver.shading);
+                    LOCALPARAMF(giWorldGain, giworldgain);
+                    const profiling::Scope timer(profiling::GI_WORLD_HUD);
+                    hudquad(x, y, size, size);
+                }
+                resethudshader();
+                const char *names[] = { "", "Sky", "Indirect GI", "Sky + indirect GI", "Shading normal", "Geometric normal" };
+                defformatstring(count, "%u samples", worlddebug.submitted);
+                const char *label = names[giworlddebug];
+                const float left = min(x, float(width - max(text_width(label), text_width(count)) - 20));
+                draw_textf("%s", left, y + size, label);
+                draw_textf("%s", left, y + size + FONTH, count);
             }
 
             void bindparams(const Result &result)
@@ -849,8 +1124,7 @@ namespace renderer
                 const bool reduced = key.width != vieww || key.height != viewh;
                 const GLenum gtarget = msaa ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
 
-                if(!shaderaliases) shaderaliases = execfile(shaderfile);
-                if(!shaderaliases) return unavailable("GI shaders unavailable");
+                if(!loadaliases()) return unavailable("GI shaders unavailable");
                 if((debugtrace || countdebug || adaptivedebug || momentdebug) && !diagnosticshaders)
                 {
                     diagnosticshaders = execfile("sauerract/config/glsl/lighting/gi/debug.cfg");
@@ -1020,16 +1294,7 @@ namespace renderer
                     raw.bind();
                     trace->set();
                     const GLuint program = trace->program;
-                    raytracing::bindscene(glGetUniformLocation_(program, "rtSceneBase"));
-                    if(bindless) raytracing::bindbindlessmaterials();
-                    else
-                    {
-                        raytracing::bindreflectionmaterials();
-                        raytracing::bindreflectionbatch(glGetUniformLocation_(program, "rtMaterialRange"), 0);
-                    }
-                    raytracing::bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"),
-                                                  glGetUniformLocation_(program, "rtIgnoreIntersectionFlags"));
-                    if(ptgistatic) glUniform1f_(glGetUniformLocation_(program, "rtTime"), 0.0f);
+                    bindtransport(program, bindless, ptgistatic != 0, storage);
                     bindreceiver(key);
                     LOCALPARAMI(giSize, key.width, key.height);
                     if(checkerboard) LOCALPARAMI(giParity, parity);
@@ -1044,12 +1309,9 @@ namespace renderer
                         const uint phase = (adaptiveframe++ >> int(checkerboard)) & 31u;
                         LOCALPARAMI(giAdaptiveTrace, historyvalid, int(cap), int(phase));
                     }
-                    LOCALPARAMI(giSunSlot, storage.sunactive ? storage.sunslot : -1);
-                    LOCALPARAMI(physicalLightCounts, storage.staticcount, ptgistatic ? 0 : storage.dynamiccount);
                     glUniform1ui_(glGetUniformLocation_(program, "giSampleBase"), comparison ? 0u : nextsample);
                     if(!comparison) nextsample += uint(updatesamples);
                     if(comparison) LOCALPARAMI(giProfile, ptgiprofile);
-                    LOCALPARAMI(giStatic, ptgistatic);
                     LOCALPARAMI(giEstimator, ptgiestimator);
                     LOCALPARAMI(giEnvironmentImportance, gienvimportance);
                     LOCALPARAMI(giAtmosphereDistribution, atmosphere);

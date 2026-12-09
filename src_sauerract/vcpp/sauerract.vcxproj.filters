@@ -187,6 +187,9 @@
     <ClCompile Include="..\renderer\lighting\gi\gi.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\lighting\baking\worlddebug.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\lighting\temporal.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
@@ -448,6 +451,9 @@
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\lighting\gi\gi.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\lighting\baking\worlddebug.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\raytracing\raytracing.h">
