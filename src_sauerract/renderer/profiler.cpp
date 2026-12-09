@@ -58,7 +58,8 @@ namespace renderer
                 "Native direct specular capture", "Native direct specular + sky capture",
                 "Direct checkerboard shared sampling + trace", "Native direct material shading + sky capture",
                 "Probe: checkerboard native specular fallback",
-                "GI path tracing", "GI progressive accumulation", "GI geometry-guided upsampling", "GI native material composition",
+                "GI path tracing", "GI progressive accumulation", "GI adaptive accumulation", "GI geometry-guided upsampling",
+                "GI native material composition",
                 "GI temporal reconstruction", "GI post-target preview trace", "GI atmosphere distribution build (GPU)",
                 "GI emissive candidate collection (CPU)", "GI emissive distribution build (GPU)",
                 "GI comparison full trace", "GI comparison environment without visibility", "GI comparison emissive without visibility",
@@ -217,7 +218,8 @@ namespace renderer
                 sample.ms[pass] = float(ms);
                 sample.valid.set(pass);
             }
-            if(pass == GI_TRACE) lighting::gi::recordtraceprofile(frame, ms);
+            if(pass == GI_TRACE || pass == GI_ACCUMULATE || pass == GI_ADAPTIVE_ACCUMULATE)
+                lighting::gi::recordprogressiveprofile(frame, ms, pass != GI_TRACE);
             if(pass == FRAME)
             {
                 latestframe = frame;

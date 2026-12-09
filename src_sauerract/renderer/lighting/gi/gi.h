@@ -18,7 +18,7 @@ namespace renderer
 
             bool enabled();
             bool environmentimportance();
-            void recordtraceprofile(unsigned int frame, double milliseconds);
+            void recordprogressiveprofile(unsigned int frame, double milliseconds, bool accumulation);
             void request(bool physical);
             void cleanup();
             Result render(const OpaqueInputs &inputs, int samples);
