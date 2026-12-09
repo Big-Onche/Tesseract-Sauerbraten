@@ -2,6 +2,7 @@
 #include "../profiler.h"
 #include "../raytracing/raytracing.h"
 #include "lighting.h"
+#include "gi/gi.h"
 
 #include <memory>
 #include <vector>
@@ -415,7 +416,9 @@ namespace renderer
             sky.backdrop = !vec(sky.radiancepeak).mul(sky.tint).iszero();
             sky.enabled = sky.constant > 0 || sky.atmosphere || sky.backdrop;
             // Procedural scattering has no CPU alias table. Use a hemisphere PDF with full support.
-            const bool build = sky.enabled && !sky.atmosphere && lightingskyimportance == 1 && sky.resolution != lightingskydistributionres;
+            const bool build = sky.enabled && !sky.atmosphere &&
+                               (lightingskyimportance == 1 || (!sky.constant && gi::environmentimportance())) &&
+                               sky.resolution != lightingskydistributionres;
             if(build)
             {
                 const Uint64 start = profiling::recordingframe ? SDL_GetPerformanceCounter() : 0;
@@ -458,6 +461,11 @@ namespace renderer
         unsigned int skyatmosphererevision()
         {
             return sky.atmosphere ? atmospherelightingrevision() : 0;
+        }
+
+        unsigned int skysourcerevision()
+        {
+            return sky.revision;
         }
 
         bool skyvisibilityrequested()
@@ -536,9 +544,10 @@ namespace renderer
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, generic);
         }
 
-        void SkyBindings::bind() const
+        void SkyBindings::bind(bool giimportance) const
         {
-            const int sampler = lightingskyimportance == 0 ? 0 : lightingskyimportance == 2 || sky.atmosphere ? -1 : sky.resolution;
+            const int sampler = giimportance ? (sky.constant ? 0 : sky.resolution) :
+                                lightingskyimportance == 0 ? 0 : lightingskyimportance == 2 || sky.atmosphere ? -1 : sky.resolution;
             LOCALPARAMI(physicalSkySettings, unit < 0 ? 0 : lightingskysamples, sampler, lightingskydebug,
                         lightingskyvisibility ? lightingskymask : 0);
             if(unit < 0) return;

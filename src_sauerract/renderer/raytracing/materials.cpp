@@ -17,7 +17,7 @@ namespace renderer
             vec4 colorcutoff = vec4(1, 1, 1, -1), glow = vec4(1, 1, 1, 0), pulse = vec4(0, 0, 0, 0);
             vec4 legacy = vec4(1, 0, 1, 1), uvs = vec4(1, 0, 0, 0), uvt = vec4(0, 1, 0, 0);
             vec4 triscale = vec4(1, 1, 1, 1), tribias = vec4(0.3f, 0.3f, 0.3f, 0);
-            uint info[4] = {};
+            uint info[4] = {}; // ID, material flags, authored analytic-emitter proxy, reserved.
         };
 
         static_assert(sizeof(Material) == 176, "Ray tracing material layout must match std430");
@@ -110,6 +110,7 @@ namespace renderer
             if(const float *glow = parameter(vslot, "glowcolor")) material.glow = vec4(vec(glow), 0);
             if(const float *pulse = parameter(vslot, "pulseglowcolor")) material.pulse = vec4(vec(pulse), 0);
             if(const float *speed = parameter(vslot, "pulseglowspeed")) material.pulse.w = speed[0];
+            if(const float *proxy = parameter(vslot, "giemissiveproxy")) material.info[2] = proxy[0] > 0;
             if(const float *bias = parameter(vslot, "triplanarbias")) material.tribias = vec4(vec(bias), 0);
 
             int alpha = authoredstage(slot, TEX_ALPHA), spec = authoredstage(slot, TEX_SPEC);
@@ -438,6 +439,18 @@ namespace renderer
             bindlesstablevalid = coveragetablevalid = coverageoverflow = reflectionbatchesvalid = false;
             retrybindless = 0;
             return true;
+        }
+
+        bool materialemissioncandidate(uint index)
+        {
+            if(index >= reflectionrecords.size()) return false;
+            const Material &m = reflectionrecords[index];
+            if(m.info[2]) return false;
+            if(m.info[1] & MODEL)
+                return m.glow.z > 0 || (m.maps[GLOW] && (m.glow.x > 0 || (m.pulse.w > 0 && m.glow.x + m.glow.y > 0)));
+            const bool glow = max(m.glow.x, max(m.glow.y, m.glow.z)) > 0;
+            const bool pulse = m.pulse.w != 0 && max(m.pulse.x, max(m.pulse.y, m.pulse.z)) > 0;
+            return m.maps[GLOW] && (glow || pulse);
         }
 
         unsigned int tracedmaterialcontentgeneration()

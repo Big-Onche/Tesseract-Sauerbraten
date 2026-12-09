@@ -278,6 +278,11 @@ namespace renderer
             return staticrevision;
         }
 
+        const Update *publishedgeometry()
+        {
+            return ready() && !uploadfailed ? published.get() : nullptr;
+        }
+
         void visitstaticcasters(StaticCasterVisitor visit, void *context)
         {
             if(!published || !published->staticworld) return;

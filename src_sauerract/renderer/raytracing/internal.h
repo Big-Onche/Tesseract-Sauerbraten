@@ -233,6 +233,8 @@ namespace renderer
         void discardstagedintersectionflags(size_t count);
         void releasematerials();
         unsigned int materialgeneration();
+        bool materialemissioncandidate(uint material);
+        const Update *publishedgeometry();
         const std::vector<std::array<uint, 2>> &materialintersectionflags();
         bool preparereflectionmaterials();
         unsigned int tracedmaterialcontentgeneration();

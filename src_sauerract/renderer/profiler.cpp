@@ -1,6 +1,7 @@
 #include "../engine/engine.h"
 #include "profiler.h"
 #include "lighting/lighting.h"
+#include "lighting/gi/gi.h"
 #include "raytracing/raytracing.h"
 
 #include <algorithm>
@@ -58,7 +59,10 @@ namespace renderer
                 "Direct checkerboard shared sampling + trace", "Native direct material shading + sky capture",
                 "Probe: checkerboard native specular fallback",
                 "GI path tracing", "GI progressive accumulation", "GI geometry-guided upsampling", "GI native material composition",
-                "GI temporal reconstruction"
+                "GI temporal reconstruction", "GI post-target preview trace", "GI atmosphere distribution build (GPU)",
+                "GI emissive candidate collection (CPU)", "GI emissive distribution build (GPU)",
+                "GI comparison full trace", "GI comparison environment without visibility", "GI comparison emissive without visibility",
+                "GI comparison without environment NEE", "GI comparison without emissive NEE"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
@@ -213,6 +217,7 @@ namespace renderer
                 sample.ms[pass] = float(ms);
                 sample.valid.set(pass);
             }
+            if(pass == GI_TRACE) lighting::gi::recordtraceprofile(frame, ms);
             if(pass == FRAME)
             {
                 latestframe = frame;

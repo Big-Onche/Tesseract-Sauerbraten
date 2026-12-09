@@ -6,6 +6,7 @@
 #include "gi.h"
 
 #include <inttypes.h>
+#include <set>
 
 namespace renderer
 {
@@ -16,7 +17,8 @@ namespace renderer
             namespace
             {
                 constexpr int GBUFFER_UNIT = 16, SKY_UNIT = 19, BASE_UNIT = 22;
-                constexpr int STATS_BINDING = 13, STATS_WORDS = 14;
+                constexpr int STATS_BINDING = 13, STATS_WORDS = 28, SKY_ROWS = 32, SKY_COLUMNS = 64;
+                constexpr size_t DISTRIBUTION_HEADER = sizeof(uint)*(STATS_WORDS + SKY_ROWS*(SKY_COLUMNS + 1));
                 constexpr const char *shaderfile = "sauerract/config/glsl/lighting/gi/render.cfg";
 
                 struct Target
@@ -244,7 +246,8 @@ namespace renderer
                 bool historyvalid, statssubmitted, shaderaliases, diagnosticshaders;
                 int historyindex;
                 uint nextsample, nominalcount, resetcount;
-                GLuint statsbuffer;
+                uint firstprofileframe, lastprofileframe, profilesubmitted, profilecompleted;
+                double profilemillis;
                 const char *status = "disabled", *lastreset = "startup";
                 bool resultvalid, diagnosticvalid;
                 string failedtrace;
@@ -256,21 +259,24 @@ namespace renderer
                     historyvalid = false;
                     resultvalid = diagnosticvalid = false;
                     nominalcount = 0;
+                    firstprofileframe = lastprofileframe = profilesubmitted = profilecompleted = 0;
+                    profilemillis = 0;
                     statssubmitted = false;
                 }
 
-                Shader *loadtrace(bool bindless, bool msaa, bool packed, bool base, bool stats, bool debug, uint stack, bool &pending)
+                Shader *loadtrace(bool bindless, bool msaa, bool packed, bool base, bool stats, bool debug, bool importance, bool profile,
+                                  uint stack, bool &pending)
                 {
-                    defformatstring(name, "ptgi_trace_%d_%d_%d_%d_%d_%d_%d_%u", bindless, msaa, packed, base, stats, debug,
-                                    gdepthformat, stack);
+                    defformatstring(name, "ptgi_trace_%d_%d_%d_%d_%d_%d_%d_%d_%d_%u", bindless, msaa, packed, base, stats, debug,
+                                    importance, profile, gdepthformat, stack);
                     if(!strcmp(failedtrace, name)) return nullptr;
-                    Shader *program = queueshader(name, pending, "ptgitraceshader %s %d %d %d %d %d %u %d", name, bindless, msaa,
-                                                   packed, base, stats, stack, debug);
+                    Shader *program = queueshader(name, pending, "ptgitraceshader %s %d %d %d %d %d %u %d %d %d", name, bindless, msaa,
+                                                   packed, base, stats, stack, debug, importance, profile);
                     if(!pending && (!program || program == nullshader)) copystring(failedtrace, name);
                     return program;
                 }
 
-                bool capabledrawing(bool &bindless, bool &statistics)
+                bool capabledrawing(bool &bindless, bool &statistics, bool &importance)
                 {
                     if(glslversion < 430 || !raytracing::supported() || !glBindSampler_ || !glDrawBuffers_) return false;
                     GLint units = 0, blocks = 0, bindings = 0;
@@ -280,6 +286,7 @@ namespace renderer
                     bindless = blocks >= 7 && bindings > raytracing::REFLECTION_HANDLE_BINDING &&
                                SDL_GL_ExtensionSupported("GL_ARB_bindless_texture") && SDL_GL_ExtensionSupported("GL_NV_gpu_shader5");
                     statistics = bindings > STATS_BINDING && blocks >= (bindless ? 8 : 7);
+                    importance = statistics && glMemoryBarrier_;
                     return units > SIGNAL_UNIT && hwtexunits >= (bindless ? 7 : 23) && blocks >= 6 &&
                            bindings > raytracing::MATERIAL_BINDING;
                 }
@@ -309,6 +316,235 @@ namespace renderer
                     const profiling::Scope timer(pass);
                     screenquad();
                 }
+
+                struct Importance
+                {
+                    using Candidate = std::array<uint, 2>;
+                    using Surface = std::tuple<uint, uint, uint>;
+                    static_assert(sizeof(Candidate) == 8, "GI emitter key must match std430 uvec2");
+                    std::vector<Candidate> candidates, staticcandidates;
+                    std::set<Surface> staticsurfaces;
+                    GLuint buffer = 0, buildprogram[2] = {};
+                    Target skybuild;
+                    size_t capacity = 0, blocklimit = 0;
+                    uint leaves = 0, uploaded = 0, surfaces = 0;
+                    uint scene = 0, geometry = 0, materials = 0;
+                    uint skysource = 0, atmosphere = 0;
+                    int skymillis = 0;
+                    uint64_t dynamics = 0;
+                    vec sundirection = vec(0);
+                    float skyrotation = 0;
+                    bool emitterdirty = true, skyvalid = false, staticonly = false;
+                    bool attempted[2] = {};
+
+                    void cleanup()
+                    {
+                        if(buffer) glDeleteBuffers_(1, &buffer);
+                        loopi(2) if(buildprogram[i]) glDeleteProgram_(buildprogram[i]);
+                        skybuild.cleanup();
+                        *this = Importance();
+                    }
+
+                    static void collect(const raytracing::Scene &mesh, uint record, std::vector<Candidate> &entries,
+                                        std::set<Surface> &groups)
+                    {
+                        if(mesh.triangles.empty()) return;
+                        const auto &words = mesh.layouts[mesh.layout].words;
+                        const uint frame = words[3] + 2;
+                        for(uint i = 0; i < mesh.triangles.size(); ++i)
+                        {
+                            if(!raytracing::materialemissioncandidate(words[frame + 4*i + 3] >> 3)) continue;
+                            const auto &triangle = mesh.triangles[i];
+                            entries.push_back({ record, i });
+                            groups.emplace(record, triangle.owner, triangle.surface);
+                        }
+                    }
+
+                    void refresh(uint sceneversion, uint geometryversion, uint materialversion, bool statics)
+                    {
+                        const bool refreshstatic = geometry != geometryversion || materials != materialversion;
+                        if(!refreshstatic && scene == sceneversion && staticonly == statics) return;
+                        const raytracing::Update *published = raytracing::publishedgeometry();
+                        if(!published)
+                        {
+                            uploaded = 0;
+                            emitterdirty = true;
+                            return;
+                        }
+                        const Uint64 start = profiling::recordingframe ? SDL_GetPerformanceCounter() : 0;
+                        if(refreshstatic)
+                        {
+                            staticcandidates.clear();
+                            staticsurfaces.clear();
+                            if(published->staticworld) collect(published->staticworld->geometry, 2, staticcandidates, staticsurfaces);
+                        }
+                        std::vector<Candidate> next = staticcandidates;
+                        std::set<Surface> groups;
+                        uint64_t signature = 14695981039346656037ull;
+                        if(!statics)
+                        {
+                            for(uint i = 0; i < published->instances.size(); ++i)
+                            {
+                                const raytracing::Instance &instance = published->instances[i];
+                                const size_t first = next.size();
+                                collect(instance.mesh->geometry, raytracing::SCENE_HEADER_WORDS + 32*i, next, groups);
+                                if(first == next.size()) continue;
+                                signature = (signature ^ instance.mesh->visibilitysignature)*1099511628211ull;
+                                // Rigid translation has no effect on a model's UVs or its projected area.
+                                loopj(12) if(j%4 != 3)
+                                {
+                                    uint bits;
+                                    memcpy(&bits, &instance.forward[j], sizeof(bits));
+                                    signature = (signature ^ bits)*1099511628211ull;
+                                }
+                            }
+                        }
+                        emitterdirty |= refreshstatic || next != candidates || signature != dynamics;
+                        candidates.swap(next);
+                        surfaces = uint(groups.size() + staticsurfaces.size());
+                        scene = sceneversion;
+                        geometry = geometryversion;
+                        materials = materialversion;
+                        staticonly = statics;
+                        dynamics = signature;
+                        if(start)
+                            profiling::record(profiling::track(profiling::GI_EMITTER_CANDIDATES_CPU), profiling::GI_EMITTER_CANDIDATES_CPU,
+                                              1000.0*(SDL_GetPerformanceCounter() - start)/SDL_GetPerformanceFrequency());
+                    }
+
+                    bool bind(bool emitters)
+                    {
+                        uint padded = 1;
+                        size_t bytes = DISTRIBUTION_HEADER;
+                        bool fits = emitters && !candidates.empty();
+                        if(fits)
+                        {
+                            if(!blocklimit)
+                            {
+                                GLint64EXT limit = 0;
+                                glGetInteger64v_(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &limit);
+                                blocklimit = size_t(limit);
+                            }
+                            while(padded < candidates.size() && size_t(padded)*2*sizeof(Candidate) < blocklimit) padded *= 2;
+                            bytes += (candidates.size() + size_t(2)*padded)*sizeof(Candidate);
+                            fits = padded >= candidates.size() && bytes <= blocklimit;
+                            if(!fits) bytes = DISTRIBUTION_HEADER;
+                        }
+                        if(!buffer) glGenBuffers_(1, &buffer);
+                        if(!buffer) return false;
+                        if(bytes > capacity)
+                        {
+                            glBindBuffer_(GL_SHADER_STORAGE_BUFFER, buffer);
+                            for(GLenum error; (error = glGetError()) != GL_NO_ERROR;)
+                                if(glerr) glerror(__FILE__, __LINE__, error);
+                            glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(bytes), nullptr, GL_DYNAMIC_DRAW);
+                            if(glGetError() != GL_NO_ERROR)
+                            {
+                                if(capacity < DISTRIBUTION_HEADER) return false;
+                                fits = false;
+                            }
+                            else
+                            {
+                                capacity = bytes;
+                                emitterdirty = true;
+                                skyvalid = false;
+                            }
+                        }
+                        glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, STATS_BINDING, buffer);
+                        leaves = fits ? padded : 0;
+                        return true;
+                    }
+
+                    void buildemitters(bool bindless)
+                    {
+                        if(!leaves) return;
+                        if(!emitterdirty) return;
+                        uploaded = 0;
+                        if(!glDispatchCompute_) return;
+                        GLuint &program = buildprogram[bindless];
+                        if(!attempted[bindless])
+                        {
+                            attempted[bindless] = true;
+                            char *source = executestr(bindless ? "ptgiemitterbuildsource 1" : "ptgiemitterbuildsource 0");
+                            if(source && *source)
+                            {
+                                const char *sources[] = { "#version 430\n", source };
+                                program = compilecomputeprogram("PTGI emissive distribution", sources, 2);
+                            }
+                            delete[] source;
+                        }
+                        if(!program) return;
+                        const profiling::Scope timer(profiling::GI_EMITTER_DISTRIBUTION);
+                        GLint previous = 0;
+                        glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
+                        glUseProgram_(program);
+                        raytracing::bindscene(glGetUniformLocation_(program, "rtSceneBase"));
+                        if(bindless) raytracing::bindbindlessmaterials();
+                        else raytracing::bindreflectionbatch(glGetUniformLocation_(program, "rtMaterialRange"), 0);
+                        raytracing::bindmaterialstate(glGetUniformLocation_(program, "rtTime"), glGetUniformLocation_(program, "rtLegacyScale"),
+                                                      glGetUniformLocation_(program, "rtIgnoreIntersectionFlags"));
+                        glUniform1f_(glGetUniformLocation_(program, "rtTime"), 0.0f);
+                        glBindBuffer_(GL_SHADER_STORAGE_BUFFER, buffer);
+                        glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
+                        glBufferSubData_(GL_SHADER_STORAGE_BUFFER, DISTRIBUTION_HEADER, candidates.size()*sizeof(Candidate), candidates.data());
+                        glUniform2ui_(glGetUniformLocation_(program, "giEmitterLayout"), uint(candidates.size()), leaves);
+                        const GLint leveluniform = glGetUniformLocation_(program, "giBuildLevel");
+                        const GLint baseuniform = glGetUniformLocation_(program, "giBuildBase");
+                        constexpr uint groupsize = 64, batch = 65535*groupsize;
+                        for(uint level = leaves; level; level /= 2)
+                        {
+                            glUniform1ui_(leveluniform, level);
+                            for(uint base = 0; base < level; base += batch)
+                            {
+                                glUniform1ui_(baseuniform, base);
+                                glDispatchCompute_((min(batch, level - base) + groupsize - 1)/groupsize, 1, 1);
+                            }
+                            glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                        }
+                        glUseProgram_(GLuint(previous));
+                        uploaded = uint(candidates.size());
+                        emitterdirty = false;
+                    }
+
+                    bool buildsky(uint revision, float rotation, const SkyBindings &bindings, const Target &trace)
+                    {
+                        if(!revision) return false;
+                        const uint source = skysourcerevision();
+                        const vec sun = getdirectionallightdir();
+                        const bool moved = sun.squaredist(sundirection) > 0.00121835f ||
+                                           fabsf(remainderf(rotation - skyrotation, 2.0f*PI)) > 2.0f*RAD;
+                        if(skyvalid && source == skysource && (!(moved || revision != atmosphere) || totalmillis - skymillis < 250))
+                            return true;
+                        Shader *shader = generateshader("ptgi_sky_distribution", "ptgiskybuildshader ptgi_sky_distribution");
+                        if(!shader || shader == nullshader) return false;
+                        if(trace.width < SKY_COLUMNS || trace.height < SKY_ROWS)
+                        {
+                            if(!skybuild.setup(SKY_COLUMNS, SKY_ROWS)) return false;
+                            skybuild.bind();
+                        }
+                        else trace.bind();
+                        const profiling::Scope timer(profiling::GI_ENVIRONMENT_DISTRIBUTION);
+                        shader->set();
+                        bindings.bind(true);
+                        glViewport(0, 0, SKY_COLUMNS, SKY_ROWS);
+                        LOCALPARAMI(giSkyBuildStage, 0);
+                        screenquad();
+                        glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                        glViewport(0, 0, SKY_ROWS, 1);
+                        LOCALPARAMI(giSkyBuildStage, 1);
+                        screenquad();
+                        glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                        LOCALPARAMI(giSkyBuildStage, 2);
+                        screenquad();
+                        glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                        skysource = source;
+                        atmosphere = revision;
+                        sundirection = sun;
+                        skyrotation = rotation;
+                        skymillis = totalmillis;
+                        return skyvalid = true;
+                    }
+                } importance;
 
                 void inspectpixel(int x, int y)
                 {
@@ -354,11 +590,14 @@ namespace renderer
             VARFP(ptgitemporal, 0, 0, 1, reset("temporal accumulation changed"));
             VARFP(ptgitemporalframes, 1, 128, 128, { if(ptgitemporal) reset("temporal history limit changed"); });
             FVARP(ptgiintensity, 0.0f, 1.0f, 16.0f);
-            VARP(ptgidebug, 0, 0, 16);
-            VAR(ptgidebugbounce, 1, 1, 16);
-            VAR(ptgidebugsource, 0, 0, 3);
+            VARFP(gienvimportance, 0, 1, 1, reset("environment importance sampling changed"));
+            VARFP(giemissiveimportance, 0, 1, 1, reset("emissive importance sampling changed"));
+            VARP(ptgidebug, 0, 0, 25);
+            VAR(ptgidebugbounce, 0, 1, 16);
+            VAR(ptgidebugsource, 0, 0, 5);
             VAR(ptgivalidate, 0, 0, 4);
-            VAR(ptgiestimator, 0, 0, 2);
+            VARF(ptgiestimator, 0, 0, 2, reset("GI estimator changed"));
+            VARF(ptgiprofile, 0, 0, 5, reset("GI profiling comparison changed"));
             VAR(ptgistatic, 0, 0, 1);
             VAR(ptgitargetspp, 0, 0, 16777216);
             VARF(ptgistats, 0, 0, 1,
@@ -378,6 +617,18 @@ namespace renderer
                 return ptgi != 0;
             }
 
+            bool environmentimportance()
+            {
+                return ptgi && gienvimportance;
+            }
+
+            void recordtraceprofile(unsigned int frame, double milliseconds)
+            {
+                if(!firstprofileframe || frame < firstprofileframe || frame > lastprofileframe) return;
+                profilemillis += milliseconds;
+                ++profilecompleted;
+            }
+
             void request(bool physical)
             {
                 raytracing::require(raytracing::DIFFUSE_GI, physical && ptgi);
@@ -391,8 +642,7 @@ namespace renderer
                 diagnostic.cleanup();
                 upsampled.cleanup();
                 composed.cleanup();
-                if(statsbuffer) glDeleteBuffers_(1, &statsbuffer);
-                statsbuffer = 0;
+                importance.cleanup();
                 status = "disabled";
                 failedtrace[0] = 0;
                 shaderaliases = diagnosticshaders = false;
@@ -411,19 +661,20 @@ namespace renderer
                 if(editmode && fullbright) return unavailable("fullbright");
                 if(!raytracing::prepare() || raytracing::scenepending()) return unavailable("waiting for the traced scene");
 
-                bool bindless, statsSupported;
-                if(!capabledrawing(bindless, statsSupported)) return unavailable("OpenGL GI limits unavailable");
+                bool bindless, statsSupported, distribution;
+                if(!capabledrawing(bindless, statsSupported, distribution)) return unavailable("OpenGL GI limits unavailable");
                 if(!raytracing::preparereflectionmaterials()) return unavailable("waiting for traced materials");
                 bindless = bindless && raytracing::preparebindlessmaterials();
                 // A single conventional batch still sees the entire traced scene.
                 if(!bindless && (hwtexunits < 23 || raytracing::preparereflectionbatches() != 1))
                     return unavailable("this material set requires bindless texture access");
 
-                const int display = ptgivalidate && ptgidebug != 11 ? 3 : ptgidebug;
+                const bool comparison = ptgiprofile && !ptgivalidate;
+                const int display = comparison ? 2 : ptgivalidate && ptgidebug != 11 ? 3 : ptgidebug;
                 const bool pathdebug = (display >= 4 && display <= 10) || display >= 12, countdebug = display == 11;
                 const bool debugtrace = pathdebug || ptgivalidate;
                 statsSupported = statsSupported && glMemoryBarrier_ && glGetBufferSubData_;
-                const bool stats = ptgistats && statsSupported;
+                const bool stats = ptgistats && statsSupported && !comparison;
                 const bool msaa = samples > 0;
                 const LightStorage storage = lightstorage();
                 HistoryKey key = {};
@@ -452,8 +703,8 @@ namespace renderer
                 key.specular = pbrspecularscale;
                 key.sampleposition = msaa && msaapositions.length() ? msaapositions[0] : vec2(0.5f, 0.5f);
 
-                const bool temporal = ptgitemporal && !ptgistatic && !ptgivalidate;
-                const bool usehistory = temporal || ptgiaccumulate;
+                const bool temporal = ptgitemporal && !ptgistatic && !ptgivalidate && !comparison;
+                const bool usehistory = !comparison && (temporal || ptgiaccumulate);
                 if(historyvalid)
                     if(const char *reason = key.invalidation(previous, temporal)) reset(reason);
                 const bool changing = temporal && historyvalid && key.changingtransport(previous);
@@ -469,7 +720,7 @@ namespace renderer
                     if(!diagnosticshaders) return unavailable("GI diagnostic shaders unavailable");
                 }
                 bool pending = false;
-                Shader *trace = loadtrace(bindless, msaa, key.packednormal, key.basereceiver, stats, debugtrace,
+                Shader *trace = loadtrace(bindless, msaa, key.packednormal, key.basereceiver, stats, debugtrace, distribution, comparison,
                                           max(64u, raytracing::traversalstackwords()), pending);
                 if(pending)
                 {
@@ -483,7 +734,7 @@ namespace renderer
                     defformatstring(name, "ptgi_temporal_%d_%d_%d_%d", msaa, gdepthformat, key.packednormal, stats);
                     accumulate = generateshader(name, "ptgitemporalshader %s %d %d %d", name, msaa, key.packednormal, stats);
                 }
-                else if(ptgiaccumulate)
+                else if(usehistory)
                     accumulate = generateshader(stats ? "ptgi_accumulate_stats" : "ptgi_accumulate", "ptgiaccumulateshader %s %d",
                                                 stats ? "ptgi_accumulate_stats" : "ptgi_accumulate", stats);
                 if(reduced)
@@ -506,7 +757,7 @@ namespace renderer
                 const Textures sources(GL_TEXTURE_RECTANGLE, 0, temporal ? 3 : 2);
                 const Textures gbuffer(gtarget, GBUFFER_UNIT, 3);
                 const Textures base(gtarget, BASE_UNIT, key.basereceiver ? 1 : 0);
-                const SceneBindings scene(bindless, stats);
+                const SceneBindings scene(bindless, stats || distribution);
                 if(!raw.setup(key.width, key.height) ||
                    (usehistory && (!history[0].setup(key.width, key.height, temporal) || !history[1].setup(key.width, key.height, temporal))) ||
                    ((pathdebug || countdebug) && !diagnostic.setup(key.width, key.height)) ||
@@ -521,14 +772,14 @@ namespace renderer
                 const GLenum attachments[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
                 glDrawBuffers_(pathdebug ? 2 : 1, attachments);
                 if(!pathdebug && !countdebug) diagnostic.cleanup();
+                const bool emitters = giemissiveimportance && distribution && !ptgivalidate;
+                if(emitters) importance.refresh(key.scene, key.staticgeometry, key.materialcontent, ptgistatic != 0);
+                if((stats || distribution) && !importance.bind(emitters)) return unavailable("GI distribution and statistics allocation failed");
                 if(stats)
                 {
-                    const bool allocate = !statsbuffer;
-                    if(allocate) glGenBuffers_(1, &statsbuffer);
-                    if(!statsbuffer) return unavailable("GI statistics allocation failed");
-                    glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, STATS_BINDING, statsbuffer);
+                    glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
                     const uint zero[STATS_WORDS] = {};
-                    glBufferData_(GL_SHADER_STORAGE_BUFFER, sizeof(zero), zero, GL_STREAM_READ);
+                    glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, sizeof(zero), zero);
                 }
                 gbuffer.bind(0, inputs.color);
                 gbuffer.bind(1, inputs.normal);
@@ -544,6 +795,14 @@ namespace renderer
                 {
                     const Textures materials(GL_TEXTURE_2D, 0, bindless ? 0 : raytracing::MATERIAL_TEXTURE_UNITS);
                     const SkyBindings sky(skyactive(), SKY_UNIT, false);
+                    if(emitters && importance.leaves)
+                    {
+                        if(!bindless) raytracing::bindreflectionmaterials();
+                        importance.buildemitters(bindless);
+                    }
+                    const bool atmosphere = distribution && gienvimportance && !ptgivalidate &&
+                                            importance.buildsky(key.atmosphere, key.skyrotation, sky, raw);
+                    raw.bind();
                     trace->set();
                     const GLuint program = trace->program;
                     raytracing::bindscene(glGetUniformLocation_(program, "rtSceneBase"));
@@ -561,20 +820,35 @@ namespace renderer
                     LOCALPARAMI(giSettings, updatesamples, ptgibounces);
                     LOCALPARAMI(giSunSlot, storage.sunactive ? storage.sunslot : -1);
                     LOCALPARAMI(physicalLightCounts, storage.staticcount, ptgistatic ? 0 : storage.dynamiccount);
-                    glUniform1ui_(glGetUniformLocation_(program, "giSampleBase"), nextsample);
-                    nextsample += uint(updatesamples);
+                    glUniform1ui_(glGetUniformLocation_(program, "giSampleBase"), comparison ? 0u : nextsample);
+                    if(!comparison) nextsample += uint(updatesamples);
+                    if(comparison) LOCALPARAMI(giProfile, ptgiprofile);
                     LOCALPARAMI(giStatic, ptgistatic);
                     LOCALPARAMI(giEstimator, ptgiestimator);
+                    LOCALPARAMI(giEnvironmentImportance, gienvimportance);
+                    LOCALPARAMI(giAtmosphereDistribution, atmosphere);
+                    if(distribution)
+                        glUniform2ui_(glGetUniformLocation_(program, "giEmitterLayout"),
+                                      emitters && importance.leaves ? importance.uploaded : 0u, importance.leaves);
                     if(debugtrace)
                     {
                         LOCALPARAMI(giDebug, display);
                         LOCALPARAMI(giDebugBounce, ptgidebugbounce);
                         LOCALPARAMI(giDebugSource, ptgidebugsource);
+                        LOCALPARAMF(giDebugWorldSize, float(worldsize));
                         LOCALPARAMI(giValidation, ptgivalidate);
                     }
                     if(stats) LOCALPARAMI(giStatsAccumulate, usehistory);
-                    sky.bind();
-                    draw(profiling::GI_TRACE);
+                    sky.bind(gienvimportance != 0);
+                    if(progressive && accept && profiling::renderprofiler && profiling::recordingframe && !drawtex)
+                    {
+                        lastprofileframe = profiling::recordingframe;
+                        if(!firstprofileframe) firstprofileframe = lastprofileframe;
+                        ++profilesubmitted;
+                    }
+                    const profiling::Pass tracepass = comparison ? profiling::Pass(profiling::GI_PROFILE_FULL + ptgiprofile - 1) :
+                                                     accept ? profiling::GI_TRACE : profiling::GI_PREVIEW_TRACE;
+                    draw(tracepass);
                 }
 
                 GLuint signal = raw.texture;
@@ -649,12 +923,19 @@ namespace renderer
             ICOMMAND(ptgireport, "", (),
             {
                 const uint64_t bytes = raw.bytes() + history[0].bytes() + history[1].bytes() + diagnostic.bytes() + upsampled.bytes() +
-                                       composed.bytes() + (statsbuffer ? STATS_WORDS*sizeof(uint) : 0);
+                                       composed.bytes() + importance.capacity + importance.skybuild.bytes();
                 const char *reportstatus = !ptgi ? "disabled" : !lighting ? "requires lighting 1" :
                                            !physical() ? "waiting for Physical lighting in the main view" : status;
                 conoutf("PTGI %s, trace %d x %d, depth limit %d, nominal spp %u, %" PRIu64 " bytes",
                         reportstatus, raw.width, raw.height, ptgibounces, nominalcount, bytes);
                 conoutf("PTGI last reset #%u: %s", resetcount, lastreset);
+                if(profilesubmitted)
+                    conoutf("PTGI accumulated trace GPU time %.3f ms (%u of %u profiled updates resolved)",
+                            profilemillis, profilecompleted, profilesubmitted);
+                conoutf("PTGI emissive candidates %u surfaces, %u triangles, %u in active table. GI distribution buffers %" PRIu64 " bytes.",
+                        importance.surfaces, uint(importance.candidates.size()),
+                        giemissiveimportance && importance.leaves ? importance.uploaded : 0u,
+                        uint64_t(importance.capacity + importance.skybuild.bytes()));
                 if(ptgitemporal && !ptgistatic && !ptgivalidate) conoutf("PTGI temporal history limit %d frames", ptgitemporalframes);
                 if(!statssubmitted)
                 {
@@ -665,7 +946,7 @@ namespace renderer
                 GLint previousbuffer;
                 glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previousbuffer);
                 glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
-                glBindBuffer_(GL_COPY_READ_BUFFER, statsbuffer);
+                glBindBuffer_(GL_COPY_READ_BUFFER, importance.buffer);
                 uint counters[STATS_WORDS];
                 glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, sizeof(counters), counters);
                 glBindBuffer_(GL_COPY_READ_BUFFER, previousbuffer);
@@ -676,6 +957,16 @@ namespace renderer
                         ", mean path length %.2f (max %u), mean eligible spp %.2f",
                         work[0], work[1], work[2], work[3], double(work[4])/max(uint64_t(1), work[1]), counters[10],
                         double(accumulated)/max(uint64_t(1), work[0]));
+                uint64_t sampling[6];
+                loopi(6) sampling[i] = (uint64_t(counters[20 + i]) << 32) | counters[14 + i];
+                loopi(2)
+                {
+                    const uint64_t samples = sampling[3*i];
+                    const uint64_t visible = sampling[3*i + 1];
+                    const uint64_t queries = sampling[3*i + 2];
+                    conoutf("PTGI %s samples %" PRIu64 ", visible %" PRIu64 ", occluded %" PRIu64 ", AnyHit %" PRIu64,
+                            i == 0 ? "environment" : "emissive", samples, visible, queries - visible, queries);
+                }
                 if(ptgitemporal && !ptgistatic && !ptgivalidate)
                     conoutf("PTGI reused history at %u of %" PRIu64 " eligible pixels", counters[13], work[0]);
             });

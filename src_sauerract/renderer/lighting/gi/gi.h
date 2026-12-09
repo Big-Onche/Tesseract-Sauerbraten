@@ -17,6 +17,8 @@ namespace renderer
             };
 
             bool enabled();
+            bool environmentimportance();
+            void recordtraceprofile(unsigned int frame, double milliseconds);
             void request(bool physical);
             void cleanup();
             Result render(const OpaqueInputs &inputs, int samples);

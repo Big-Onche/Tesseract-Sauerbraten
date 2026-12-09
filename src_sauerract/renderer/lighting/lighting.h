@@ -135,12 +135,13 @@ namespace renderer
         unsigned int skytexture();
         bool skyactive();
         unsigned int skyatmosphererevision();
+        unsigned int skysourcerevision();
 
         struct SkyBindings
         {
             explicit SkyBindings(bool enabled, int textureunit, bool diagnostics);
             ~SkyBindings();
-            void bind() const;
+            void bind(bool giimportance = false) const;
             SkyBindings(const SkyBindings &) = delete;
             SkyBindings &operator=(const SkyBindings &) = delete;
 
