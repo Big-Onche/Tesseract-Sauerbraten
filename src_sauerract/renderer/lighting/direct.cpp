@@ -517,7 +517,7 @@ namespace renderer
                 if(baked && layout.indirect && (!fullbrightview || baking::lightmapsignaldebug))
                 {
                     const int mode = baking::lightmapsignaldebug || baked == 10 ? -2 : -1;
-                    indirect = { baking::renderlightmapbakesignal(inputs.depth, samplecount != 0, baked), mode };
+                    indirect = { baking::renderlightmapbakesignal(inputs.depth, inputs.normal, samplecount != 0, baked), mode };
                 }
                 else if(!baked)
                 {

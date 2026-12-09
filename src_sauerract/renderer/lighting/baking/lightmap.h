@@ -56,7 +56,7 @@ namespace renderer
 
             struct LightmapReceiver
             {
-                vec position, positionerror, geometric, shading;
+                vec position, positionerror, geometric, shading, sampling;
                 vec2 materialuv;
                 float tangenthandedness;
                 vec tangent;
@@ -102,7 +102,7 @@ namespace renderer
             void drawlightmapdebug(int width, int height);
             int lightmapbakesignalmode();
             extern int lightmapsignaldebug;
-            GLuint renderlightmapbakesignal(GLuint depth, bool multisampled, int display);
+            GLuint renderlightmapbakesignal(GLuint depth, GLuint normal, bool multisampled, int display);
             int drawlightmapbakehud(int width, int height, float scale);
 
             enum BakeSignal : int { SKY_BAKE, INDIRECT_BAKE };

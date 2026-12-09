@@ -39,7 +39,7 @@ namespace renderer::lighting::baking
         using Pixel = std::array<uint, 4>;
         struct Receiver
         {
-            vec4 position, error, geometric, shading;
+            vec4 position, error, geometric, sampling;
             Pixel id;
         };
         struct Moments
@@ -455,8 +455,9 @@ namespace renderer::lighting::baking
                         const size_t texelid = chart.firsttexel + index - base;
                         const LightmapTexel &texel = layout.texels[texelid];
                         const LightmapReceiver receiver = lightmapreceiver(layout.triangles[texel.triangle], texel.triangle, texel.weights);
+                        // Only covered texels enter the trace batch. Padding copies the finished history during publication.
                         receivers.push_back({ { vec4(receiver.position, 0), vec4(receiver.positionerror, 0), vec4(receiver.geometric, 0),
-                                              vec4(receiver.shading, 0), { texel.seed, chart.surface, 0, 0 } }, {} });
+                                              vec4(receiver.sampling, 0), { texel.seed, chart.surface, 0, 0 } }, {} });
                     }
                 }
                 if(end >= first + count) break;
@@ -743,6 +744,7 @@ namespace renderer::lighting::baking
                                 receiver.position.x, receiver.position.y, receiver.position.z,
                                 receiver.geometric.x, receiver.geometric.y, receiver.geometric.z,
                                 receiver.shading.x, receiver.shading.y, receiver.shading.z);
+                        conoutf("Sampling normal %.6g %.6g %.6g", receiver.sampling.x, receiver.sampling.y, receiver.sampling.z);
                         return;
                     }
                 }
@@ -1166,7 +1168,8 @@ namespace renderer::lighting::baking
 
     bool lightmapbakepreviewactive()
     {
-        return lightmapbakepreview && physical() && (sky.bakestate == RUNNING || gi.bakestate == RUNNING);
+        // Published atlases remain usable after the bake stops scheduling work.
+        return lightmapbakepreview && (sky.lastpublish || gi.lastpublish);
     }
 
     bool lightmapbakewatching(BakeSignal signal)

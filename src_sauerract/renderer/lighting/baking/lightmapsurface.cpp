@@ -4,35 +4,47 @@
 
 namespace renderer::lighting::baking
 {
-    namespace
+    vec unpackworlddirection(const bvec4 &packed)
     {
-        bvec4 authoredframe(bvec4 frame)
+        // Match the normalized GL_BYTE vertex attributes in renderva and the world shaders.
+        vec direction;
+        loopi(3)
         {
-            frame.flip();
-            return frame;
+            const int component = packed.v[i];
+            direction[i] = max((component < 128 ? component : component - 256)/127.0f, -1.0f);
         }
+        return direction;
     }
 
     LightmapReceiver lightmapreceiver(const LightmapTriangle &triangle, uint id, const vec2 &weights)
     {
         const vertex *vertices = triangle.array->vdata;
         const vertex &a = vertices[triangle.index[0]], &b = vertices[triangle.index[1]], &c = vertices[triangle.index[2]];
-        const float u = weights.x, v = weights.y, w = max(0.0f, (1.0f - u) - v);
-        const vec ab = vec(b.pos).sub(a.pos), ac = vec(c.pos).sub(a.pos);
+        const double u = clamp(double(weights.x), 0.0, 1.0), v = clamp(double(weights.y), 0.0, 1.0 - u), w = 1.0 - u - v;
+        double ab[3], ac[3];
         LightmapReceiver receiver;
-        receiver.position = vec(a.pos).add(vec(ab).mul(u).add(vec(ac).mul(v)));
-        receiver.positionerror = vec(a.pos).abs().add(vec(ab).abs().mul(u)).add(vec(ac).abs().mul(v)).mul(8*FLT_EPSILON);
-        receiver.geometric = vec().cross(ab, ac).safenormalize();
-        const vec an = authoredframe(a.norm).tonormal(), bn = authoredframe(b.norm).tonormal(), cn = authoredframe(c.norm).tonormal();
-        receiver.shading = vec(an).mul(w).add(vec(bn).mul(u)).add(vec(cn).mul(v)).safenormalize();
-        // Use the authored visible side for the ray offset and hemisphere.
-        const vec authored = vec(an).add(bn).add(cn);
-        if(authored.dot(receiver.geometric) < 0) receiver.geometric.neg();
-        if(receiver.shading.dot(receiver.geometric) <= 0) receiver.shading = receiver.geometric;
-        receiver.materialuv = vec2(a.tc.x*w + b.tc.x*u + c.tc.x*v, a.tc.y*w + b.tc.y*u + c.tc.y*v);
-        const bvec4 ta = authoredframe(a.tangent), tb = authoredframe(b.tangent), tc = authoredframe(c.tangent);
-        receiver.tangent = ta.tonormal().mul(w).add(tb.tonormal().mul(u)).add(tc.tonormal().mul(v)).project(receiver.shading).safenormalize();
-        receiver.tangenthandedness = ta.w*w + tb.w*u + tc.w*v < 127.5f ? -1.0f : 1.0f;
+        loopi(3)
+        {
+            ab[i] = double(b.pos[i]) - a.pos[i];
+            ac[i] = double(c.pos[i]) - a.pos[i];
+            const double du = ab[i]*u, dv = ac[i]*v;
+            const double position = double(a.pos[i]) + (du + dv);
+            receiver.position[i] = float(position);
+            // Bound reconstruction and float storage error. The shared GPU offset also accounts for traversal arithmetic.
+            receiver.positionerror[i] = float(fabs(double(receiver.position[i]) - position) +
+                                              4*DBL_EPSILON*(fabs(double(a.pos[i])) + fabs(du) + fabs(dv)));
+        }
+        receiver.geometric = vec(float(ab[1]*ac[2] - ab[2]*ac[1]), float(ab[2]*ac[0] - ab[0]*ac[2]),
+                                 float(ab[0]*ac[1] - ab[1]*ac[0])).safenormalize();
+        const vec an = unpackworlddirection(a.norm), bn = unpackworlddirection(b.norm), cn = unpackworlddirection(c.norm);
+        receiver.shading = vec(an).mul(float(w)).add(vec(bn).mul(float(u))).add(vec(cn).mul(float(v))).safenormalize();
+        // Keep the interpolated normal available for inspection even if the frame is unusable for transport.
+        receiver.sampling = receiver.shading.dot(receiver.geometric) > 0.0f ? receiver.shading : receiver.geometric;
+        receiver.materialuv = vec2(float(a.tc.x*w + b.tc.x*u + c.tc.x*v), float(a.tc.y*w + b.tc.y*u + c.tc.y*v));
+        receiver.tangent = unpackworlddirection(a.tangent).mul(float(w)).add(unpackworlddirection(b.tangent).mul(float(u)))
+                               .add(unpackworlddirection(c.tangent).mul(float(v))).project(receiver.shading).safenormalize();
+        const int ta = a.tangent.w < 128 ? 1 : -1, tb = b.tangent.w < 128 ? 1 : -1, tc = c.tangent.w < 128 ? 1 : -1;
+        receiver.tangenthandedness = ta*w + tb*u + tc*v < 0 ? -1.0f : 1.0f;
         receiver.triangle = id;
         receiver.texture = triangle.texture;
         receiver.layertexture = triangle.layertexture;

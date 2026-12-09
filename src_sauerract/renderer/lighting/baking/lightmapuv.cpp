@@ -239,12 +239,176 @@ namespace renderer::lighting::baking
         return projection;
     }
 
+    static void unfoldlightmaps(LightmapLayout &layout)
+    {
+        using EdgeKey = std::tuple<ushort, ushort, GridVertex, GridVertex>;
+        struct Edge
+        {
+            int64_t first, last;
+            uint triangle;
+            int corner;
+            bool high;
+        };
+        struct Strip
+        {
+            std::vector<uint> triangles;
+            vec normal, across, along;
+            GridVertex axis = {};
+            double low = 0, high = 0;
+            uint neighbor[2] = { ~0u, ~0u };
+        };
+        std::map<EdgeKey, std::vector<Edge>> edges;
+        std::vector<Strip> strips(layout.triangles.size());
+        std::vector<uint> parents(layout.triangles.size());
+        std::iota(parents.begin(), parents.end(), 0u);
+        for(uint id = 0; id < layout.triangles.size(); ++id)
+        {
+            const LightmapTriangle &triangle = layout.triangles[id];
+            GridVertex points[3];
+            PlaneKey plane;
+            if(!authoredplane(triangle, points, plane)) continue;
+            Strip &strip = strips[triangle.surface];
+            strip.triangles.push_back(id);
+            if(id == triangle.surface) strip.normal = vec(float(plane[0]), float(plane[1]), float(plane[2])).normalize();
+            loopi(3)
+            {
+                const GridVertex &a = points[i], &b = points[(i + 1)%3];
+                GridVertex direction = difference(b, a);
+                primitive(direction);
+                const int axis = direction[0] ? 0 : direction[1] ? 1 : 2;
+                const bool high = direction[axis] > 0;
+                if(!high) for(int64_t &value : direction) value = -value;
+                edges[{ triangle.texture, triangle.layertexture, direction, cross(direction, a) }].push_back(
+                    { min(a[axis], b[axis]), max(a[axis], b[axis]), id, i, high });
+            }
+        }
+
+        auto normalat = [&](const Edge &edge, int axis, int64_t offset)
+        {
+            const LightmapTriangle &triangle = layout.triangles[edge.triangle];
+            const vertex *vertices = triangle.array->vdata;
+            const vertex &a = vertices[triangle.index[edge.corner]], &b = vertices[triangle.index[(edge.corner + 1)%3]];
+            const float fraction = float((offset*0.125 - a.pos[axis])/(double(b.pos[axis]) - a.pos[axis]));
+            return vec().lerp(unpackworlddirection(a.norm), unpackworlddirection(b.norm), fraction).safenormalize();
+        };
+        auto smoothedge = [&](const Edge &a, const Edge &b, int axis, int64_t first, int64_t last)
+        {
+            return normalat(a, axis, first).dot(normalat(b, axis, first)) >= 0.999f &&
+                   normalat(a, axis, last).dot(normalat(b, axis, last)) >= 0.999f;
+        };
+        auto bounds = [&](const Strip &strip, const vec &across)
+        {
+            double low = 1e30, high = -1e30;
+            for(uint id : strip.triangles)
+            {
+                const LightmapTriangle &triangle = layout.triangles[id];
+                for(uint index : triangle.index)
+                {
+                    const double x = dot(triangle.array->vdata[index].pos, across);
+                    low = min(low, x);
+                    high = max(high, x);
+                }
+            }
+            return std::pair<double, double>(low, high);
+        };
+        for(auto &[key, segments] : edges)
+        {
+            std::sort(segments.begin(), segments.end(), [](const Edge &a, const Edge &b)
+            {
+                return std::tie(a.first, a.last, a.triangle) < std::tie(b.first, b.last, b.triangle);
+            });
+            const GridVertex &axis = std::get<2>(key);
+            const vec along = vec(float(axis[0]), float(axis[1]), float(axis[2])).normalize();
+            const int dim = axis[0] ? 0 : axis[1] ? 1 : 2;
+            for(size_t i = 0; i < segments.size(); ++i)
+            {
+                const Edge &a = segments[i];
+                const uint left = layout.triangles[a.triangle].surface;
+                Strip &first = strips[left];
+                if(first.neighbor[a.high] != ~0u || (first.axis != GridVertex{} && first.axis != axis)) continue;
+                for(size_t j = i + 1; j < segments.size() && segments[j].first < a.last; ++j)
+                {
+                    const Edge &b = segments[j];
+                    const uint right = layout.triangles[b.triangle].surface;
+                    Strip &second = strips[right];
+                    if(a.high == b.high || component(parents, left) == component(parents, right) || second.neighbor[b.high] != ~0u ||
+                       (second.axis != GridVertex{} && second.axis != axis) || first.normal.dot(second.normal) < 0.70710678f) continue;
+                    // Opposite edge directions plus matching endpoint normals preserve authored smoothing breaks and T-junctions.
+                    if(!smoothedge(a, b, dim, b.first, min(a.last, b.last))) continue;
+
+                    const vec firstacross = vec().cross(along, first.normal).normalize();
+                    const vec secondacross = vec().cross(along, second.normal).normalize();
+                    const auto rangea = first.axis == axis ? std::make_pair(first.low, first.high) : bounds(first, firstacross);
+                    const auto rangeb = second.axis == axis ? std::make_pair(second.low, second.high) : bounds(second, secondacross);
+                    const LightmapTriangle &triangle = layout.triangles[a.triangle];
+                    const vec &point = triangle.array->vdata[triangle.index[a.corner]].pos;
+                    // Each strip occupies its own interval in the unfolded chart, so projections cannot overlap at a fold.
+                    constexpr double tolerance = 1e-4;
+                    if(fabs(dot(point, firstacross) - (a.high ? rangea.second : rangea.first)) > tolerance ||
+                       fabs(dot(point, secondacross) - (b.high ? rangeb.second : rangeb.first)) > tolerance) continue;
+                    bool smooth = true;
+                    for(const Edge &edge : segments)
+                    {
+                        if(layout.triangles[edge.triangle].surface != left || edge.high != a.high) continue;
+                        for(const Edge &other : segments)
+                        {
+                            if(other.first >= edge.last) break;
+                            if(other.last <= edge.first || other.high != b.high || layout.triangles[other.triangle].surface != right) continue;
+                            if(!smoothedge(edge, other, dim, max(edge.first, other.first), min(edge.last, other.last)))
+                            {
+                                smooth = false;
+                                break;
+                            }
+                        }
+                        if(!smooth) break;
+                    }
+                    if(!smooth) continue;
+                    first.neighbor[a.high] = right;
+                    second.neighbor[b.high] = left;
+                    first.axis = second.axis = axis;
+                    first.along = second.along = along;
+                    first.across = firstacross;
+                    second.across = secondacross;
+                    std::tie(first.low, first.high) = rangea;
+                    std::tie(second.low, second.high) = rangeb;
+                    parents[component(parents, right)] = component(parents, left);
+                    break;
+                }
+            }
+        }
+
+        for(uint root = 0; root < strips.size(); ++root)
+        {
+            if(strips[root].neighbor[0] != ~0u || strips[root].neighbor[1] == ~0u) continue;
+            double start = 0;
+            for(uint current = root; current != ~0u; current = strips[current].neighbor[1])
+            {
+                const Strip &strip = strips[current];
+                const double width = strip.high - strip.low;
+                for(uint id : strip.triangles)
+                {
+                    LightmapTriangle &triangle = layout.triangles[id];
+                    LightmapPolygon &projection = layout.projections[id];
+                    triangle.surface = root;
+                    loopi(3)
+                    {
+                        const vec &point = triangle.array->vdata[triangle.index[i]].pos;
+                        const double x = clamp(dot(point, strip.across) - strip.low, 0.0, width);
+                        projection.points[i] = { (start + x)/layout.density, dot(point, strip.along)/layout.density };
+                    }
+                }
+                start += width;
+            }
+        }
+    }
+
     void projectlightmaps(LightmapLayout &layout)
     {
         LightmapProfile timer(profiling::LIGHTMAP_UV);
         joinsurfaces(layout);
         layout.projections.reserve(layout.triangles.size());
         for(uint id = 0; id < layout.triangles.size(); ++id) layout.projections.push_back(lightmapprojection(layout, id));
+        unfoldlightmaps(layout);
         constexpr int overlap = 1;
         const int limit = min(128, layout.size - 2*layout.padding) - 2*overlap;
         using TileKey = std::tuple<uint, int, int>;

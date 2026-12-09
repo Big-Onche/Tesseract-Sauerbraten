@@ -22,6 +22,7 @@ namespace renderer::lighting::baking
     vec2 lightmapweights(const LightmapPolygon &triangle, const LightmapPoint &point, bool clampweights = true);
     LightmapPoint lightmapgridpoint(const LightmapPolygon &triangle, const vec2 &weights);
     vec2 lightmapbaseweights(const LightmapTriangle &triangle, const vec &basepos);
+    vec unpackworlddirection(const bvec4 &packed);
     void projectlightmaps(LightmapLayout &layout);
     void packlightmaps(LightmapLayout &layout);
     void rasterlightmaps(LightmapLayout &layout);

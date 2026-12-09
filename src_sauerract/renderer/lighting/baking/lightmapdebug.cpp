@@ -9,7 +9,7 @@
 
 namespace renderer::lighting::baking
 {
-    VARF(lightmapsignaldebug, 0, 0, 10, cleanuplightmapdebug());
+    VARF(lightmapsignaldebug, 0, 0, 14, cleanuplightmapdebug());
     VAR(lightmapnearest, 0, 0, 1);
     FVARP(skybakeintensity, 0.0f, 1.0f, 16.0f);
     FVARP(gibakeintensity, 0.0f, 1.0f, 16.0f);
@@ -103,14 +103,19 @@ namespace renderer::lighting::baking
                 if(chart.page != page) continue;
                 lightmapdilation(layout, chart, dilation);
                 std::vector<vec> values;
-                if(mode == 5 || mode == 6)
+                if(mode == 5 || mode == 11 || mode == 12 || mode == 14)
                 {
                     values.reserve(chart.texels);
                     for(size_t i = 0; i < chart.texels; ++i)
                     {
                         const LightmapTexel &texel = layout.texels[chart.firsttexel + i];
                         const LightmapReceiver receiver = lightmapreceiver(layout.triangles[texel.triangle], texel.triangle, texel.weights);
-                        values.push_back(mode == 5 ? vec(receiver.position).mul(scale) : vec(receiver.geometric).mul(0.5f).add(0.5f));
+                        if(mode == 5) values.push_back(vec(receiver.position).mul(scale));
+                        else
+                        {
+                            const vec &normal = mode == 11 ? receiver.shading : receiver.sampling;
+                            values.push_back(vec(normal).mul(0.5f).add(0.5f));
+                        }
                     }
                 }
                 for(size_t i = 0; i < dilation.size(); ++i)
@@ -178,7 +183,7 @@ namespace renderer::lighting::baking
                         if(chart.page != page)
                         {
                             gle::end();
-                            const bool synthetic = diagnostic != 0 && diagnostic != 8;
+                            const bool synthetic = diagnostic != 0 && diagnostic != 6 && diagnostic != 8 && diagnostic != 13;
                             const GLuint data = synthetic ? diagnostictexture(layout, chart.page, diagnostic) : sky;
                             glBindTexture(GL_TEXTURE_2D, data);
                             glActiveTexture_(GL_TEXTURE1);
@@ -190,7 +195,13 @@ namespace renderer::lighting::baking
                             page = chart.page;
                         }
                     }
-                    const vec color = colorvalue(chartcolor(lightmapdebug == 3 || diagnostic == 10 ? chart.page : id));
+                    vec color = colorvalue(chartcolor(lightmapdebug == 3 || diagnostic == 10 ? chart.page : id));
+                    if(diagnostic == 6)
+                    {
+                        const vertex *v = triangle.array->vdata;
+                        color.cross(v[triangle.index[0]].pos, v[triangle.index[1]].pos, v[triangle.index[2]].pos)
+                            .safenormalize().mul(0.5f).add(0.5f);
+                    }
                     const float scale = 1.0f/layout.size;
                     const vec4 bounds((chart.atlas.x + 0.5f)*scale, (chart.atlas.y + 0.5f)*scale,
                                       (chart.atlas.x + chart.atlas.w - 0.5f)*scale, (chart.atlas.y + chart.atlas.h - 0.5f)*scale);
@@ -370,7 +381,7 @@ namespace renderer::lighting::baking
         return lightmapsignaldebug || lightmapbakepreviewactive() ? 3 : 0;
     }
 
-    GLuint renderlightmapbakesignal(GLuint depth, bool multisampled, int display)
+    GLuint renderlightmapbakesignal(GLuint depth, GLuint normal, bool multisampled, int display)
     {
         const LightmapLayout &layout = lightmaplayout();
         if(!depth || layout.charts.empty()) return 0;
@@ -405,17 +416,20 @@ namespace renderer::lighting::baking
 
         const GLenum depthtarget = multisampled ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
         const GLenum depthbinding = multisampled ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE;
-        const GLenum targets[] = { GL_TEXTURE_2D, GL_TEXTURE_2D, depthtarget };
-        const GLenum bindings[] = { GL_TEXTURE_BINDING_2D, GL_TEXTURE_BINDING_2D, depthbinding };
-        GLint textures[3], samplers[3];
-        loopi(3)
+        const GLenum targets[] = { GL_TEXTURE_2D, GL_TEXTURE_2D, depthtarget, depthtarget };
+        const GLenum bindings[] = { GL_TEXTURE_BINDING_2D, GL_TEXTURE_BINDING_2D, depthbinding, depthbinding };
+        GLint textures[4], samplers[4];
+        loopi(4)
         {
             glActiveTexture_(GL_TEXTURE0 + i);
             glGetIntegerv(bindings[i], &textures[i]);
             glGetIntegeri_v_(GL_SAMPLER_BINDING, i, &samplers[i]);
             glBindSampler_(i, 0);
         }
+        glActiveTexture_(GL_TEXTURE2);
         glBindTexture(depthtarget, depth);
+        glActiveTexture_(GL_TEXTURE3);
+        glBindTexture(depthtarget, normal);
         glActiveTexture_(GL_TEXTURE0);
 
         const GLenum tests[] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_BLEND };
@@ -444,7 +458,7 @@ namespace renderer::lighting::baking
         drawworldcharts(layout, true, display, lightmapsignaldebug);
 
         loopi(sizeof(tests)/sizeof(*tests)) if(enabled[i]) glEnable(tests[i]);
-        loopi(3)
+        loopi(4)
         {
             glActiveTexture_(GL_TEXTURE0 + i);
             glBindTexture(targets[i], textures[i]);
