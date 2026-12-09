@@ -59,7 +59,7 @@ namespace renderer::lighting::baking
         for(uint i = 0; i < layout.charts.size(); ++i)
         {
             LightmapChart &chart = layout.charts[i];
-            chart.atlas = { 0, 0, chart.tile.w + 2*layout.padding, chart.tile.h + 2*layout.padding };
+            chart.atlas = { 0, 0, chart.samples.w + 2*layout.padding, chart.samples.h + 2*layout.padding };
             order.push_back(i);
         }
         std::sort(order.begin(), order.end(), [&](uint a, uint b)

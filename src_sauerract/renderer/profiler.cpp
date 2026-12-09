@@ -447,7 +447,7 @@ namespace renderer
                                     frame.count, frame.average, frame.p95, frame.p99);
         });
 
-        void draw(int width, int height, float scale)
+        void draw(int width, int height, float scale, int top)
         {
             refresh();
             const char *title = "\f2SAUERRACT  |  GLOBAL GPU PROFILER";
@@ -472,9 +472,10 @@ namespace renderer
             if(resolution) panelwidth = max(panelwidth, text_widthf(resolution));
             if(lightingresolution) panelwidth = max(panelwidth, text_widthf(lightingresolution));
             const int headerrows = 4 + int(resolution != nullptr) + int(lightingresolution != nullptr);
-            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), height/((rows + headerrows)*step)));
+            const float units = min(scale*0.85f, min(width/(panelwidth + FONTH), (height - top)/((rows + headerrows)*step)));
+            if(units <= 0) return;
             const float x = width/units - panelwidth - FONTH/2.0f;
-            float y = FONTH/2.0f;
+            float y = top/units + FONTH/2.0f;
             pushhudscale(units);
             resethudshader();
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

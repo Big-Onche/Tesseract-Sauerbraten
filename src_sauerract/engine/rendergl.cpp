@@ -3066,7 +3066,11 @@ void gl_drawhud()
     atmosphereDebugView();
     lensFlares::debugview();
     if(!hidehud && !mainmenu && renderer::particles::gpuparticlesprofile) renderer::particles::drawprofile(w, h, conscale);
-    if(!hidehud && !mainmenu && renderer::profiling::renderprofiler) renderer::profiling::draw(w, h, conscale);
+    if(!hidehud && !mainmenu)
+    {
+        const int bakeHUDHeight = renderer::lighting::baking::drawlightmapbakehud(w, h, conscale);
+        if(renderer::profiling::renderprofiler) renderer::profiling::draw(w, h, conscale, bakeHUDHeight);
+    }
 
     glDisable(GL_BLEND);
 

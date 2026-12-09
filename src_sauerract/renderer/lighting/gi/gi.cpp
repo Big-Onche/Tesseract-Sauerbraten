@@ -158,16 +158,18 @@ namespace renderer
                 struct DrawState
                 {
                     GLint fbo, viewport[4], active;
-                    static constexpr GLenum tests[] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_BLEND, GL_SCISSOR_TEST };
+                    static constexpr GLenum tests[] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_BLEND, GL_SCISSOR_TEST,
+                                                         GL_CULL_FACE, GL_RASTERIZER_DISCARD };
                     GLboolean enabled[sizeof(tests)/sizeof(*tests)];
+                    const int count;
 
-                    DrawState()
+                    explicit DrawState(bool bake = false) : count(bake ? sizeof(tests)/sizeof(*tests) : 4)
                     {
                         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
                         glGetIntegerv(GL_VIEWPORT, viewport);
                         glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
                         glActiveTexture_(GL_TEXTURE0);
-                        loopi(sizeof(tests)/sizeof(*tests))
+                        loopi(count)
                         {
                             enabled[i] = glIsEnabled(tests[i]);
                             if(enabled[i]) glDisable(tests[i]);
@@ -176,7 +178,7 @@ namespace renderer
 
                     ~DrawState()
                     {
-                        loopi(sizeof(tests)/sizeof(*tests)) if(enabled[i]) glEnable(tests[i]);
+                        loopi(count) if(enabled[i]) glEnable(tests[i]);
                         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, fbo);
                         glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
                         glActiveTexture_(active);
@@ -284,7 +286,7 @@ namespace renderer
                 GLuint varianceseed, lastspatialfbo;
                 HistoryKey previous;
                 matrix4 previousprojection;
-                bool historyvalid, statssubmitted, shaderaliases, diagnosticshaders;
+                bool historyvalid, statssubmitted, shaderaliases, bakealiases, diagnosticshaders;
                 int historyindex;
                 uint nextsample, nominalcount, paritysamples[2], resetcount;
                 uint firstprofileframe, lastprofileframe, profilesubmitted, traceprofilecompleted, accumulateprofilecompleted;
@@ -701,8 +703,28 @@ namespace renderer
 
                 bool loadaliases()
                 {
-                    if(!shaderaliases) shaderaliases = execfile(shaderfile);
+                    if(!shaderaliases)
+                    {
+                        const int flags = identflags;
+                        identflags &= ~IDF_PERSIST;
+                        shaderaliases = execfile(shaderfile);
+                        identflags = flags;
+                    }
                     return shaderaliases;
+                }
+
+                bool loadbakealiases()
+                {
+                    if(!loadaliases()) return false;
+                    if(bakealiases) return true;
+
+                    // Older builds saved these aliases in config.cfg, including the old SSBO layout.
+                    const int flags = identflags;
+                    identflags &= ~IDF_PERSIST;
+                    alias("lightmapbakeshaderabi", "");
+                    const bool loaded = execfile("sauerract/config/glsl/lighting/baking/skybake.cfg");
+                    identflags = flags;
+                    return bakealiases = loaded && !strcmp(getalias("lightmapbakeshaderabi"), "3");
                 }
 
                 void inspectpixel(int x, int y)
@@ -854,7 +876,7 @@ namespace renderer
                 cleanuprealtime();
                 worlddebug.cleanup();
                 bakeimportance.cleanup();
-                shaderaliases = false;
+                shaderaliases = bakealiases = false;
             }
 
             void worlddebugchanged()
@@ -896,7 +918,7 @@ namespace renderer
                 const bool emitters = indirect && gibakeemissiveimportance;
                 const bool atmosphere = usesky && key.atmosphere && environment;
                 const bool distribution = (atmosphere || emitters) && bindings > STATS_BINDING && blocks >= baseblocks + 1 + int(bindless);
-                if(!loadaliases() || (!*getalias("skybaketraceshader") && !execfile("sauerract/config/glsl/lighting/baking/skybake.cfg")))
+                if(!loadbakealiases())
                 {
                     lightmapbakewaiting(signal, "could not load its shader definitions");
                     return;
@@ -914,7 +936,7 @@ namespace renderer
                     return;
                 }
 
-                const DrawState drawstate;
+                const DrawState drawstate(true);
                 const Textures materials(GL_TEXTURE_2D, 0, bindless ? 0 : slots);
                 const Textures scratch(GL_TEXTURE_RECTANGLE, 0, 1);
                 const SceneBindings scene(bindless, distribution, indirect);

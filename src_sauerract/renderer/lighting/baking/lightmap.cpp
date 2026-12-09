@@ -81,7 +81,7 @@ namespace renderer::lighting::baking
                     if(element.layer == LAYER_BOTTOM || element.texture == DEFAULT_SKY) continue;
                     for(uint first = 0; first + 2 < length; first += 3)
                         result.triangles.push_back({ &va, { indices[first], indices[first + 1], indices[first + 2] }, uint(j), first,
-                                                     element.texture, element.layertexture, 0, 0 });
+                                                     element.texture, element.layertexture, 0, 0, 0 });
                 }
             }
         }
@@ -103,7 +103,8 @@ namespace renderer::lighting::baking
             const uint64_t valid = layout.texels.size(), empty = allocated - valid - padding;
             const size_t cpu = sizeof(layout) + layout.triangles.capacity()*sizeof(LightmapTriangle) +
                                layout.charts.capacity()*sizeof(LightmapChart) + layout.texels.capacity()*sizeof(LightmapTexel) +
-                               layout.pages.capacity()*sizeof(LightmapPage);
+                               layout.pages.capacity()*sizeof(LightmapPage) + layout.projections.capacity()*sizeof(LightmapPolygon) +
+                               (layout.trianglecharts.capacity() + layout.charttriangles.capacity())*sizeof(uint);
             const uint64_t gpu = textures*pagearea*8 + lightmapdebugbytes();
             conoutf("Lightmaps: %llu surface triangles, %llu degenerate, %llu charts, %llu pages (%d x %d), %.3g units/texel",
                     (unsigned long long)(layout.triangles.size() - layout.degenerate), (unsigned long long)layout.degenerate,

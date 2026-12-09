@@ -4,26 +4,31 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <set>
+#include <string>
 
 namespace renderer::lighting::baking
 {
+    VARF(lightmapsignaldebug, 0, 0, 10, cleanuplightmapdebug());
+    VAR(lightmapnearest, 0, 0, 1);
+    FVARP(skybakeintensity, 0.0f, 1.0f, 16.0f);
+    FVARP(gibakeintensity, 0.0f, 1.0f, 16.0f);
+
     namespace
     {
-        GLuint preview;
+        GLuint preview, signaltex, signalfbo;
+        int signalwidth, signalheight;
+        std::vector<GLuint> diagnosticpages;
         size_t previewbytes;
         uint64_t failedrevision;
+        std::set<std::string> failedshaders;
 
         bool loaddebugshader(const char *name)
         {
-            const uint64_t revision = lightmaplayout().revision;
-            if(failedrevision == revision) return false;
-            if(!lookupshaderbyname(name) && !execfile("sauerract/config/glsl/lighting/baking/lightmapdebug.cfg"))
-            {
-                failedrevision = revision;
-                return false;
-            }
-            if(setdebugshader(name)) return true;
-            failedrevision = revision;
+            if(failedshaders.count(name)) return false;
+            if((lookupshaderbyname(name) || execfile("sauerract/config/glsl/lighting/baking/lightmapdebug.cfg")) && setdebugshader(name)) return true;
+            failedshaders.insert(name);
+            conoutf(CON_ERROR, "Could not load lightmap debug shader %s.", name);
             return false;
         }
 
@@ -74,7 +79,7 @@ namespace renderer::lighting::baking
                     bvec4 color(72, 218, 145, 255);
                     if(mode >= 7)
                     {
-                        const LightmapReceiver receiver = lightmapreceiver(layout.triangles[chart.triangle], chart.triangle, texel.weights);
+                        const LightmapReceiver receiver = lightmapreceiver(layout.triangles[texel.triangle], texel.triangle, texel.weights);
                         if(mode == 7) color = directioncolor(vec(receiver.position).mul(2.0f/max(worldsize, 1)).sub(1.0f));
                         else color = directioncolor(mode == 8 ? receiver.geometric : receiver.shading);
                     }
@@ -85,46 +90,107 @@ namespace renderer::lighting::baking
             return createlightmaptexture(size, GL_RGBA8, GL_UNSIGNED_BYTE, pixels.data(), false);
         }
 
+        GLuint diagnostictexture(const LightmapLayout &layout, uint page, int mode)
+        {
+            if(diagnosticpages.empty()) diagnosticpages.resize(layout.pages.size());
+            GLuint &texture = diagnosticpages[page];
+            if(texture) return texture;
+            std::vector<vec4> pixels(size_t(layout.size)*layout.size, vec4(0, 0, 0, 0));
+            std::vector<int> dilation;
+            const float scale = 1.0f/max(worldsize, 1);
+            for(const LightmapChart &chart : layout.charts)
+            {
+                if(chart.page != page) continue;
+                lightmapdilation(layout, chart, dilation);
+                std::vector<vec> values;
+                if(mode == 5 || mode == 6)
+                {
+                    values.reserve(chart.texels);
+                    for(size_t i = 0; i < chart.texels; ++i)
+                    {
+                        const LightmapTexel &texel = layout.texels[chart.firsttexel + i];
+                        const LightmapReceiver receiver = lightmapreceiver(layout.triangles[texel.triangle], texel.triangle, texel.weights);
+                        values.push_back(mode == 5 ? vec(receiver.position).mul(scale) : vec(receiver.geometric).mul(0.5f).add(0.5f));
+                    }
+                }
+                for(size_t i = 0; i < dilation.size(); ++i)
+                {
+                    if(dilation[i] < 0) continue;
+                    const int x = int(i%chart.atlas.w), y = int(i/chart.atlas.w);
+                    const LightmapTexel &texel = layout.texels[chart.firsttexel + dilation[i]];
+                    const float mask = x == texel.x && y == texel.y ? 1.0f : 0.5f;
+                    vec color = values.empty() ? vec(1) : values[dilation[i]];
+                    if(mode == 2 || mode == 9)
+                    {
+                        const uint triangle = texel.triangle;
+                        const LightmapPoint grid = { chart.samples.x + x - layout.padding + 0.5,
+                                                     chart.samples.y + y - layout.padding + 0.5 };
+                        const vec2 w = lightmapweights(layout.projections[triangle], grid, false);
+                        const LightmapTriangle &source = layout.triangles[triangle];
+                        const vertex *v = source.array->vdata;
+                        const vec &a = v[source.index[0]].pos;
+                        color = vec(a).add(vec(v[source.index[1]].pos).sub(a).mul(w.x))
+                                      .add(vec(v[source.index[2]].pos).sub(a).mul(w.y)).mul(scale);
+                    }
+                    pixels[size_t(chart.atlas.y + y)*layout.size + chart.atlas.x + x] = vec4(color.mul(mask), mask);
+                }
+            }
+            texture = createlightmaptexture(layout.size, GL_RGBA32F, GL_FLOAT, pixels.data(), true);
+            return texture;
+        }
+
         struct WorldDebug
         {
             const LightmapLayout &layout;
             bool baked;
-            int display;
+            int display, diagnostic;
             uint page = ~0u;
             uint first = 0, end = 0, last = ~0u;
             uint elementfirst = 0, elementend = 0;
             LightmapPolygon lastprojection = {};
             int currentelement = -1, buffered = 0;
 
-            void draw(uint source, const LightmapPolygon &projection, const vec *positions)
+            void draw(uint source, const LightmapPolygon &projection, const vec *positions, bool displaced = false)
             {
                 if(projection.count != 3 || !lightmaparea(projection)) return;
                 const LightmapTriangle &triangle = layout.triangles[source];
                 const vec a = vec(positions[1]).sub(positions[0]), b = vec(positions[2]).sub(positions[0]);
-                for(uint id = triangle.firstchart, end = id + triangle.charts; id < end; ++id)
+                const LightmapTriangle &surface = layout.triangles[triangle.surface];
+                const uint begin = displaced ? surface.firstsurfacechart : triangle.firstchart;
+                const uint count = displaced ? surface.surfacecharts : triangle.charts;
+                const double xmin = min(projection.points[0].x, min(projection.points[1].x, projection.points[2].x));
+                const double xmax = max(projection.points[0].x, max(projection.points[1].x, projection.points[2].x));
+                const double ymin = min(projection.points[0].y, min(projection.points[1].y, projection.points[2].y));
+                const double ymax = max(projection.points[0].y, max(projection.points[1].y, projection.points[2].y));
+                for(uint ref = begin; ref < begin + count; ++ref)
                 {
+                    const uint id = displaced ? ref : layout.trianglecharts[ref];
                     const LightmapChart &chart = layout.charts[id];
+                    if(xmin >= chart.tile.x + chart.tile.w || xmax <= chart.tile.x ||
+                       ymin >= chart.tile.y + chart.tile.h || ymax <= chart.tile.y) continue;
                     const LightmapPolygon polygon = cliplightmap(projection, chart.tile);
                     if(!lightmaparea(polygon)) continue;
                     if(baked)
                     {
-                        const GLuint sky = display == 0 || display == 2 || display == 3 ? bakedtexture(SKY_BAKE, chart.page) : 0;
+                        const GLuint sky = display == 2 || display == 3 ? bakedtexture(SKY_BAKE, chart.page) : 0;
                         const GLuint gi = display == 1 || display == 3 || display == 10 ? bakedtexture(INDIRECT_BAKE, chart.page) : 0;
-                        if(!sky && !gi) continue;
+                        if(!sky && !gi && !diagnostic) continue;
                         if(chart.page != page)
                         {
                             gle::end();
-                            glBindTexture(GL_TEXTURE_2D, sky);
+                            const bool synthetic = diagnostic != 0 && diagnostic != 8;
+                            const GLuint data = synthetic ? diagnostictexture(layout, chart.page, diagnostic) : sky;
+                            glBindTexture(GL_TEXTURE_2D, data);
                             glActiveTexture_(GL_TEXTURE1);
                             glBindTexture(GL_TEXTURE_2D, gi);
                             glActiveTexture_(GL_TEXTURE0);
-                            LOCALPARAMI(giBakeAvailable, sky != 0, gi != 0);
+                            LOCALPARAMI(giBakeAvailable, data != 0, gi != 0);
                             gle::begin(GL_TRIANGLES);
                             buffered = 0;
                             page = chart.page;
                         }
                     }
-                    const vec color = colorvalue(chartcolor(lightmapdebug == 3 ? chart.page : id));
+                    const vec color = colorvalue(chartcolor(lightmapdebug == 3 || diagnostic == 10 ? chart.page : id));
                     const float scale = 1.0f/layout.size;
                     const vec4 bounds((chart.atlas.x + 0.5f)*scale, (chart.atlas.y + 0.5f)*scale,
                                       (chart.atlas.x + chart.atlas.w - 0.5f)*scale, (chart.atlas.y + chart.atlas.h - 0.5f)*scale);
@@ -135,7 +201,7 @@ namespace renderer::lighting::baking
                         gle::attrib(vec(positions[0]).add(vec(a).mul(weights.x)).add(vec(b).mul(weights.y)));
                         gle::attrib(uv.x, uv.y, grid.x, grid.y);
                         if(baked) gle::attrib(bounds);
-                        else gle::attrib(color);
+                        gle::attrib(color);
                     };
                     for(int i = 1; i + 1 < polygon.count; ++i)
                     {
@@ -198,7 +264,7 @@ namespace renderer::lighting::baking
                         if(debug.sharesbase(candidate, element, center, normal, tolerance)) break;
                     if(candidate == debug.elementend) return;
                     debug.last = candidate;
-                    debug.lastprojection = lightmapprojection(debug.layout.triangles[candidate], debug.layout.density);
+                    debug.lastprojection = debug.layout.projections[candidate];
                 }
                 const LightmapTriangle &source = debug.layout.triangles[debug.last];
                 const float distance = max(hmmdistance, 0.0f), blend = min(max(hmmfadedistance, 0.0f), distance);
@@ -212,7 +278,7 @@ namespace renderer::lighting::baking
                     const float fade = blend > 0 ? clamp(range/blend, 0.0f, 1.0f) : float(range >= 0);
                     positions[i] = vec(base).add(vec(vertices[i].offset).mul(fade*hmmglobalscale));
                 }
-                debug.draw(debug.last, projection, positions);
+                debug.draw(debug.last, projection, positions, true);
             }
 
             void region()
@@ -227,96 +293,202 @@ namespace renderer::lighting::baking
                     const LightmapTriangle &triangle = layout.triangles[id];
                     const vertex *vertices = array->vdata;
                     const vec positions[] = { vertices[triangle.index[0]].pos, vertices[triangle.index[1]].pos, vertices[triangle.index[2]].pos };
-                    draw(id, lightmapprojection(triangle, layout.density), positions);
+                    draw(id, layout.projections[id], positions);
                 }
             }
         };
+        void drawworldcharts(const LightmapLayout &layout, bool baked, int display, int diagnostic = 0)
+        {
+            gle::defvertex();
+            gle::deftexcoord0(4);
+            gle::defcolor(baked ? 4 : 3);
+            if(baked) gle::deftexcoord1(3);
+            gle::begin(GL_TRIANGLES);
+            WorldDebug debug = { layout, baked, display, diagnostic };
+            while(debug.first < layout.triangles.size())
+            {
+                const vtxarray *array = layout.triangles[debug.first].array;
+                debug.end = debug.first + 1;
+                while(debug.end < layout.triangles.size() && layout.triangles[debug.end].array == array) ++debug.end;
+                debug.region();
+                debug.first = debug.end;
+            }
+            gle::end();
+        }
+
+        bool setupsignal()
+        {
+            if(signaltex && signalwidth == vieww && signalheight == viewh) return true;
+            if(!signaltex) glGenTextures(1, &signaltex);
+            if(!signalfbo) glGenFramebuffers_(1, &signalfbo);
+            GLint texture, unpack;
+            glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &texture);
+            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
+            glBindBuffer_(GL_PIXEL_UNPACK_BUFFER, 0);
+            glBindTexture(GL_TEXTURE_RECTANGLE, signaltex);
+            glTexImage2D(GL_TEXTURE_RECTANGLE, 0, GL_RGBA16F, vieww, viewh, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+            glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glBindTexture(GL_TEXTURE_RECTANGLE, texture);
+            glBindBuffer_(GL_PIXEL_UNPACK_BUFFER, unpack);
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, signalfbo);
+            glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, signaltex, 0);
+            if(glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+            signalwidth = vieww;
+            signalheight = viewh;
+            return true;
+        }
+
     }
 
     void cleanuplightmapdebug()
     {
         if(preview) glDeleteTextures(1, &preview);
-        preview = 0;
+        if(signaltex) glDeleteTextures(1, &signaltex);
+        if(signalfbo) glDeleteFramebuffers_(1, &signalfbo);
+        preview = signaltex = signalfbo = 0;
+        for(GLuint texture : diagnosticpages) if(texture) glDeleteTextures(1, &texture);
+        diagnosticpages.clear();
+        signalwidth = signalheight = 0;
         previewbytes = 0;
         failedrevision = 0;
+        failedshaders.clear();
     }
 
     size_t lightmapdebugbytes()
     {
-        return previewbytes;
+        size_t bytes = previewbytes;
+        for(GLuint texture : diagnosticpages) if(texture) bytes += size_t(lightmaplayout().size)*lightmaplayout().size*16;
+        return bytes;
+    }
+
+    int lightmapbakesignalmode()
+    {
+        if(drawtex) return 0;
+        if((gibakedebug >= 1 && gibakedebug <= 3) || gibakedebug == 10) return gibakedebug;
+        if(skybakedebug == 1) return 2;
+        return lightmapsignaldebug || lightmapbakepreviewactive() ? 3 : 0;
+    }
+
+    GLuint renderlightmapbakesignal(GLuint depth, bool multisampled, int display)
+    {
+        const LightmapLayout &layout = lightmaplayout();
+        if(!depth || layout.charts.empty()) return 0;
+        bool available = lightmapsignaldebug != 0;
+        for(uint i = 0; i < layout.pages.size() && !available; ++i)
+            available = ((display == 2 || display == 3) && bakedtexture(SKY_BAKE, i)) ||
+                        (display != 2 && bakedtexture(INDIRECT_BAKE, i));
+        if(!available) return 0;
+
+        defformatstring(name, "lightmap_baked_signal_%d_%d", multisampled, gdepthformat);
+        if(failedshaders.count(name)) return 0;
+        Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/baking/lightmapdebug.cfg; lightmapbakesignalshader %s %d",
+                                        name, multisampled);
+        if(!shader || shader == nullshader)
+        {
+            failedshaders.insert(name);
+            conoutf(CON_ERROR, "Could not load the baked lighting preview shader %s.", name);
+            return 0;
+        }
+
+        LightmapProfile cpu(profiling::LIGHTMAP_DEBUG_CPU);
+        profiling::Scope gpu(profiling::LIGHTMAP_DEBUG_GPU);
+        GLint framebuffer, active, viewport[4];
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        if(!setupsignal())
+        {
+            glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, framebuffer);
+            return 0;
+        }
+
+        const GLenum depthtarget = multisampled ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+        const GLenum depthbinding = multisampled ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE;
+        const GLenum targets[] = { GL_TEXTURE_2D, GL_TEXTURE_2D, depthtarget };
+        const GLenum bindings[] = { GL_TEXTURE_BINDING_2D, GL_TEXTURE_BINDING_2D, depthbinding };
+        GLint textures[3], samplers[3];
+        loopi(3)
+        {
+            glActiveTexture_(GL_TEXTURE0 + i);
+            glGetIntegerv(bindings[i], &textures[i]);
+            glGetIntegeri_v_(GL_SAMPLER_BINDING, i, &samplers[i]);
+            glBindSampler_(i, 0);
+        }
+        glBindTexture(depthtarget, depth);
+        glActiveTexture_(GL_TEXTURE0);
+
+        const GLenum tests[] = { GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_BLEND };
+        GLboolean enabled[sizeof(tests)/sizeof(*tests)];
+        loopi(sizeof(tests)/sizeof(*tests))
+        {
+            enabled[i] = glIsEnabled(tests[i]);
+            if(enabled[i]) glDisable(tests[i]);
+        }
+        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, signalfbo);
+        glViewport(0, 0, vieww, viewh);
+        GLfloat clear[4];
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        shader->set();
+        LOCALPARAMI(giBakeWorld, display, layout.size, lightmapsignaldebug, lightmapnearest);
+        LOCALPARAMF(giBakeIntensity, gibakeskyintensity()*skybakeintensity, display == 10 ? 1.0f : gibakeintensity);
+        LOCALPARAMF(bakeWorldScale, 1.0f/max(worldsize, 1));
+        if(multisampled)
+        {
+            const vec2 sample = msaapositions.empty() ? vec2(0, 0) : vec2(msaapositions[0]).sub(0.5f);
+            LOCALPARAM(bakeSampleOffset, sample);
+        }
+        drawworldcharts(layout, true, display, lightmapsignaldebug);
+
+        loopi(sizeof(tests)/sizeof(*tests)) if(enabled[i]) glEnable(tests[i]);
+        loopi(3)
+        {
+            glActiveTexture_(GL_TEXTURE0 + i);
+            glBindTexture(targets[i], textures[i]);
+            glBindSampler_(i, samplers[i]);
+        }
+        glActiveTexture_(active);
+        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, framebuffer);
+        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        return signaltex;
     }
 
     void renderlightmapdebug()
     {
         const LightmapLayout &layout = lightmaplayout();
-        const int display = (gibakedebug >= 1 && gibakedebug <= 3) || gibakedebug == 10 ? gibakedebug : 0;
-        const bool baked = display != 0 || skybakedebug == 1;
-        if(drawtex || (!baked && (lightmapdebug < 1 || lightmapdebug > 4)) || layout.charts.empty() ||
-           !loaddebugshader(baked ? "skybakeworlddebug" : "lightmapworlddebug")) return;
+        if(drawtex || lightmapdebug < 1 || lightmapdebug > 4 || layout.charts.empty() || !loaddebugshader("lightmapworlddebug")) return;
         LightmapProfile cpu(profiling::LIGHTMAP_DEBUG_CPU);
         profiling::Scope gpu(profiling::LIGHTMAP_DEBUG_GPU);
         LOCALPARAMI(lightmapmode, lightmapdebug);
         LOCALPARAMF(lightmapdebugscale, layout.size, layout.density);
-        GLint target;
+        GLint target, depthfunc;
         GLboolean depthwrite;
         GLfloat polygonfactor, polygonunits;
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
+        glGetIntegerv(GL_DEPTH_FUNC, &depthfunc);
         glGetBooleanv(GL_DEPTH_WRITEMASK, &depthwrite);
         glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &polygonfactor);
         glGetFloatv(GL_POLYGON_OFFSET_UNITS, &polygonunits);
         const GLboolean depthtest = glIsEnabled(GL_DEPTH_TEST), polygonoffset = glIsEnabled(GL_POLYGON_OFFSET_FILL);
-        const GLboolean blend = glIsEnabled(GL_BLEND);
-        GLint active = 0, textures[2] = {}, samplers[2] = {};
-        if(baked)
-        {
-            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-            loopi(2)
-            {
-                glActiveTexture_(GL_TEXTURE0 + i);
-                glGetIntegerv(GL_TEXTURE_BINDING_2D, &textures[i]);
-                glGetIntegeri_v_(GL_SAMPLER_BINDING, i, &samplers[i]);
-                glBindSampler_(i, 0);
-            }
-            glActiveTexture_(GL_TEXTURE0);
-            LOCALPARAMI(giBakeWorld, display, layout.size);
-            LOCALPARAMF(giBakeSkyIntensity, gibakeskyintensity());
-            if(blend) glDisable(GL_BLEND);
-        }
+        const GLboolean stencil = glIsEnabled(GL_STENCIL_TEST);
         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, msaalight ? mshdrfbo : hdrfbo);
         glEnable(GL_DEPTH_TEST);
+        if(stencil) glDisable(GL_STENCIL_TEST);
+        glDepthFunc(GL_LEQUAL);
         glDepthMask(GL_FALSE);
         glPolygonOffset(-1, -1);
         glEnable(GL_POLYGON_OFFSET_FILL);
-        gle::defvertex();
-        gle::deftexcoord0(4);
-        gle::defcolor(baked ? 4 : 3);
-        gle::begin(GL_TRIANGLES);
-        WorldDebug debug = { layout, baked, display };
-        while(debug.first < layout.triangles.size())
-        {
-            const vtxarray *array = layout.triangles[debug.first].array;
-            debug.end = debug.first + 1;
-            while(debug.end < layout.triangles.size() && layout.triangles[debug.end].array == array) ++debug.end;
-            debug.region();
-            debug.first = debug.end;
-        }
-        gle::end();
+        drawworldcharts(layout, false, 0);
         if(!polygonoffset) glDisable(GL_POLYGON_OFFSET_FILL);
         glPolygonOffset(polygonfactor, polygonunits);
         glDepthMask(depthwrite);
+        glDepthFunc(depthfunc);
+        if(stencil) glEnable(GL_STENCIL_TEST);
         if(!depthtest) glDisable(GL_DEPTH_TEST);
-        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, GLuint(target));
-        if(baked)
-        {
-            if(blend) glEnable(GL_BLEND);
-            loopi(2)
-            {
-                glActiveTexture_(GL_TEXTURE0 + i);
-                glBindTexture(GL_TEXTURE_2D, textures[i]);
-                glBindSampler_(i, samplers[i]);
-            }
-            glActiveTexture_(active);
-        }
+        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, target);
     }
 
     void drawlightmapdebug(int width, int height)
@@ -332,12 +504,18 @@ namespace renderer::lighting::baking
         const LightmapLayout &layout = lightmaplayout();
         if(size_t(lightmapdebugpage) >= layout.pages.size())
         {
-            if(layout.size) draw_textf("Lightmap page %d unavailable (%d pages)", 24, 24, lightmapdebugpage, int(layout.pages.size()));
+            draw_textf("Lightmap page %d unavailable (%d pages)", 24, 24, lightmapdebugpage, int(layout.pages.size()));
+            return;
+        }
+        if(baked && bakeview != 7 && !bakedtexture(signal, lightmapdebugpage))
+        {
+            draw_textf("%s  |  Waiting for samples on page %d", 24, 24, gi ? "Indirect GI" : "Sky Lighting", lightmapdebugpage);
             return;
         }
         if(!loaddebugshader(baked ? "skybakeatlasdebug" : "lightmapatlasdebug")) return;
         if(!baked || bakeview == 7)
         {
+            if(failedrevision == layout.revision) return;
             if(preview && (previewmode != mode || previewpage != lightmapdebugpage)) cleanuplightmapdebug();
             if(!preview) preview = buildpreview(layout, mode);
             if(!preview)
@@ -364,6 +542,7 @@ namespace renderer::lighting::baking
             glBindTexture(GL_TEXTURE_2D, textures[i]);
         }
         glActiveTexture_(GL_TEXTURE0);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         if(baked)
         {
             LOCALPARAMI(skyBakeDisplay, bakeview, gi ? gibakesamples : skybakesamples, gi ? gibakeadaptive : skybakeadaptive, textures[0] != 0);

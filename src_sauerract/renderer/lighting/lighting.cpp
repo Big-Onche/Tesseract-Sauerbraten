@@ -108,7 +108,7 @@ namespace renderer
             gi::request(true);
             const DirectLayout current = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
                                            gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0,
-                                           gi::enabled() };
+                                           gi::enabled() || baking::lightmapbakesignalmode() != 0 };
             if(!requested || !(layout == current))
             {
                 initializationstart = shadercompileprofile ? SDL_GetPerformanceCounter() : 0;

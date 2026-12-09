@@ -19,19 +19,31 @@ namespace renderer
                 int x, y, w, h;
             };
 
+            struct LightmapPoint
+            {
+                double x, y;
+            };
+
+            struct LightmapPolygon
+            {
+                LightmapPoint points[8];
+                int count;
+            };
+
             struct LightmapTriangle
             {
                 const vtxarray *array;
                 uint index[3]; // Absolute indices in the existing authored VA vertex storage.
                 uint element, first; // Authored element and index offset within that element.
                 ushort texture, layertexture;
-                uint firstchart, charts;
+                uint firstchart, charts, surface;
+                uint firstsurfacechart = 0, surfacecharts = 0; // Stored on the surface's representative triangle.
             };
 
             struct LightmapChart
             {
-                uint triangle, page;
-                LightmapRect tile, atlas; // Source grid tile and padded atlas rectangle.
+                uint surface, page, firsttriangle, triangles;
+                LightmapRect tile, samples, atlas; // Draw region, source grid with overlap, and padded atlas rectangle.
                 size_t firsttexel, texels;
             };
 
@@ -39,6 +51,7 @@ namespace renderer
             {
                 ushort x, y; // Relative to the padded rectangle.
                 vec2 weights; // Barycentrics for vertices 1 and 2.
+                uint triangle, seed;
             };
 
             struct LightmapReceiver
@@ -65,7 +78,9 @@ namespace renderer
                 float density = 0;
                 size_t degenerate = 0;
                 std::vector<LightmapTriangle> triangles;
+                std::vector<LightmapPolygon> projections;
                 std::vector<LightmapChart> charts;
+                std::vector<uint> trianglecharts, charttriangles;
                 std::vector<LightmapTexel> texels;
                 std::vector<LightmapPage> pages;
             };
@@ -85,6 +100,10 @@ namespace renderer
             void updatelightmaps();
             void renderlightmapdebug();
             void drawlightmapdebug(int width, int height);
+            int lightmapbakesignalmode();
+            extern int lightmapsignaldebug;
+            GLuint renderlightmapbakesignal(GLuint depth, bool multisampled, int display);
+            int drawlightmapbakehud(int width, int height, float scale);
 
             enum BakeSignal : int { SKY_BAKE, INDIRECT_BAKE };
             struct BakeEnvironment
@@ -106,6 +125,7 @@ namespace renderer
             extern int gibakeenvironmentimportance, gibakeemissiveimportance;
             bool lightmapbakewatching(BakeSignal signal);
             bool lightmapbakerunning(BakeSignal signal);
+            bool lightmapbakepreviewactive();
             void lightmapbakewaiting(BakeSignal signal, const char *reason);
             void lightmapbakebatch(BakeSignal signal, Shader &trace);
             void renderlightmapbakes();

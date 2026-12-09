@@ -16,22 +16,10 @@ namespace renderer::lighting::baking
         ~LightmapProfile();
     };
 
-    struct LightmapPoint
-    {
-        double x, y;
-    };
-
-    struct LightmapPolygon
-    {
-        LightmapPoint points[8];
-        int count;
-    };
-
     extern int lightmapdebug, lightmapdebugpage;
-    LightmapPolygon lightmapprojection(const LightmapTriangle &triangle, float density);
     LightmapPolygon cliplightmap(LightmapPolygon polygon, const LightmapRect &bounds);
     double lightmaparea(const LightmapPolygon &polygon);
-    vec2 lightmapweights(const LightmapPolygon &triangle, const LightmapPoint &point);
+    vec2 lightmapweights(const LightmapPolygon &triangle, const LightmapPoint &point, bool clampweights = true);
     LightmapPoint lightmapgridpoint(const LightmapPolygon &triangle, const vec2 &weights);
     vec2 lightmapbaseweights(const LightmapTriangle &triangle, const vec &basepos);
     void projectlightmaps(LightmapLayout &layout);

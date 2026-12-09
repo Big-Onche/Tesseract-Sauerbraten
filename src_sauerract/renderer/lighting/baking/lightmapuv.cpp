@@ -2,6 +2,11 @@
 // The original source license is reproduced in sauerbraten-license.txt.
 #include "lightmapinternal.h"
 
+#include <algorithm>
+#include <array>
+#include <map>
+#include <numeric>
+
 namespace renderer::lighting::baking
 {
     namespace
@@ -48,9 +53,103 @@ namespace renderer::lighting::baking
             }
             return clipped;
         }
+        using GridVertex = std::array<int64_t, 3>;
+        using PlaneKey = std::array<int64_t, 4>;
+
+        GridVertex difference(const GridVertex &a, const GridVertex &b)
+        {
+            return { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+        }
+
+        GridVertex cross(const GridVertex &a, const GridVertex &b)
+        {
+            return { a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0] };
+        }
+
+        void primitive(GridVertex &v)
+        {
+            const int64_t divisor = std::gcd(std::gcd(v[0], v[1]), v[2]);
+            if(divisor) for(int64_t &component : v) component /= divisor;
+        }
+
+        bool authoredplane(const LightmapTriangle &triangle, GridVertex (&points)[3], PlaneKey &plane)
+        {
+            loopi(3)
+            {
+                const vec &pos = triangle.array->vdata[triangle.index[i]].pos;
+                loopj(3)
+                {
+                    const double coordinate = double(pos[j])*8;
+                    if(!(fabs(coordinate) <= (1 << 20)) || coordinate != floor(coordinate)) return false;
+                    points[i][j] = int64_t(coordinate);
+                }
+            }
+            GridVertex n = cross(difference(points[1], points[0]), difference(points[2], points[0]));
+            primitive(n);
+            if(n == GridVertex{}) return false;
+            plane = { n[0], n[1], n[2], n[0]*points[0][0] + n[1]*points[0][1] + n[2]*points[0][2] };
+            return true;
+        }
+
+        uint component(std::vector<uint> &parents, uint id)
+        {
+            while(id != parents[id])
+            {
+                parents[id] = parents[parents[id]];
+                id = parents[id];
+            }
+            return id;
+        }
+
+        void joinsurfaces(LightmapLayout &layout)
+        {
+            using EdgeKey = std::tuple<PlaneKey, ushort, ushort, GridVertex, GridVertex>;
+            struct Edge { int64_t begin, end; uint triangle; };
+            std::map<EdgeKey, std::vector<Edge>> edges;
+            std::vector<uint> parents(layout.triangles.size());
+            std::iota(parents.begin(), parents.end(), 0u);
+            for(uint id = 0; id < layout.triangles.size(); ++id)
+            {
+                const LightmapTriangle &triangle = layout.triangles[id];
+                GridVertex points[3];
+                PlaneKey plane;
+                if(!authoredplane(triangle, points, plane)) continue;
+                loopi(3)
+                {
+                    const GridVertex &a = points[i], &b = points[(i + 1)%3];
+                    GridVertex direction = difference(b, a);
+                    primitive(direction);
+                    const int axis = direction[0] ? 0 : direction[1] ? 1 : 2;
+                    if(direction[axis] < 0) for(int64_t &value : direction) value = -value;
+                    edges[{ plane, triangle.texture, triangle.layertexture, direction, cross(direction, a) }].push_back(
+                        { min(a[axis], b[axis]), max(a[axis], b[axis]), id });
+                }
+            }
+            for(auto &entry : edges)
+            {
+                auto &segments = entry.second;
+                std::sort(segments.begin(), segments.end(), [](const Edge &a, const Edge &b)
+                {
+                    return std::tie(a.begin, a.end, a.triangle) < std::tie(b.begin, b.end, b.triangle);
+                });
+                Edge span = segments.front();
+                for(size_t i = 1; i < segments.size(); ++i)
+                {
+                    const Edge &edge = segments[i];
+                    if(edge.begin < span.end)
+                    {
+                        const uint a = component(parents, edge.triangle), b = component(parents, span.triangle);
+                        parents[max(a, b)] = min(a, b);
+                        span.end = max(span.end, edge.end);
+                    }
+                    else span = edge;
+                }
+            }
+            for(uint id = 0; id < layout.triangles.size(); ++id) layout.triangles[id].surface = component(parents, id);
+        }
     }
 
-    LightmapPolygon lightmapprojection(const LightmapTriangle &triangle, float density)
+    static LightmapPolygon triangleprojection(const LightmapTriangle &triangle, float density)
     {
         const vertex *vertices = triangle.array->vdata;
         const vec &origin = vertices[triangle.index[0]].pos;
@@ -110,61 +209,126 @@ namespace renderer::lighting::baking
         return area;
     }
 
-    vec2 lightmapweights(const LightmapPolygon &triangle, const LightmapPoint &point)
+    vec2 lightmapweights(const LightmapPolygon &triangle, const LightmapPoint &point, bool clampweights)
     {
         const LightmapPoint a = subtract(triangle.points[1], triangle.points[0]), b = subtract(triangle.points[2], triangle.points[0]),
                             p = subtract(point, triangle.points[0]);
         const double area = cross(a, b);
+        if(!clampweights) return vec2(float(cross(p, b)/area), float(cross(a, p)/area));
         const float u = float(clamp(cross(p, b)/area, 0.0, 1.0));
         return vec2(u, clamp(float(cross(a, p)/area), 0.0f, 1.0f - u));
+    }
+
+    static LightmapPolygon lightmapprojection(const LightmapLayout &layout, uint id)
+    {
+        const LightmapTriangle &triangle = layout.triangles[id];
+        GridVertex points[3];
+        PlaneKey plane;
+        if(!authoredplane(triangle, points, plane)) return triangleprojection(triangle, layout.density);
+
+        // A common orthonormal basis and world-space origin for the entire plane.
+        const vec n = vec(float(plane[0]), float(plane[1]), float(plane[2])).normalize();
+        const vec axis = fabsf(n.z) > 0.75f ? vec(1, 0, 0) : vec(0, 0, 1);
+        const vec u = vec(axis).project(n).normalize(), v = vec().cross(n, u);
+        LightmapPolygon projection = {};
+        for(uint index : triangle.index)
+        {
+            const vec &p = triangle.array->vdata[index].pos;
+            projection.points[projection.count++] = { dot(p, u)/layout.density, dot(p, v)/layout.density };
+        }
+        return projection;
     }
 
     void projectlightmaps(LightmapLayout &layout)
     {
         LightmapProfile timer(profiling::LIGHTMAP_UV);
-        // Keep Sauerbraten's 128-lumel chart limit without clamping the world-space density.
-        const int limit = min(128, layout.size - 2*layout.padding);
-        for(uint i = 0; i < layout.triangles.size(); ++i)
+        joinsurfaces(layout);
+        layout.projections.reserve(layout.triangles.size());
+        for(uint id = 0; id < layout.triangles.size(); ++id) layout.projections.push_back(lightmapprojection(layout, id));
+        constexpr int overlap = 1;
+        const int limit = min(128, layout.size - 2*layout.padding) - 2*overlap;
+        using TileKey = std::tuple<uint, int, int>;
+        struct Tile
         {
-            LightmapTriangle &triangle = layout.triangles[i];
-            triangle.firstchart = uint(layout.charts.size());
-            const LightmapPolygon projection = lightmapprojection(triangle, layout.density);
-            if(!projection.count)
+            std::vector<uint> sampletriangles, drawtriangles;
+        };
+        std::map<TileKey, Tile> tiles;
+        for(uint id = 0; id < layout.triangles.size(); ++id)
+        {
+            const LightmapPolygon projection = layout.projections[id];
+            if(lightmaparea(projection) <= 0)
             {
                 ++layout.degenerate;
                 continue;
             }
-            double xmax = 0, ymax = 0;
-            loopj(3)
+            double ymin = projection.points[0].y, ymax = ymin;
+            loopi(3)
             {
-                xmax = max(xmax, projection.points[j].x);
-                ymax = max(ymax, projection.points[j].y);
+                ymin = min(ymin, projection.points[i].y);
+                ymax = max(ymax, projection.points[i].y);
             }
-            const int width = max(1, int(ceil(xmax))), height = max(1, int(ceil(ymax)));
-            for(int y = 0; y < height; y += limit)
+            for(int y = int(floor((ymin - overlap)/limit))*limit; y < ymax + overlap; y += limit)
             {
-                const int rows = min(limit, height - y);
-                const LightmapPolygon strip = cliplightmap(projection, { 0, y, width, rows });
-                if(lightmaparea(strip) <= 0) continue;
-                double lo = xmax, hi = 0;
-                loopj(strip.count)
+                const LightmapPolygon row = clipedge(clipedge(projection, false, y - overlap, 1), false, y + limit + overlap, -1);
+                if(lightmaparea(row) <= 0) continue;
+                double xmin = row.points[0].x, xmax = xmin;
+                loopi(row.count)
                 {
-                    lo = min(lo, strip.points[j].x);
-                    hi = max(hi, strip.points[j].x);
+                    xmin = min(xmin, row.points[i].x);
+                    xmax = max(xmax, row.points[i].x);
                 }
-                for(int x = int(lo)/limit*limit; x < hi; x += limit)
+                for(int x = int(floor((xmin - overlap)/limit))*limit; x < xmax + overlap; x += limit)
                 {
-                    const LightmapRect tile = { x, y, min(limit, width - x), rows };
-                    if(lightmaparea(cliplightmap(projection, tile)) > 0) layout.charts.push_back({ i, 0, tile, {}, 0, 0 });
+                    if(lightmaparea(cliplightmap(row, { x - overlap, y - overlap, limit + 2*overlap, limit + 2*overlap })) <= 0) continue;
+                    Tile &tile = tiles[{ layout.triangles[id].surface, y, x }];
+                    tile.sampletriangles.push_back(id);
+                    if(lightmaparea(cliplightmap(projection, { x, y, limit, limit })) > 0) tile.drawtriangles.push_back(id);
                 }
             }
-            triangle.charts = uint(layout.charts.size()) - triangle.firstchart;
+        }
+
+        std::vector<std::vector<uint>> references(layout.triangles.size());
+        for(const auto &entry : tiles)
+        {
+            const Tile &tile = entry.second;
+            if(tile.drawtriangles.empty()) continue;
+            const auto [surface, y, x] = entry.first;
+            const uint chart = uint(layout.charts.size()), first = uint(layout.charttriangles.size());
+            layout.charttriangles.insert(layout.charttriangles.end(), tile.sampletriangles.begin(), tile.sampletriangles.end());
+            // Crop the packed sample rectangle to covered cells, keeping the cross-tile border.
+            double xmin = x + limit + overlap, ymin = y + limit + overlap, xmax = x - overlap, ymax = y - overlap;
+            for(uint id : tile.sampletriangles)
+            {
+                const LightmapPolygon polygon = cliplightmap(layout.projections[id],
+                                                            { x - overlap, y - overlap, limit + 2*overlap, limit + 2*overlap });
+                loopi(polygon.count)
+                {
+                    xmin = min(xmin, polygon.points[i].x);
+                    ymin = min(ymin, polygon.points[i].y);
+                    xmax = max(xmax, polygon.points[i].x);
+                    ymax = max(ymax, polygon.points[i].y);
+                }
+            }
+            const int left = int(floor(xmin)), bottom = int(floor(ymin));
+            const LightmapRect samples = { left, bottom, int(ceil(xmax)) - left, int(ceil(ymax)) - bottom };
+            LightmapTriangle &firsttriangle = layout.triangles[surface];
+            if(!firsttriangle.surfacecharts) firsttriangle.firstsurfacechart = chart;
+            ++firsttriangle.surfacecharts;
+            layout.charts.push_back({ surface, 0, first, uint(tile.sampletriangles.size()), { x, y, limit, limit }, samples, {}, 0, 0 });
+            for(uint id : tile.drawtriangles) references[id].push_back(chart);
+        }
+        for(uint id = 0; id < layout.triangles.size(); ++id)
+        {
+            LightmapTriangle &triangle = layout.triangles[id];
+            triangle.firstchart = uint(layout.trianglecharts.size());
+            triangle.charts = uint(references[id].size());
+            layout.trianglecharts.insert(layout.trianglecharts.end(), references[id].begin(), references[id].end());
         }
     }
 
     vec2 lightmapatlasuv(const LightmapLayout &layout, const LightmapChart &chart, const vec2 &grid)
     {
-        return vec2(grid.x - chart.tile.x + chart.atlas.x + layout.padding, grid.y - chart.tile.y + chart.atlas.y + layout.padding)
+        return vec2(grid.x - chart.samples.x + chart.atlas.x + layout.padding, grid.y - chart.samples.y + chart.atlas.y + layout.padding)
             .div(float(layout.size));
     }
 
@@ -186,7 +350,7 @@ namespace renderer::lighting::baking
     {
         const LightmapPoint &o = projection.points[0];
         const LightmapPoint s = subtract(projection.points[1], o), t = subtract(projection.points[2], o);
-        const double w1 = clamp(double(weights.x), 0.0, 1.0), w2 = clamp(double(weights.y), 0.0, 1.0 - w1);
+        const double w1 = weights.x, w2 = weights.y;
         return { o.x + s.x*w1 + t.x*w2, o.y + s.y*w1 + t.y*w2 };
     }
 
@@ -195,9 +359,10 @@ namespace renderer::lighting::baking
         if(triangle >= layout.triangles.size()) return -1;
         const LightmapTriangle &source = layout.triangles[triangle];
         if(!source.charts) return -1;
-        const LightmapPoint point = lightmapgridpoint(lightmapprojection(source, layout.density), lightmapbaseweights(source, basepos));
-        for(uint id = source.firstchart; id < source.firstchart + source.charts; ++id)
+        const LightmapPoint point = lightmapgridpoint(layout.projections[triangle], lightmapbaseweights(source, basepos));
+        for(uint ref = source.firstchart; ref < source.firstchart + source.charts; ++ref)
         {
+            const uint id = layout.trianglecharts[ref];
             const LightmapChart &chart = layout.charts[id];
             const LightmapRect &rect = chart.tile;
             if(point.x < rect.x - 1e-7 || point.x > rect.x + rect.w + 1e-7 ||

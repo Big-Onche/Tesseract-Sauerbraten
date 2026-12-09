@@ -71,7 +71,7 @@ namespace renderer
         void beginframe(bool scene);
         void endframe();
         void cleanup();
-        void draw(int width, int height, float scale);
+        void draw(int width, int height, float scale, int top);
         void reflectionsettings(unsigned long long settings, int viewwidth, int viewheight, int width, int height);
 
         // Existing query owners can tag a pass at submission and publish its result once ready.

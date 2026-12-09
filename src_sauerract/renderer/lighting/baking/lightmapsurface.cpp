@@ -23,8 +23,11 @@ namespace renderer::lighting::baking
         receiver.position = vec(a.pos).add(vec(ab).mul(u).add(vec(ac).mul(v)));
         receiver.positionerror = vec(a.pos).abs().add(vec(ab).abs().mul(u)).add(vec(ac).abs().mul(v)).mul(8*FLT_EPSILON);
         receiver.geometric = vec().cross(ab, ac).safenormalize();
-        receiver.shading = authoredframe(a.norm).tonormal().mul(w).add(authoredframe(b.norm).tonormal().mul(u))
-            .add(authoredframe(c.norm).tonormal().mul(v)).safenormalize();
+        const vec an = authoredframe(a.norm).tonormal(), bn = authoredframe(b.norm).tonormal(), cn = authoredframe(c.norm).tonormal();
+        receiver.shading = vec(an).mul(w).add(vec(bn).mul(u)).add(vec(cn).mul(v)).safenormalize();
+        // Use the authored visible side for the ray offset and hemisphere.
+        const vec authored = vec(an).add(bn).add(cn);
+        if(authored.dot(receiver.geometric) < 0) receiver.geometric.neg();
         if(receiver.shading.dot(receiver.geometric) <= 0) receiver.shading = receiver.geometric;
         receiver.materialuv = vec2(a.tc.x*w + b.tc.x*u + c.tc.x*v, a.tc.y*w + b.tc.y*u + c.tc.y*v);
         const bvec4 ta = authoredframe(a.tangent), tb = authoredframe(b.tangent), tc = authoredframe(c.tangent);
@@ -100,39 +103,59 @@ namespace renderer::lighting::baking
     {
         LightmapProfile timer(profiling::LIGHTMAP_RASTER);
         std::vector<int> sources;
-        LightmapPolygon projection = {};
-        uint previous = ~0u;
+        struct Coverage
+        {
+            double area = 0;
+            uint triangle = 0;
+            LightmapPoint point = {};
+            bool centered = false;
+        };
+        std::vector<Coverage> cells;
         for(LightmapChart &chart : layout.charts)
         {
-            if(previous != chart.triangle)
+            const LightmapRect &bounds = chart.samples;
+            cells.assign(size_t(bounds.w)*bounds.h, Coverage{});
+            for(uint ref = chart.firsttriangle; ref < chart.firsttriangle + chart.triangles; ++ref)
             {
-                projection = lightmapprojection(layout.triangles[chart.triangle], layout.density);
-                previous = chart.triangle;
-            }
-            const LightmapRect &tile = chart.tile;
-            chart.firsttexel = layout.texels.size();
-            for(int y = tile.y; y < tile.y + tile.h; ++y)
-            {
-                const LightmapPolygon row = cliplightmap(projection, { tile.x, y, tile.w, 1 });
-                if(lightmaparea(row) <= 0) continue;
-                double lo = tile.x + tile.w, hi = tile.x;
-                loopi(row.count)
+                const uint id = layout.charttriangles[ref];
+                const LightmapPolygon projection = layout.projections[id];
+                for(int y = bounds.y; y < bounds.y + bounds.h; ++y)
                 {
-                    lo = min(lo, row.points[i].x);
-                    hi = max(hi, row.points[i].x);
-                }
-                for(int x = max(tile.x, int(lo)); x < min(tile.x + tile.w, int(ceil(hi))); ++x)
-                {
-                    LightmapPoint point = { x + 0.5, y + 0.5 };
-                    if(!contains(projection, point))
+                    const LightmapPolygon row = cliplightmap(projection, { bounds.x, y, bounds.w, 1 });
+                    if(lightmaparea(row) <= 0) continue;
+                    double lo = bounds.x + bounds.w, hi = bounds.x;
+                    loopi(row.count)
                     {
-                        const LightmapPolygon covered = cliplightmap(projection, { x, y, 1, 1 });
-                        if(lightmaparea(covered) <= 0) continue;
-                        point = interior(covered);
+                        lo = min(lo, row.points[i].x);
+                        hi = max(hi, row.points[i].x);
                     }
-                    layout.texels.push_back({ ushort(x - tile.x + layout.padding), ushort(y - tile.y + layout.padding),
-                                              lightmapweights(projection, point) });
+                    for(int x = max(bounds.x, int(floor(lo))); x < min(bounds.x + bounds.w, int(ceil(hi))); ++x)
+                    {
+                        Coverage &cell = cells[(y - bounds.y)*bounds.w + x - bounds.x];
+                        if(cell.centered) continue;
+                        const LightmapPoint center = { x + 0.5, y + 0.5 };
+                        if(contains(projection, center)) cell = { 2, id, center, true };
+                        else
+                        {
+                            const LightmapPolygon covered = cliplightmap(projection, { x, y, 1, 1 });
+                            const double area = lightmaparea(covered);
+                            if(area > cell.area) cell = { area, id, interior(covered) };
+                        }
+                    }
                 }
+            }
+
+            chart.firsttexel = layout.texels.size();
+            for(size_t i = 0; i < cells.size(); ++i)
+            {
+                const Coverage &cell = cells[i];
+                if(cell.area <= 0) continue;
+                const int x = int(i%bounds.w), y = int(i/bounds.w);
+                // Overlapping tile borders use the same receiver and sample stream.
+                const uint seed = uint(x + bounds.x)*0x9e3779b1u ^ uint(y + bounds.y)*0x85ebca77u;
+                const LightmapPolygon projection = layout.projections[cell.triangle];
+                layout.texels.push_back({ ushort(x + layout.padding), ushort(y + layout.padding), lightmapweights(projection, cell.point),
+                                          cell.triangle, seed });
             }
             chart.texels = layout.texels.size() - chart.firsttexel;
             LightmapPage &page = layout.pages[chart.page];

@@ -9,15 +9,15 @@
 
 namespace renderer::lighting::baking
 {
-    VAR(skybakesamples, 1, 256, 16777216);
-    VAR(skybakebatchsize, 1, 4096, 16384);
+    VAR(skybakesamples, 1, 1024, 16777216);
+    VAR(skybakebatchsize, 1, 65536, 524288);
     VAR(skybakesamplesperpass, 1, 1, 16);
     VAR(skybakeadaptive, 0, 0, 1);
     VAR(skybakedebug, 0, 0, 8);
 
-    VARP(gibakesamples, 1, 1024, 16777216);
-    VARP(gibakebounces, 1, 8, 32);
-    VARP(gibakebatchsize, 1, 1024, 16384);
+    VARP(gibakesamples, 1, 2048, 16777216);
+    VARP(gibakebounces, 1, 4, 32);
+    VARP(gibakebatchsize, 1, 65536, 524288);
     VARP(gibakesamplesperpass, 1, 1, 16);
     VARP(gibakerussianroulette, 0, 1, 1);
     VARP(gibakeenvironmentimportance, 0, 1, 1);
@@ -29,10 +29,13 @@ namespace renderer::lighting::baking
     VARP(gibakeadaptiveresample, 0, 16, 1024);
     VARP(gibakestats, 0, 0, 1);
     VAR(gibakedebug, 0, 0, 11);
+    VARP(lightmapbakehud, 0, 1, 1);
+    VARP(lightmapbakepreview, 0, 0, 1);
 
     namespace
     {
-        constexpr int tracewidth = 256, groupsize = 64;
+        constexpr int tracewidth = 1024, traceheight = 512, groupsize = 64, completionwords = 6;
+        constexpr int maxbatch = tracewidth*traceheight;
         using Pixel = std::array<uint, 4>;
         struct Receiver
         {
@@ -60,6 +63,7 @@ namespace renderer::lighting::baking
         struct Page
         {
             GLuint history = 0, stats = 0;
+            uint dirtyfirst = ~0u, dirtyend = 0;
         };
 
         struct Export
@@ -94,12 +98,16 @@ namespace renderer::lighting::baking
             BakeEnvironment previous = {};
             bool haveenvironment = false;
             const char *waiting = "";
-            uint currentpage = 0, firsttexel = 0, submittedpages = 0, samplesfloor = 0, sweep = 0;
-            int sweepsamples = 0, target = 0, adaptive = -1;
+            uint currentpage = 0, firsttexel = 0, submittedpages = 0, sweep = 0;
+            uint64_t confirmedsamples = 0;
+            size_t sweeptexels = 0;
+            uint confirmedpending = ~0u, confirmedexhausted = 0;
+            int sweepsamples = 0, target = 0, adaptive = -1, stallSweeps = 0;
             int minSamples = 0, resample = 0;
             float absolute = 0, relative = 0;
-            bool probe = false;
-            GLuint pending = 0;
+            bool probe = false, retry = false, publicationfailed = false, swept = false;
+            GLuint pending = 0, readback = 0;
+            int lastpublish = 0;
             GLsync fence = nullptr;
             double seconds = 0;
             Uint64 lastsubmit = 0;
@@ -137,7 +145,9 @@ namespace renderer::lighting::baking
             bool environment(const BakeEnvironment &key);
             void wait(const char *reason);
             void status() const;
+            void hudstatus(string &line, size_t valid) const;
             void batch(Shader &trace);
+            void publish();
         };
         Bake sky = { SKY_BAKE }, gi = { INDIRECT_BAKE };
 
@@ -147,8 +157,9 @@ namespace renderer::lighting::baking
         }
 
         bool written, failedprogram, failedsave;
-        GLuint batchbuffer, updateprogram, tracefbo, dummy;
-        uint programticket, scratchcount;
+        enum UpdateStage { GATHER, MERGE, PUBLISH, UPDATE_STAGES };
+        GLuint batchbuffer, updateprograms[UPDATE_STAGES], tracefbo, dummy;
+        uint programtickets[UPDATE_STAGES], scratchcount;
         std::vector<Placement> placements;
         std::vector<BatchTexel> receivers;
         PFNGLFENCESYNCPROC fencesync;
@@ -212,6 +223,7 @@ namespace renderer::lighting::baking
 
         bool upload(GLuint &buffer, size_t bytes, const void *data, GLenum usage)
         {
+            for(GLenum error; (error = glGetError()) != GL_NO_ERROR;) if(glerr) glerror(__FILE__, __LINE__, error);
             if(!buffer) glGenBuffers_(1, &buffer);
             if(!buffer) return false;
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, buffer);
@@ -228,6 +240,8 @@ namespace renderer::lighting::baking
             if(pending) glDeleteBuffers_(1, &pending);
             fence = nullptr;
             pending = 0;
+            if(readback) glDeleteBuffers_(1, &readback);
+            readback = 0;
         }
 
         void Bake::resetpages()
@@ -251,12 +265,20 @@ namespace renderer::lighting::baking
                 if(page.history) glDeleteBuffers_(1, &page.history);
             }
             pages.clear();
-            currentpage = firsttexel = submittedpages = samplesfloor = sweep = 0;
+            currentpage = firsttexel = submittedpages = sweep = 0;
+            confirmedsamples = 0;
+            sweeptexels = 0;
+            confirmedpending = ~0u;
+            confirmedexhausted = 0;
             sweepsamples = target = 0;
             adaptive = -1;
-            probe = false;
+            stallSweeps = 0;
+            probe = retry = false;
+            publicationfailed = false;
+            swept = false;
             seconds = 0;
             lastsubmit = 0;
+            lastpublish = 0;
         }
 
         void Bake::stop(Run state)
@@ -266,37 +288,75 @@ namespace renderer::lighting::baking
             raytracing::require(raytracing::SKY_BAKE, sky.bakestate == RUNNING || gi.bakestate == RUNNING);
         }
 
-        void Bake::start()
+        bool preparestart(bool enablelighting = false)
         {
             if(mainmenu || !worldroot || !*game::getclientmap())
             {
                 conoutf("Load or save a named map before baking.");
-                return;
+                return false;
             }
             if(!physical() && !getvar("lighting"))
             {
-                conoutf("Set lighting 1 before baking.");
-                return;
+                if(!enablelighting)
+                {
+                    conoutf("Set lighting 1 before baking.");
+                    return false;
+                }
+                setvar("lighting", 1);
             }
             if(!getvar("lightmaps")) setvar("lightmaps", 1);
+            return true;
+        }
+
+        void Bake::start()
+        {
             if(indirect() && bakestate == COMPLETE && adapt()) probe = true;
+            if(confirmedexhausted)
+            {
+                endpoll();
+                currentpage = firsttexel = 0;
+                sweeptexels = 0;
+                swept = false;
+                retry = true;
+            }
+            stallSweeps = 0;
+            publicationfailed = false;
             waiting = "";
             stop(RUNNING);
         }
 
+        void startbake(Bake &job)
+        {
+            if(preparestart()) job.start();
+        }
+
         bool prepareupdates()
         {
-            if(updateprogram || failedprogram) return updateprogram != 0;
-            if(!programticket)
+            if(failedprogram) return false;
+            for(UpdateStage stage : { GATHER, MERGE, PUBLISH })
             {
-                std::unique_ptr<char[]> source(executestr("skybakeupdatessource"));
-                if(!source || !source[0]) return false;
-                const char *sources[] = { "#version 430\n", source.get() };
-                programticket = queuecomputeprogram("Lightmap bake atlas and accumulation", sources, 2);
+                GLuint &program = updateprograms[stage];
+                uint &ticket = programtickets[stage];
+                if(program) continue;
+                if(!ticket)
+                {
+                    std::unique_ptr<char[]> source(executestr("skybakeupdatessource"));
+                    if(!source || !source[0]) return false;
+                    defformatstring(header, "#version 430\n#define BAKE_UPDATE_STAGE %d\n", stage);
+                    const char *sources[] = { header, source.get() };
+                    const char *names[] = { "Lightmap bake history gather", "Lightmap bake accumulation", "Lightmap bake atlas update" };
+                    ticket = queuecomputeprogram(names[stage], sources, 2);
+                }
+                if(!pollcomputeprogram(ticket, program)) return false;
+                const char *required = stage == PUBLISH ? "skyBakePixelCount" : "skyBakeBatch";
+                failedprogram = !program || glGetUniformLocation_(program, required) < 0;
+                if(failedprogram)
+                {
+                    conoutf(CON_ERROR, "Lightmap update stage %d could not bind uniform %s.", stage, required);
+                    return false;
+                }
             }
-            if(!pollcomputeprogram(programticket, updateprogram)) return false;
-            failedprogram = !updateprogram;
-            return updateprogram != 0;
+            return true;
         }
 
         bool prepareplacement(const LightmapPage &atlas, const LightmapLayout &layout, Placement &page)
@@ -393,10 +453,10 @@ namespace renderer::lighting::baking
                     for(uint index = max(base, first); index < min(end, first + count); ++index)
                     {
                         const size_t texelid = chart.firsttexel + index - base;
-                        const LightmapReceiver receiver = lightmapreceiver(layout.triangles[chart.triangle], chart.triangle,
-                                                                           layout.texels[texelid].weights);
+                        const LightmapTexel &texel = layout.texels[texelid];
+                        const LightmapReceiver receiver = lightmapreceiver(layout.triangles[texel.triangle], texel.triangle, texel.weights);
                         receivers.push_back({ { vec4(receiver.position, 0), vec4(receiver.positionerror, 0), vec4(receiver.geometric, 0),
-                                              vec4(receiver.shading, 0), { uint(texelid), id, 0, 0 } }, {} });
+                                              vec4(receiver.shading, 0), { texel.seed, chart.surface, 0, 0 } }, {} });
                     }
                 }
                 if(end >= first + count) break;
@@ -407,32 +467,36 @@ namespace renderer::lighting::baking
         bool preparetracefbo()
         {
             if(tracefbo) return true;
-            dummy = createlightmaptexture(tracewidth, GL_RGBA8, GL_UNSIGNED_BYTE, nullptr, false);
+            glGenRenderbuffers_(1, &dummy);
             if(!dummy) return false;
+            GLint previous;
+            glGetIntegerv(GL_RENDERBUFFER_BINDING, &previous);
+            glBindRenderbuffer_(GL_RENDERBUFFER, dummy);
+            glRenderbufferStorage_(GL_RENDERBUFFER, GL_RGBA8, tracewidth, traceheight);
+            glBindRenderbuffer_(GL_RENDERBUFFER, previous);
             glGenFramebuffers_(1, &tracefbo);
             if(tracefbo)
             {
                 glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, tracefbo);
-                glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dummy, 0);
+                glFramebufferRenderbuffer_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, dummy);
                 if(glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return true;
                 glDeleteFramebuffers_(1, &tracefbo);
             }
-            glDeleteTextures(1, &dummy);
+            glDeleteRenderbuffers_(1, &dummy);
             tracefbo = dummy = 0;
             return false;
         }
 
-        void dispatch(int stage, uint first, uint count, profiling::Pass pass)
+        void dispatch(GLuint program, uint first, uint count, profiling::Pass pass)
         {
             if(!count) return;
             profiling::Scope timer(pass);
-            glUniform1i_(glGetUniformLocation_(updateprogram, "skyBakeStage"), stage);
             constexpr uint maxrecords = 65535*groupsize;
             while(count)
             {
                 const uint batch = min(count, maxrecords);
-                glUniform1i_(glGetUniformLocation_(updateprogram, "skyBakePixelBase"), first);
-                glUniform1i_(glGetUniformLocation_(updateprogram, "skyBakePixelCount"), batch);
+                glUniform1i_(glGetUniformLocation_(program, "skyBakePixelBase"), first);
+                glUniform1i_(glGetUniformLocation_(program, "skyBakePixelCount"), batch);
                 glDispatchCompute_((batch + groupsize - 1)/groupsize, 1, 1);
                 first += batch;
                 count -= batch;
@@ -442,19 +506,29 @@ namespace renderer::lighting::baking
         bool writeheader(const LightmapLayout &layout)
         {
             stream &file = *output.file;
-            if(!file.putstring("SLMP") || !file.putlil<uint>(1) || !file.putlil<uint>(layout.size) || !file.putlil<uint>(layout.pages.size()) ||
+            if(!file.putstring("SLMP") || !file.putlil<uint>(2) || !file.putlil<uint>(layout.size) || !file.putlil<uint>(layout.pages.size()) ||
                !file.putlil(layout.density) || !file.putlil<uint>(layout.padding) || !file.putlil<uint>(layout.charts.size())) return false;
             for(const LightmapChart &chart : layout.charts)
             {
-                if(!file.putlil(chart.page) || !file.putlil(chart.triangle)) return false;
-                for(const LightmapRect &rect : { chart.tile, chart.atlas })
+                if(!file.putlil(chart.page) || !file.putlil(chart.surface)) return false;
+                for(const LightmapRect &rect : { chart.tile, chart.samples, chart.atlas })
                     if(!file.putlil(rect.x) || !file.putlil(rect.y) || !file.putlil(rect.w) || !file.putlil(rect.h)) return false;
-                const LightmapTriangle &triangle = layout.triangles[chart.triangle];
-                for(uint index : triangle.index)
+            }
+            if(!file.putlil<uint>(layout.triangles.size())) return false;
+            for(uint id = 0; id < layout.triangles.size(); ++id)
+            {
+                const LightmapTriangle &triangle = layout.triangles[id];
+                const LightmapPolygon projection = layout.projections[id];
+                loopi(3)
                 {
-                    const vec &pos = triangle.array->vdata[index].pos;
-                    if(!file.putlil(pos.x) || !file.putlil(pos.y) || !file.putlil(pos.z)) return false;
+                    const vec &pos = triangle.array->vdata[triangle.index[i]].pos;
+                    if(!file.putlil(pos.x) || !file.putlil(pos.y) || !file.putlil(pos.z) ||
+                       !file.putlil(projection.count ? float(projection.points[i].x) : 0.0f) ||
+                       !file.putlil(projection.count ? float(projection.points[i].y) : 0.0f)) return false;
                 }
+                if(!file.putlil(triangle.charts)) return false;
+                for(uint ref = triangle.firstchart; ref < triangle.firstchart + triangle.charts; ++ref)
+                    if(!file.putlil(layout.trianglecharts[ref])) return false;
             }
             return true;
         }
@@ -579,10 +653,11 @@ namespace renderer::lighting::baking
                 }
                 glBindBuffer_(GL_COPY_READ_BUFFER, buffer);
             }
-            uint64_t shared = size_t(scratchcount)*sizeof(BatchTexel) + (dummy ? size_t(tracewidth)*tracewidth*4 : 0);
+            uint64_t shared = size_t(scratchcount)*sizeof(BatchTexel) + (dummy ? size_t(tracewidth)*traceheight*4 : 0);
             shared += ::renderer::lighting::gi::lightmapbakeproposalbytes();
             for(const Placement &page : placements) shared += page.pixelcount*sizeof(Pixel);
-            if(pending) bytes += 2*sizeof(uint);
+            if(pending) bytes += completionwords*sizeof(uint);
+            if(readback) bytes += completionwords*sizeof(uint);
             if(!indirect() && output.buffer) bytes += size_t(layout.size)*layout.size*8;
 
             const size_t valid = layout.texels.size();
@@ -598,6 +673,7 @@ namespace renderer::lighting::baking
                         (unsigned long long)paths[2], (unsigned long long)work[3], (unsigned long long)work[2], (unsigned long long)work[0],
                         work[3] ? double(paths[0])/work[3] : 0, (unsigned long long)paths[1]);
             else conoutf("%llu AnyHit queries", (unsigned long long)work[0]);
+            if(confirmedexhausted) conoutf("%u texels exhausted their invalid-sample retries.", confirmedexhausted);
             if(*waiting) conoutf("%s %s.", name(), waiting);
         }
 
@@ -610,12 +686,16 @@ namespace renderer::lighting::baking
 
         void releasescratch()
         {
-            if(programticket) cancelcomputeprogram(programticket);
-            if(updateprogram) glDeleteProgram_(updateprogram);
+            loopi(UPDATE_STAGES)
+            {
+                if(programtickets[i]) cancelcomputeprogram(programtickets[i]);
+                if(updateprograms[i]) glDeleteProgram_(updateprograms[i]);
+                updateprograms[i] = 0;
+            }
             if(tracefbo) glDeleteFramebuffers_(1, &tracefbo);
-            if(dummy) glDeleteTextures(1, &dummy);
+            if(dummy) glDeleteRenderbuffers_(1, &dummy);
             if(batchbuffer) glDeleteBuffers_(1, &batchbuffer);
-            programticket = updateprogram = tracefbo = dummy = batchbuffer = scratchcount = 0;
+            tracefbo = dummy = batchbuffer = scratchcount = 0;
             failedprogram = false;
             std::vector<BatchTexel>().swap(receivers);
         }
@@ -653,7 +733,7 @@ namespace renderer::lighting::baking
                         glBindBuffer_(GL_COPY_READ_BUFFER, gi.pages[page].history);
                         glGetBufferSubData_(GL_COPY_READ_BUFFER, index*sizeof(Moments), sizeof(history), &history);
                         glBindBuffer_(GL_COPY_READ_BUFFER, previous);
-                        const LightmapReceiver receiver = lightmapreceiver(layout.triangles[chart.triangle], chart.triangle, texel.weights);
+                        const LightmapReceiver receiver = lightmapreceiver(layout.triangles[texel.triangle], texel.triangle, texel.weights);
                         const float count = history.mean.w;
                         const float variance = count > 1 ? max(history.variance.x, 0.0f)/(count - 1) : 0;
                         conoutf("GI %d/%d/%d: E/pi (%.8g %.8g %.8g), %u samples, variance %.8g, standard error %.8g, adaptive %d",
@@ -671,8 +751,14 @@ namespace renderer::lighting::baking
         }
 
         ICOMMAND(skybakestatus, "", (), sky.status());
-        ICOMMAND(bakesky, "", (), sky.start());
-        ICOMMAND(resumeskybake, "", (), sky.start());
+        ICOMMAND(bakelightmaps, "", (),
+        {
+            if(!preparestart(true)) return;
+            sky.start();
+            gi.start();
+        });
+        ICOMMAND(bakesky, "", (), startbake(sky));
+        ICOMMAND(resumeskybake, "", (), startbake(sky));
         ICOMMAND(pauseskybake, "", (), { if(sky.bakestate == RUNNING) sky.stop(PAUSED); });
         ICOMMAND(cancelskybake, "", (), { if(sky.bakestate == RUNNING || sky.bakestate == PAUSED) sky.stop(CANCELLED); });
         ICOMMAND(clearskybake, "", (), clear(sky));
@@ -683,8 +769,8 @@ namespace renderer::lighting::baking
         });
         ICOMMAND(gibakestatus, "", (), gi.status());
         ICOMMAND(gibaketexel, "iii", (int *page, int *x, int *y), inspectgitexel(*page, *x, *y));
-        ICOMMAND(bakegi, "", (), gi.start());
-        ICOMMAND(resumegibake, "", (), gi.start());
+        ICOMMAND(bakegi, "", (), startbake(gi));
+        ICOMMAND(resumegibake, "", (), startbake(gi));
         ICOMMAND(pausegibake, "", (), { if(gi.bakestate == RUNNING) gi.stop(PAUSED); });
         ICOMMAND(cancelgibake, "", (), { if(gi.bakestate == RUNNING || gi.bakestate == PAUSED) gi.stop(CANCELLED); });
         ICOMMAND(cleargibake, "", (), clear(gi));
@@ -720,22 +806,21 @@ namespace renderer::lighting::baking
                     output.close(true);
                     written = failedsave = false;
                 }
-                if(!adapt() && adaptive > 0) samplesfloor = 0;
                 currentpage = firsttexel = sweep = 0;
+                sweeptexels = 0;
+                swept = false;
+                retry |= confirmedexhausted != 0;
+                confirmedpending = ~0u;
+                confirmedexhausted = 0;
+                confirmedsamples = 0;
                 target = sampletarget();
                 adaptive = adapt();
                 minSamples = minimum;
                 absolute = abs;
                 relative = rel;
                 resample = period;
-                sweepsamples = 0;
+                sweepsamples = stallSweeps = 0;
                 probe |= indirect() && convergencechange;
-            }
-            if(!indirect() && samplesfloor >= uint(target))
-            {
-                stop(COMPLETE);
-                conoutf("Sky bake complete. Saving HDR atlas.");
-                return false;
             }
             return true;
         }
@@ -765,60 +850,94 @@ namespace renderer::lighting::baking
             if(pages.empty()) pages.resize(layout.pages.size());
             while(currentpage < pages.size() && placements[currentpage].charts.empty()) ++currentpage;
 
-            const bool tally = indirect();
             if(currentpage == pages.size())
             {
-                if(tally)
+                if(!fence)
                 {
-                    if(!fence)
-                    {
-                        glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
-                        fence = fencesync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-                        if(fence) return;
-                        wait("could not create the completion fence");
-                        stop(PAUSED);
-                        return;
-                    }
-                    const GLenum fenceState = pollsync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
-                    if(fenceState == GL_TIMEOUT_EXPIRED) return;
-                    if(fenceState == GL_WAIT_FAILED)
-                    {
-                        wait("could not poll GPU convergence");
-                        endpoll();
-                        currentpage = firsttexel = 0;
-                        stop(PAUSED);
-                        return;
-                    }
-                    GLint previous;
-                    uint remaining = 0, invalid = 0;
-                    glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previous);
+                    GLint source, destination;
+                    glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &source);
+                    glGetIntegerv(GL_COPY_WRITE_BUFFER_BINDING, &destination);
+                    glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
                     glBindBuffer_(GL_COPY_READ_BUFFER, pending);
-                    const uint *result = static_cast<const uint *>(glMapBufferRange_(GL_COPY_READ_BUFFER, 0, 2*sizeof(uint), GL_MAP_READ_BIT));
+                    glBindBuffer_(GL_COPY_WRITE_BUFFER, readback);
+                    glCopyBufferSubData_(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, completionwords*sizeof(uint));
+                    glBindBuffer_(GL_COPY_WRITE_BUFFER, destination);
+                    glBindBuffer_(GL_COPY_READ_BUFFER, source);
+                    fence = fencesync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                    if(fence) return;
+                    wait("could not create the completion fence");
+                    stop(PAUSED);
+                    return;
+                }
+                const GLenum fenceState = pollsync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+                if(fenceState == GL_TIMEOUT_EXPIRED) return;
+
+                uint remaining = 0, outcome = 0, visited = 0, exhausted = 0;
+                bool read = false;
+                if(fenceState != GL_WAIT_FAILED)
+                {
+                    GLint previous;
+                    glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previous);
+                    glBindBuffer_(GL_COPY_READ_BUFFER, readback);
+                    const uint *result = static_cast<const uint *>(glMapBufferRange_(
+                        GL_COPY_READ_BUFFER, 0, completionwords*sizeof(uint), GL_MAP_READ_BIT));
                     if(result)
                     {
                         remaining = result[0];
-                        invalid = result[1];
+                        outcome = result[1];
+                        confirmedsamples = uint64_t(result[2]) | (uint64_t(result[3]) << 32);
+                        visited = result[4];
+                        exhausted = result[5];
+                        read = glUnmapBuffer_(GL_COPY_READ_BUFFER) != GL_FALSE;
                     }
-                    const bool read = result && glUnmapBuffer_(GL_COPY_READ_BUFFER) != GL_FALSE;
                     glBindBuffer_(GL_COPY_READ_BUFFER, previous);
-                    endpoll();
-                    currentpage = firsttexel = 0;
-                    if(!read || invalid)
+                }
+                endpoll();
+                currentpage = firsttexel = 0;
+                const size_t submitted = sweeptexels;
+                sweeptexels = 0;
+
+                if(!read || submitted != layout.texels.size() || visited != submitted || (outcome & 4u))
+                {
+                    conoutf(CON_ERROR, "%s coverage: %u GPU visits, %llu submitted, %llu layout texels (GPU flags 0x%X).", name(), visited,
+                            (unsigned long long)submitted, (unsigned long long)layout.texels.size(), outcome);
+                    wait(!read ? "could not read GPU completion" :
+                         visited != submitted || submitted != layout.texels.size() ? "incomplete sweep coverage" : "trace missed submitted texels");
+                    stop(PAUSED);
+                    return;
+                }
+                confirmedpending = remaining + exhausted;
+                confirmedexhausted = exhausted;
+                retry = false;
+                swept = true;
+                if(!remaining)
+                {
+                    if(exhausted)
                     {
-                        wait(read ? "paused after a non-finite path sample; see gibakestatus" : "could not read GPU convergence");
+                        conoutf(CON_WARN, "%s: %u texels still below target after repeated invalid samples.", name(), exhausted);
+                        wait("paused at rejected texels");
                         stop(PAUSED);
                         return;
                     }
-                    if(!remaining)
+                    const uint64_t required = uint64_t(layout.texels.size())*(adaptive ? 1 : target);
+                    if(confirmedsamples < required)
                     {
-                        probe = false;
-                        stop(COMPLETE);
-                        conoutf("GI bake complete.");
+                        wait("GPU completion reported fewer accepted samples than required");
+                        stop(PAUSED);
                         return;
                     }
+                    probe = false;
+                    stop(COMPLETE);
+                    conoutf("%s", indirect() ? "GI bake complete." : "Sky bake complete. Saving HDR atlas.");
+                    return;
                 }
-                else samplesfloor += sweepsamples;
-                currentpage = 0;
+                stallSweeps = outcome & 2u ? 0 : stallSweeps + 1;
+                if(stallSweeps >= 64)
+                {
+                    wait("paused after 64 sweeps without sample progress");
+                    stop(PAUSED);
+                    return;
+                }
                 sweepsamples = 0;
                 ++sweep;
                 probe = false;
@@ -826,27 +945,34 @@ namespace renderer::lighting::baking
             }
 
             const Uint64 started = SDL_GetPerformanceCounter();
+            swept = false;
+            const GLint tracebatch = glGetUniformLocation_(trace.program, "skyBakeBatch");
+            const GLint tracecolumns = glGetUniformLocation_(trace.program, "bakeTraceWidth");
+            if(tracebatch < 0 || tracecolumns < 0)
+            {
+                wait("trace shader is missing its batch uniforms");
+                stop(PAUSED);
+                return;
+            }
             const BatchBindings bindings;
             const BufferBinding history(2), batch(3), pixels(4), completion(5);
             Page &page = pages[currentpage];
             Placement &placement = placements[currentpage];
             const uint valid = uint(layout.pages[currentpage].valid);
-            const uint count = min(uint(indirect() ? gibakebatchsize : skybakebatchsize), valid - firsttexel);
-            if(!sweepsamples)
-            {
-                const int perpass = indirect() ? gibakesamplesperpass : skybakesamplesperpass;
-                sweepsamples = tally ? perpass : min(perpass, target - int(samplesfloor));
-            }
-            if(tally && !pending)
+            const uint count = min(uint(min(indirect() ? gibakebatchsize : skybakebatchsize, maxbatch)), valid - firsttexel);
+            if(!sweepsamples) sweepsamples = indirect() ? gibakesamplesperpass : skybakesamplesperpass;
+            if(!pending)
             {
                 fencesync = reinterpret_cast<PFNGLFENCESYNCPROC>(SDL_GL_GetProcAddress("glFenceSync"));
                 pollsync = reinterpret_cast<PFNGLCLIENTWAITSYNCPROC>(SDL_GL_GetProcAddress("glClientWaitSync"));
                 deletesync = reinterpret_cast<PFNGLDELETESYNCPROC>(SDL_GL_GetProcAddress("glDeleteSync"));
-                const uint zero[2] = {};
+                const uint zero[completionwords] = {};
                 if(!fencesync || !pollsync || !deletesync || !glMapBufferRange_ || !glUnmapBuffer_ ||
-                   !upload(pending, sizeof(zero), zero, GL_DYNAMIC_COPY))
+                   !glCopyBufferSubData_ || !upload(pending, sizeof(zero), zero, GL_DYNAMIC_COPY) ||
+                   !upload(readback, sizeof(zero), nullptr, GL_STREAM_READ))
                 {
                     wait("could not allocate asynchronous convergence tracking");
+                    endpoll();
                     stop(PAUSED);
                     return;
                 }
@@ -873,17 +999,20 @@ namespace renderer::lighting::baking
             glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 2, page.history);
             glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 3, batchbuffer);
             glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 4, placement.pixels);
-            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 5, tally ? pending : batchbuffer);
-            glUseProgram_(updateprogram);
-            glUniform4i_(glGetUniformLocation_(updateprogram, "skyBakeBatch"), firsttexel, count, sweepsamples, target);
-            dispatch(3, 0, count, pass(profiling::SKYBAKE_ACCUMULATE));
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 5, pending);
+            const GLuint gather = updateprograms[GATHER];
+            glUseProgram_(gather);
+            glUniform4i_(glGetUniformLocation_(gather, "skyBakeBatch"), firsttexel, count, sweepsamples, target);
+            dispatch(gather, 0, count, pass(profiling::SKYBAKE_ACCUMULATE));
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, tracefbo);
             glViewport(0, 0, tracewidth, (count + tracewidth - 1)/tracewidth);
             // The raw compute bind does not change Shader's cached fragment program.
             glUseProgram_(trace.program);
             trace.set();
-            LOCALPARAMI(skyBakeBatch, firsttexel, count, sweepsamples, target);
+            glUniform4i_(tracebatch, firsttexel, count, sweepsamples, target);
+            glUniform1ui_(tracecolumns, tracewidth);
+            LOCALPARAMI(bakeRetry, retry);
             LOCALPARAMI(skyBakeAdaptive, adaptive);
             LOCALPARAMI(giBakeProbe, sweep, resample, probe);
             {
@@ -891,25 +1020,29 @@ namespace renderer::lighting::baking
                 screenquad();
             }
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
-            glUseProgram_(updateprogram);
-            glUniform1i_(glGetUniformLocation_(updateprogram, "skyBakeAdaptive"), adaptive);
-            glUniform1i_(glGetUniformLocation_(updateprogram, "giBakeTally"), tally);
-            glUniform3f_(glGetUniformLocation_(updateprogram, "skyBakeThresholds"), minSamples, absolute, relative);
-            dispatch(0, 0, count, pass(profiling::SKYBAKE_ACCUMULATE));
+            const GLuint merge = updateprograms[MERGE];
+            glUseProgram_(merge);
+            glUniform4i_(glGetUniformLocation_(merge, "skyBakeBatch"), firsttexel, count, sweepsamples, target);
+            glUniform1i_(glGetUniformLocation_(merge, "skyBakeAdaptive"), adaptive);
+            glUniform1i_(glGetUniformLocation_(merge, "bakeRetry"), retry);
+            glUniform3f_(glGetUniformLocation_(merge, "skyBakeThresholds"), minSamples, absolute, relative);
+            dispatch(merge, 0, count, pass(profiling::SKYBAKE_ACCUMULATE));
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
-            if(adaptive || tally)
+            if(const GLenum error = glGetError())
             {
-                dispatch(1, 0, count, pass(profiling::SKYBAKE_ADAPTIVE));
-                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                conoutf(CON_ERROR, "%s: OpenGL error 0x%X during trace or atlas update.", name(), uint(error));
+                wait("paused after an OpenGL error during the batch");
+                endpoll();
+                currentpage = firsttexel = 0;
+                sweeptexels = 0;
+                stop(PAUSED);
+                return;
             }
-            glBindImageTexture_(0, bakedtexture(signal, currentpage), 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-            glBindImageTexture_(1, page.stats, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-            dispatch(2, firsttexel, count, pass(profiling::SKYBAKE_ATLAS));
-            dispatch(2, valid + placement.paddingends[firsttexel], placement.paddingends[firsttexel + count] - placement.paddingends[firsttexel],
-                     pass(profiling::SKYBAKE_PADDING));
-            glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
             submittedpages = max(submittedpages, currentpage + 1);
+            page.dirtyfirst = min(page.dirtyfirst, firsttexel);
+            page.dirtyend = max(page.dirtyend, firsttexel + count);
             firsttexel += count;
+            sweeptexels += count;
             if(firsttexel == valid)
             {
                 ++currentpage;
@@ -919,6 +1052,101 @@ namespace renderer::lighting::baking
             lastsubmit = started;
             wait("");
         }
+
+        void Bake::publish()
+        {
+            // Both sides of a tile boundary must display the same completed sweep.
+            if(publicationfailed || !swept || (bakestate == RUNNING && lastpublish && totalmillis - lastpublish < 1000)) return;
+            const GLuint program = updateprograms[PUBLISH];
+            if(!program) return;
+            swept = false;
+            const LightmapLayout &layout = lightmaplayout();
+            for(uint index = 0; index < submittedpages; ++index)
+            {
+                Page &page = pages[index];
+                if(page.dirtyfirst >= page.dirtyend) continue;
+                for(GLenum error; (error = glGetError()) != GL_NO_ERROR;) if(glerr) glerror(__FILE__, __LINE__, error);
+                const BatchBindings bindings;
+                const BufferBinding history(2), pixels(4);
+                const Placement &placement = placements[index];
+                const uint valid = uint(layout.pages[index].valid);
+                glUseProgram_(program);
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 2, page.history);
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 4, placement.pixels);
+                glBindImageTexture_(0, bakedtexture(signal, index), 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+                glBindImageTexture_(1, page.stats, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
+                dispatch(program, page.dirtyfirst, page.dirtyend - page.dirtyfirst, pass(profiling::SKYBAKE_ATLAS));
+                const uint firstpadding = placement.paddingends[page.dirtyfirst], endpadding = placement.paddingends[page.dirtyend];
+                dispatch(program, valid + firstpadding, endpadding - firstpadding, pass(profiling::SKYBAKE_PADDING));
+                glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+                if(const GLenum error = glGetError())
+                {
+                    conoutf(CON_ERROR, "%s: OpenGL error 0x%X while publishing atlas page %u.", name(), uint(error), index);
+                    publicationfailed = true;
+                    wait("paused after an atlas publication error");
+                    stop(PAUSED);
+                    return;
+                }
+                page.dirtyfirst = ~0u;
+                page.dirtyend = 0;
+                lastpublish = totalmillis;
+            }
+        }
+
+        void Bake::hudstatus(string &line, size_t valid) const
+        {
+            const char *label = indirect() ? "Indirect GI" : "Sky Lighting";
+            if(bakestate == COMPLETE)
+            {
+                if(!indirect() && failedsave) formatstring(line, "%s  |  Complete, save failed", label);
+                else if(!indirect() && !written) formatstring(line, "%s  |  Saving HDR atlas", label);
+                else formatstring(line, "%s  |  Complete", label);
+                return;
+            }
+            const char *state = bakestate == RUNNING ? "Baking" : bakestate == PAUSED ? "Paused" : "Cancelled";
+            if(!target || !valid)
+            {
+                formatstring(line, "%s  |  %s", label, state);
+                return;
+            }
+            const double fraction = double(sweeptexels)/valid;
+            if(confirmedpending == ~0u)
+                formatstring(line, "%s  |  %s  |  Sweep %u: %.0f%% of texels queued", label, state, sweep + 1, 100*fraction);
+            else if(adaptive)
+                formatstring(line, "%s  |  %s  |  %u texels remaining  |  Sweep %u: %.0f%% queued",
+                             label, state, confirmedpending, sweep + 1, 100*fraction);
+            else
+            {
+                const double accepted = min(99.99, 100.0*confirmedsamples/(double(valid)*target));
+                formatstring(line, "%s  |  %s  |  %.2f%% sampled  |  %u texels remaining", label, state, accepted, confirmedpending);
+            }
+        }
+    }
+
+    int drawlightmapbakehud(int width, int height, float scale)
+    {
+        if(!lightmapbakehud || (sky.bakestate == IDLE && gi.bakestate == IDLE)) return 0;
+        string lines[4];
+        int rows = 0;
+        const size_t valid = lightmaplayout().texels.size();
+        for(const Bake *job : { &sky, &gi })
+        {
+            if(job->bakestate == IDLE) continue;
+            job->hudstatus(lines[rows++], valid);
+            const char *detail = job->bakestate == RUNNING && !physical() ? "Waiting for Physical lighting" : job->waiting;
+            if(job->bakestate != COMPLETE && *detail) copystring(lines[rows++], detail);
+        }
+        float widest = 0;
+        loopi(rows) widest = max(widest, text_widthf(lines[i]));
+        const float step = FONTH*1.1f, panelheight = rows*step + FONTH/2.0f;
+        const float units = min(scale, min(width/(widest + FONTH), height/(2*panelheight)));
+        if(units <= 0) return 0;
+        pushhudscale(units);
+        resethudshader();
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        loopi(rows) draw_text(lines[i], width/units - text_widthf(lines[i]) - FONTH/2.0f, FONTH/2.0f + i*step);
+        pophudmatrix();
+        return int(ceilf(panelheight*units));
     }
 
     void resetlightmapbakes(bool unload)
@@ -934,6 +1162,11 @@ namespace renderer::lighting::baking
             }
         }
         releaseplacement();
+    }
+
+    bool lightmapbakepreviewactive()
+    {
+        return lightmapbakepreview && physical() && (sky.bakestate == RUNNING || gi.bakestate == RUNNING);
     }
 
     bool lightmapbakewatching(BakeSignal signal)
@@ -1031,7 +1264,8 @@ namespace renderer::lighting::baking
         {
             key.materials = raytracing::staticmaterialsignature(true);
             if(bake(SKY_BAKE).environment(key)) ::renderer::lighting::gi::renderlightmapbaketrace(SKY_BAKE, key, storage);
-            else skybakeoutput();
+            bake(SKY_BAKE).publish();
+            skybakeoutput();
         }
         if(indirect)
         {
@@ -1043,6 +1277,7 @@ namespace renderer::lighting::baking
             key.specular = pbrspecularscale;
             key.intensity = gibakeskyintensity();
             if(bake(INDIRECT_BAKE).environment(key)) ::renderer::lighting::gi::renderlightmapbaketrace(INDIRECT_BAKE, key, storage);
+            bake(INDIRECT_BAKE).publish();
         }
     }
 }

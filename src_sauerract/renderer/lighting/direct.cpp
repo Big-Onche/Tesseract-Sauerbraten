@@ -4,6 +4,7 @@
 #include "../renderer.h"
 #include "lighting.h"
 #include "gi/gi.h"
+#include "baking/lightmap.h"
 
 namespace renderer
 {
@@ -509,9 +510,21 @@ namespace renderer
                 if(inputs.packedstencil) glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, target, 0, 0);
             }
 
-            if(!diagnostic && layout.capture != DEBUG_CAPTURE) gi::renderworlddebug(storage);
-            const gi::Result indirect = layout.indirect && !diagnostic && layout.capture != DEBUG_CAPTURE ?
-                                        gi::render(inputs, samplecount) : gi::Result{};
+            gi::Result indirect;
+            if(!diagnostic && layout.capture != DEBUG_CAPTURE)
+            {
+                const int baked = baking::lightmapbakesignalmode();
+                if(baked && layout.indirect && (!fullbrightview || baking::lightmapsignaldebug))
+                {
+                    const int mode = baking::lightmapsignaldebug || baked == 10 ? -2 : -1;
+                    indirect = { baking::renderlightmapbakesignal(inputs.depth, samplecount != 0, baked), mode };
+                }
+                else if(!baked)
+                {
+                    gi::renderworlddebug(storage);
+                    if(layout.indirect) indirect = gi::render(inputs, samplecount);
+                }
+            }
             const ScopedSignalTextures gibinding(GL_TEXTURE_RECTANGLE, gi::SIGNAL_UNIT, indirect.texture ? 1 : 0, &indirect.texture);
 
             glActiveTexture_(GL_TEXTURE0);
