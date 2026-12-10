@@ -1,11 +1,15 @@
 #include "lightmapinternal.h"
 #include "../gi/gi.h"
 #include "../lighting.h"
+#include "../probes/probes.h"
 #include "../../raytracing/internal.h"
 #include "../../renderer.h"
 
 #include <array>
 #include <memory>
+
+extern string cfgname, sauerractcfgname;
+extern bool writeLightTransfer(stream &file);
 
 namespace renderer::lighting::baking
 {
@@ -79,6 +83,7 @@ namespace renderer::lighting::baking
             GLuint buffer = 0;
             GLsync fence = nullptr;
             uint page = 0;
+            uint64_t key = 0, sourceversion = 0;
             PFNGLFENCESYNCPROC fencesync = nullptr;
             PFNGLCLIENTWAITSYNCPROC pollsync = nullptr;
             PFNGLDELETESYNCPROC deletesync = nullptr;
@@ -92,9 +97,99 @@ namespace renderer::lighting::baking
                 fence = nullptr;
                 buffer = 0;
                 page = 0;
+                key = sourceversion = 0;
                 *source = 0;
             }
-        } output;
+        } output, pairedoutput;
+        uint64_t persistedkey = 0, persistedsource = 0, failedsource = 0;
+        constexpr uint sidecarversion = 1;
+        constexpr uint64_t hashseed = 14695981039346656037ull;
+        constexpr uint64_t sidecarheadersize = 36, sidecarfootersize = 8;
+        uint restoredlights = 0, restoredsky = 0, restoredatmosphere = 0;
+        bool restoredchecked = false;
+        vec restoredparameters(0);
+        string savedmap = "";
+        uint savedmapcrc = 0;
+
+        uint64_t hashbytes(uint64_t hash, const void *bytes, size_t count)
+        {
+            const auto *data = static_cast<const uchar *>(bytes);
+            for(size_t i = 0; i < count; ++i) hash = (hash ^ data[i])*1099511628211ull;
+            return hash;
+        }
+
+        struct LightKey : stream
+        {
+            uint64_t key;
+            explicit LightKey(uint64_t key) : key(key)
+            {
+            }
+            void close() override {}
+            bool end() override
+            {
+                return false;
+            }
+            size_t write(const void *bytes, size_t count) override
+            {
+                key = hashbytes(key, bytes, count);
+                return count;
+            }
+        };
+
+        uint64_t cachelayoutkey(const LightmapLayout &layout)
+        {
+            uint64_t key = hashseed;
+            const auto append = [&](const auto &values) { key = hashbytes(key, &values, sizeof(values)); };
+            const uint sizes[] = { uint(layout.size), uint(layout.padding), uint(layout.pages.size()),
+                                   uint(layout.charts.size()), uint(layout.triangles.size()) };
+            append(sizes);
+            append(layout.density);
+            const float lighting[] = { getfvar("lightingskyintensity"), pbrroughnessscale, pbrspecularscale,
+                                       getfvar("lightingpointemissionradius"), getfvar("lightingspotemissionradius") };
+            append(lighting);
+            const int sources[] = { getvar("lightingsky"), lightingpoint, lightingspot, lightingarea, getvar("lightingsun") };
+            append(sources);
+            const auto &mapentities = entities::getents();
+            for(int type : { ET_MAPMODEL, ET_LIGHT, ET_SPOTLIGHT }) loopv(mapentities)
+            {
+                const extentity &entity = *mapentities[i];
+                if(entity.type != type) continue;
+                append(entity.type);
+                append(entity.o);
+                const short attributes[] = { entity.attr1, entity.attr2, entity.attr3, entity.attr4, entity.attr5 };
+                append(attributes);
+            }
+            LightKey lightkey(key);
+            writeLightTransfer(lightkey);
+            key = lightkey.key;
+            for(const auto &chart : layout.charts)
+            {
+                const uint range[] = { chart.page, chart.surface, chart.firsttriangle, chart.triangles };
+                append(range);
+                for(const LightmapRect &rect : { chart.tile, chart.samples, chart.atlas })
+                {
+                    const int rectangle[] = { rect.x, rect.y, rect.w, rect.h };
+                    append(rectangle);
+                }
+            }
+            for(const auto &triangle : layout.triangles)
+            {
+                const uint indices[] = { triangle.texture, triangle.layertexture, triangle.firstchart, triangle.charts };
+                append(indices);
+                for(uint index : triangle.index) append(triangle.array->vdata[index].pos);
+            }
+            for(const char *name : { "sauerract/config/default_map_settings.cfg", static_cast<const char *>(cfgname),
+                                     static_cast<const char *>(sauerractcfgname) })
+            {
+                std::unique_ptr<stream> file(openfile(name, "rb"));
+                const uchar present = file != nullptr;
+                append(present);
+                if(!file) continue;
+                uchar bytes[4096];
+                while(const size_t count = file->read(bytes, sizeof(bytes))) key = hashbytes(key, bytes, count);
+            }
+            return key;
+        }
 
         enum Run { IDLE, RUNNING, PAUSED, CANCELLED, COMPLETE };
         struct Bake
@@ -102,7 +197,7 @@ namespace renderer::lighting::baking
             const BakeSignal signal;
             Run bakestate = IDLE;
             BakeEnvironment previous = {};
-            bool haveenvironment = false;
+            bool haveenvironment = false, restored = false;
             const char *waiting = "";
             uint currentpage = 0, firsttexel = 0, submittedpages = 0, sweep = 0;
             uint64_t confirmedsamples = 0;
@@ -278,9 +373,9 @@ namespace renderer::lighting::baking
             for(uint i = 0; i < pages.size(); ++i)
             {
                 const Page &page = pages[i];
-                if(page.stats)
+                if(page.stats || (restored && page.published))
                 {
-                    glDeleteTextures(1, &page.stats);
+                    if(page.stats) glDeleteTextures(1, &page.stats);
                     GLuint &texture = lightmapbaketexture(signal, i);
                     glDeleteTextures(1, &texture);
                     texture = 0;
@@ -289,6 +384,10 @@ namespace renderer::lighting::baking
                 if(page.filtered) glDeleteTextures(1, &page.filtered);
             }
             pages.clear();
+            restored = false;
+            if(pairedoutput.file) pairedoutput.close(true);
+            persistedkey = persistedsource = failedsource = 0;
+            restoredchecked = false;
             currentpage = firsttexel = submittedpages = sweep = 0;
             confirmedsamples = 0;
             sweeptexels = 0;
@@ -340,6 +439,7 @@ namespace renderer::lighting::baking
 
         void Bake::start()
         {
+            if(restored) resetpages();
             if(indirect() && bakestate == COMPLETE && adapt()) probe = true;
             if(confirmedexhausted)
             {
@@ -609,9 +709,8 @@ namespace renderer::lighting::baking
             }
         }
 
-        bool writeheader(const LightmapLayout &layout)
+        bool writeheader(stream &file, const LightmapLayout &layout)
         {
-            stream &file = *output.file;
             if(!file.putstring("SLMP") || !file.putlil<uint>(2) || !file.putlil<uint>(layout.size) || !file.putlil<uint>(layout.pages.size()) ||
                !file.putlil(layout.density) || !file.putlil<uint>(layout.padding) || !file.putlil<uint>(layout.charts.size())) return false;
             for(const LightmapChart &chart : layout.charts)
@@ -639,17 +738,13 @@ namespace renderer::lighting::baking
             return true;
         }
 
-        bool beginsave(const LightmapLayout &layout)
+        bool beginsave(Export &output, const LightmapLayout &layout, uint64_t sourceversion)
         {
             output.fencesync = reinterpret_cast<PFNGLFENCESYNCPROC>(SDL_GL_GetProcAddress("glFenceSync"));
             output.pollsync = reinterpret_cast<PFNGLCLIENTWAITSYNCPROC>(SDL_GL_GetProcAddress("glClientWaitSync"));
             output.deletesync = reinterpret_cast<PFNGLDELETESYNCPROC>(SDL_GL_GetProcAddress("glDeleteSync"));
             if(!output.fencesync || !output.pollsync || !output.deletesync || !glMapBufferRange_ || !glUnmapBuffer_) return false;
-            string map;
-            copystring(map, game::getclientmap());
-            fixmapname(map);
-            if(!*map || map[0] == '/' || map[0] == '\\') return false;
-            formatstring(output.path, "sauerract/maps/%s.lmap", map);
+            if(!lightmapsidecarpath(output.path, sourceversion ? "gilmap" : "lmap")) return false;
             formatstring(output.temporary, "%s.%llu.tmp", output.path, (unsigned long long)SDL_GetPerformanceCounter());
             path(output.path);
             path(output.temporary);
@@ -658,19 +753,43 @@ namespace renderer::lighting::baking
             copystring(output.source, findfile(output.temporary, "wb"));
             copystring(output.destination, findfile(output.path, "wb"));
             glGenBuffers_(1, &output.buffer);
-            return output.buffer && writeheader(layout);
+            if(!output.buffer) return false;
+            if(!sourceversion) return writeheader(*output.file, layout);
+            output.sourceversion = sourceversion;
+            output.key = hashseed;
+            const uint64_t layoutkey = cachelayoutkey(layout);
+            return output.file->putstring("SAGI") && output.file->putlil(sidecarversion) && output.file->putlil(lightmapsidecarcrc()) &&
+                   output.file->putlil(uint(layoutkey)) && output.file->putlil(uint(layoutkey >> 32)) &&
+                   output.file->putlil(uint(layout.size)) && output.file->putlil(uint(layout.pages.size())) &&
+                   output.file->putlil(layout.density) && output.file->putlil(uint(layout.padding));
         }
 
-        bool savepage(const LightmapLayout &layout)
+        bool writeexportpage(Export &output, const ushort *pixels, size_t components)
+        {
+            const size_t bytes = components*sizeof(ushort);
+            if(islittleendian())
+            {
+                if(output.sourceversion) output.key = hashbytes(output.key, pixels, bytes);
+                return output.file->write(pixels, bytes) == bytes;
+            }
+            std::vector<ushort> little(pixels, pixels + components);
+            lilswap(little.data(), components);
+            if(output.sourceversion) output.key = hashbytes(output.key, little.data(), bytes);
+            return output.file->write(little.data(), bytes) == bytes;
+        }
+
+        bool savepage(Export &output, const LightmapLayout &layout)
         {
             const size_t components = size_t(layout.size)*layout.size*4, bytes = components*sizeof(ushort);
-            const GLuint sky = bakedtexture(SKY_BAKE, output.page);
-            if(!sky)
+            const uint page = output.page % uint(layout.pages.size());
+            const BakeSignal signal = output.page < layout.pages.size() ? SKY_BAKE : INDIRECT_BAKE;
+            const GLuint textureid = output.sourceversion ? probebakedtexture(signal, page) : bakedtexture(signal, page);
+            if(!textureid)
             {
-                if(layout.pages[output.page].valid) return false;
+                if(layout.pages[page].valid) return false;
                 const std::vector<ushort> empty(components, 0);
                 ++output.page;
-                return output.file->write(empty.data(), bytes) == bytes;
+                return writeexportpage(output, empty.data(), components);
             }
             GLint pack;
             glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack);
@@ -684,13 +803,7 @@ namespace renderer::lighting::baking
                     const ushort *pixels = static_cast<const ushort *>(glMapBufferRange_(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
                     if(pixels)
                     {
-                        if(islittleendian()) success = output.file->write(pixels, bytes) == bytes;
-                        else
-                        {
-                            std::vector<ushort> little(pixels, pixels + components);
-                            lilswap(little.data(), components);
-                            success = output.file->write(little.data(), bytes) == bytes;
-                        }
+                        success = writeexportpage(output, pixels, components);
                         success = (glUnmapBuffer_(GL_PIXEL_PACK_BUFFER) != GL_FALSE) && success;
                     }
                     else success = false;
@@ -704,7 +817,7 @@ namespace renderer::lighting::baking
             {
                 GLint texture;
                 glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
-                glBindTexture(GL_TEXTURE_2D, sky);
+                glBindTexture(GL_TEXTURE_2D, textureid);
                 glBufferData_(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ);
                 const GLenum settings[] = { GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_SWAP_BYTES, GL_PACK_ALIGNMENT };
                 GLint previous[sizeof(settings)/sizeof(*settings)];
@@ -728,6 +841,11 @@ namespace renderer::lighting::baking
         void Bake::status() const
         {
             const LightmapLayout &layout = lightmaplayout();
+            if(restored)
+            {
+                conoutf("%s loaded from the map sidecar (%u atlas pages).", name(), uint(layout.pages.size()));
+                return;
+            }
             uint64_t processed = 0, finished = 0, samples = 0, bytes = 0, zeroirradiance = 0;
             std::array<uint64_t, 4> work = {}, paths = {}, rayevents = {};
             double rayattempts = 0, firsthits = 0, sumdistance = 0;
@@ -1465,6 +1583,11 @@ namespace renderer::lighting::baking
 
     void resetlightmapbakes(bool unload)
     {
+        if(unload)
+        {
+            *savedmap = 0;
+            savedmapcrc = 0;
+        }
         for(Bake *job : { &sky, &gi })
         {
             if(unload) clear(*job);
@@ -1488,8 +1611,9 @@ namespace renderer::lighting::baking
     {
         const auto ready = [](const Bake &job)
         {
+            const int denoise = job.denoiseiterations();
             return job.bakestate == COMPLETE && job.publication && !job.publicationfailed &&
-                   (!job.denoiseiterations() || job.filterfailed || (!job.filterpending && job.filteriterations == job.denoiseiterations()));
+                   (job.restored || !denoise || job.filterfailed || (!job.filterpending && job.filteriterations == denoise));
         };
         if(!ready(sky) || !ready(gi)) return 0;
         return (max(sky.publication, gi.publication) << 2) | (uint(gi.filterfailed) << 1) | uint(sky.filterfailed);
@@ -1513,7 +1637,7 @@ namespace renderer::lighting::baking
     GLuint bakedtexture(BakeSignal signal, uint page)
     {
         const auto &pages = bake(signal).pages;
-        if(page >= pages.size() || !pages[page].stats) return 0;
+        if(page >= pages.size() || (!pages[page].stats && !pages[page].published)) return 0;
         const LightmapPage &atlas = lightmaplayout().pages[page];
         return signal == INDIRECT_BAKE ? atlas.indirect : atlas.sky;
     }
@@ -1582,13 +1706,118 @@ namespace renderer::lighting::baking
         bake(signal).batch(trace);
     }
 
-    static void skybakeoutput()
+    bool lightmapsidecarpath(string &filename, const char *extension)
     {
-        if(sky.bakestate != COMPLETE || written || failedsave) return;
+        string map;
+        copystring(map, *savedmap ? savedmap : game::getclientmap());
+        fixmapname(map);
+        if(!*map || map[0] == '/' || map[0] == '\\') return false;
+        formatstring(filename, "sauerract/maps/%s.%s", map, extension);
+        path(filename);
+        return true;
+    }
+
+    uint lightmapsidecarcrc()
+    {
+        return savedmapcrc ? savedmapcrc : getmapcrc();
+    }
+
+    void lightmapmapwritten(const char *name, uint crc)
+    {
+        if(!crc || !name || !*name) return;
+        string map;
+        copystring(map, name);
+        fixmapname(map);
+        if(!*map || map[0] == '/' || map[0] == '\\') return;
+        copystring(savedmap, map);
+        savedmapcrc = crc;
+        if(pairedoutput.file) pairedoutput.close(true);
+        persistedkey = persistedsource = failedsource = 0;
+        probes::resavesidecar();
+    }
+
+    bool hassavedlightmaps()
+    {
+        string name;
+        return glslversion >= 430 && maxdrawbufs >= 5 && hasAFBO && hasTF && lightmapsidecarcrc() &&
+               lightmapsidecarpath(name, "gilmap") && fileexists(findfile(name, "rb"), "rb");
+    }
+
+    uint64_t lightmapcachekey()
+    {
+        return persistedsource == lightmapprobesource() ? persistedkey : 0;
+    }
+
+    bool loadsavedlightmaps()
+    {
+        string name;
+        if(!lightmapsidecarcrc() || !lightmapsidecarpath(name, "gilmap")) return false;
+        std::unique_ptr<stream> file(openfile(name, "rb"));
+        if(!file) return false;
         const LightmapLayout &layout = lightmaplayout();
-        bool success = output.file || beginsave(layout);
-        if(success && output.page < layout.pages.size()) success = savepage(layout);
-        if(success && output.page < layout.pages.size()) return;
+        const uint64_t pages = layout.pages.size(), pagebytes = uint64_t(layout.size)*layout.size*8;
+        const uint64_t payload = 2*pages*pagebytes;
+        char magic[4];
+        if(!pages || payload > 512ull*1024*1024 ||
+           file->size() != stream::offset(sidecarheadersize + payload + sidecarfootersize) ||
+           file->read(magic, sizeof(magic)) != sizeof(magic) || memcmp(magic, "SAGI", 4) ||
+           file->getlil<uint>() != sidecarversion || file->getlil<uint>() != lightmapsidecarcrc()) return false;
+        const uint64_t low = file->getlil<uint>(), high = file->getlil<uint>();
+        if(file->getlil<uint>() != uint(layout.size) || file->getlil<uint>() != pages || file->getlil<float>() != layout.density ||
+           file->getlil<uint>() != uint(layout.padding) || (low | (high << 32)) != cachelayoutkey(layout)) return false;
+
+        std::vector<ushort> pixels(size_t(pagebytes/sizeof(ushort)));
+        std::vector<GLuint> textures(size_t(2*pages), 0);
+        uint64_t hash = hashseed;
+        bool ok = true;
+        for(size_t i = 0; i < textures.size(); ++i)
+        {
+            if(file->read(pixels.data(), size_t(pagebytes)) != pagebytes)
+            {
+                ok = false;
+                break;
+            }
+            hash = hashbytes(hash, pixels.data(), size_t(pagebytes));
+            if(!layout.pages[i % pages].valid) continue;
+            lilswap(pixels.data(), pixels.size());
+            textures[i] = createlightmaptexture(layout.size, GL_RGBA16F, GL_HALF_FLOAT, pixels.data(), true);
+            if(!textures[i])
+            {
+                ok = false;
+                break;
+            }
+        }
+        const uint64_t hashlo = file->getlil<uint>(), hashhi = file->getlil<uint>();
+        if(!ok || !hash || hash != (hashlo | (hashhi << 32)))
+        {
+            glDeleteTextures(GLsizei(textures.size()), textures.data());
+            return false;
+        }
+        for(Bake *job : { &sky, &gi })
+        {
+            clear(*job);
+            job->pages.resize(pages);
+            for(uint i = 0; i < pages; ++i)
+            {
+                GLuint &dest = lightmapbaketexture(job->signal, i);
+                if(dest) glDeleteTextures(1, &dest);
+                dest = textures[i + (job->indirect() ? pages : 0)];
+                job->pages[i].published = dest != 0;
+            }
+            job->restored = true;
+            job->lastpublish = max(1, totalmillis);
+            job->publication = ++publicationrevision;
+            job->stop(COMPLETE);
+        }
+        persistedsource = lightmapprobesource();
+        persistedkey = hash;
+        restoredchecked = false;
+        conoutf("Loaded baked sky and GI lightmaps from %s.", name);
+        return true;
+    }
+
+    static bool commitexport(Export &output, bool success)
+    {
         if(success)
         {
             success = output.file->flush();
@@ -1603,6 +1832,54 @@ namespace renderer::lighting::baking
             }
         }
         output.close(!success);
+        return success;
+    }
+
+    static void pairedbakeoutput()
+    {
+        const uint64_t source = lightmapprobesource();
+        if(pairedoutput.file && pairedoutput.sourceversion != source) pairedoutput.close(true);
+        if(!lightmapsidecarcrc() || !source || source == persistedsource || source == failedsource) return;
+        const LightmapLayout &layout = lightmaplayout();
+        const uint64_t bytes = uint64_t(layout.size)*layout.size*layout.pages.size()*16;
+        bool success = bytes && bytes <= 512ull*1024*1024 && (pairedoutput.file || beginsave(pairedoutput, layout, source));
+        const size_t pages = 2*layout.pages.size();
+        if(success && pairedoutput.page < pages) success = savepage(pairedoutput, layout);
+        if(success && pairedoutput.page < pages) return;
+        const uint64_t hash = pairedoutput.key;
+        if(success) success = pairedoutput.file->putlil(uint(hash)) && pairedoutput.file->putlil(uint(hash >> 32));
+        if(commitexport(pairedoutput, success))
+        {
+            persistedsource = source;
+            persistedkey = hash;
+            conoutf("Saved baked sky and GI lightmaps to %s.", pairedoutput.path);
+        }
+        else
+        {
+            failedsource = source;
+            conoutf(CON_ERROR, "Could not save paired sky and GI lightmaps. Use savelightmaps to retry.");
+        }
+    }
+
+    ICOMMAND(savelightmaps, "", (),
+    {
+        if(!lightmapsidecarcrc()) conoutf("Save the map before writing its lighting sidecars.");
+        else if(!lightmapprobesource()) conoutf("Finish the sky and GI lightmap bakes before saving.");
+        else
+        {
+            failedsource = 0;
+            pairedbakeoutput();
+        }
+    });
+
+    static void skybakeoutput()
+    {
+        if(sky.bakestate != COMPLETE || written || failedsave) return;
+        const LightmapLayout &layout = lightmaplayout();
+        bool success = output.file || beginsave(output, layout, 0);
+        if(success && output.page < layout.pages.size()) success = savepage(output, layout);
+        if(success && output.page < layout.pages.size()) return;
+        success = commitexport(output, success);
         written = success;
         failedsave = !success;
         if(success) conoutf("Saved Sky Lighting atlas to %s.", output.path);
@@ -1629,7 +1906,28 @@ namespace renderer::lighting::baking
             if(indirect) lightmapbakewaiting(INDIRECT_BAKE, reason);
             return;
         }
-        if(!running && raytracing::ready() && !raytracing::scenepending())
+        if(bake(SKY_BAKE).restored || bake(INDIRECT_BAKE).restored)
+        {
+            uint statics, dynamics;
+            lightstoragerevisions(statics, dynamics);
+            const uint skyrevision = skysourcerevision(), atmosphere = skyatmosphererevision();
+            const vec parameters(gibakeskyintensity(), pbrroughnessscale, pbrspecularscale);
+            if(restoredchecked &&
+               (restoredlights != statics || restoredsky != skyrevision || restoredatmosphere != atmosphere || restoredparameters != parameters))
+            {
+                if(bake(SKY_BAKE).restored) clear(bake(SKY_BAKE));
+                if(bake(INDIRECT_BAKE).restored) clear(bake(INDIRECT_BAKE));
+                probes::cleanup();
+                conoutf("Baked lighting sidecars invalidated after a static lighting change.");
+                return;
+            }
+            restoredlights = statics;
+            restoredsky = skyrevision;
+            restoredatmosphere = atmosphere;
+            restoredparameters = parameters;
+            restoredchecked = true;
+        }
+        if(!running && (!bake(SKY_BAKE).restored || !bake(INDIRECT_BAKE).restored) && raytracing::ready() && !raytracing::scenepending())
             raytracing::preparereflectionmaterials(true);
 
         const LightStorage storage = lightstorage();
@@ -1639,7 +1937,7 @@ namespace renderer::lighting::baking
         key.atmosphere = skyatmosphererevision();
         key.rotation = bakeskyactive() ? getskyboxrotation() : 0;
         if(key.atmosphere) key.sun = getdirectionallightdir();
-        if(sky)
+        if(sky && !bake(SKY_BAKE).restored)
         {
             key.materials = raytracing::staticmaterialsignature(true);
             if(bake(SKY_BAKE).environment(key)) ::renderer::lighting::gi::renderlightmapbaketrace(SKY_BAKE, key, storage);
@@ -1647,7 +1945,7 @@ namespace renderer::lighting::baking
             bake(SKY_BAKE).denoise();
             skybakeoutput();
         }
-        if(indirect)
+        if(indirect && !bake(INDIRECT_BAKE).restored)
         {
             key.materials = raytracing::staticmaterialsignature(false);
             uint dynamics;
@@ -1660,5 +1958,6 @@ namespace renderer::lighting::baking
             bake(INDIRECT_BAKE).publish();
             bake(INDIRECT_BAKE).denoise();
         }
+        pairedbakeoutput();
     }
 }

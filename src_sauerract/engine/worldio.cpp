@@ -3,6 +3,9 @@
 #include "engine.h"
 #include "acoustics.h"
 #include "../renderer/hmm.h"
+#ifndef STANDALONE
+#include "../renderer/lighting/baking/lightmap.h"
+#endif
 #include "../renderer/particles/particles.h"
 #include "geometryprofile.h"
 
@@ -1152,6 +1155,7 @@ bool save_world(const char *mname, bool nolms)
     if(shouldsaveblendmap()) { renderprogress(0, "saving blendmap..."); saveblendmap(f); }
 
     const bool transferred = !nolms || writeLightTransfer(*f);
+    const uint savedcrc = f->getcrc();
     delete f;
     if(!transferred)
     {
@@ -1162,7 +1166,9 @@ bool save_world(const char *mname, bool nolms)
     if(nolms) return true;
     string lightmapname;
     validmapname(lightmapname, *mname ? mname : "untitled");
-    return saveLightEntities(lightmapname, true);
+    const bool saved = saveLightEntities(lightmapname, true);
+    if(saved) renderer::lighting::baking::lightmapmapwritten(lightmapname, savedcrc);
+    return saved;
 }
 
 static uint mapcrc = 0;

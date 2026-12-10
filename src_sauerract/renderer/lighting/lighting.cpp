@@ -81,6 +81,7 @@ namespace renderer
         void maploaded()
         {
             mapready = true;
+            baking::queuemaplightingload();
             invalidatelightinghistory();
         }
 

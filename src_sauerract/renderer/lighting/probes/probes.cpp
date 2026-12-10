@@ -4,7 +4,6 @@
 #include "../baking/lightmapinternal.h"
 #include "../gi/gi.h"
 #include "../../raytracing/internal.h"
-#include "../../renderer.h"
 
 #include <algorithm>
 #include <array>
@@ -88,10 +87,10 @@ namespace renderer::lighting::probes
         enum State { IDLE, RUNNING, PAUSED, FINALIZING, COMPLETE };
         State state = IDLE;
         uint64_t source = 0;
-        bool frameactive = false;
+        bool frameactive = false, savepending = false;
         vec avatar(0);
         std::vector<Probe> debugpositions;
-        int bounces = 0, roulette = 0;
+        int bounces = 0, roulette = 0, bakemode = 0;
         int spacing = 0, target = 0, offset = 0, samples = 0, gridmask = 0, trianglemask = 0, atlaspages = 0;
         size_t atlasbytes = 0, trianglebytes = 0, chartbytes = 0;
         GLuint grid = 0, volume = 0, history = 0, triangles = 0, charts = 0, atlases = 0, framebuffer = 0, raster = 0;
@@ -101,8 +100,8 @@ namespace renderer::lighting::probes
         PFNGLCLIENTWAITSYNCPROC pollsync = nullptr;
         PFNGLDELETESYNCPROC deletesync = nullptr;
         int signalwidth = 0, signalheight = 0, signalcount = 0;
-        constexpr uint cacheversion = 1;
-        constexpr size_t cacheheadersize = 40, cacherecordsize = 172;
+        constexpr uint cacheversion = 2;
+        constexpr size_t cacheheadersize = 40, cacherecordsize = 172, cachefootersize = 8;
         int testedcells = 0;
         const char *status = "idle";
         std::vector<Cell> cells;
@@ -135,7 +134,7 @@ namespace renderer::lighting::probes
             if(sampleframebuffer) glDeleteFramebuffers_(1, &sampleframebuffer);
             samplesignal = sampleframebuffer = 0;
             signalwidth = signalheight = signalcount = 0;
-            frameactive = false;
+            frameactive = savepending = false;
             source = 0;
             testedcells = offset = samples = gridmask = 0;
         }
@@ -446,10 +445,11 @@ namespace renderer::lighting::probes
             target = giprobesamples;
             bounces = baking::gibakebounces;
             roulette = baking::gibakerussianroulette;
+            bakemode = giprobebakemode;
             place(layout);
             if(positions.empty() || !uploadvolume(cells, positions, grid, volume, gridmask) ||
                !upload(history, positions.size()*accumulationbytes, nullptr, GL_DYNAMIC_COPY) || !setupraster()) return false;
-            return giprobebakemode || (buildlookup(layout) && copyatlases(layout));
+            return bakemode || (buildlookup(layout) && copyatlases(layout));
         }
 
         bool readprobes(std::vector<Probe> &probes)
@@ -465,90 +465,40 @@ namespace renderer::lighting::probes
             return true;
         }
 
-        bool cachepath(string &name)
+        uint64_t probecachechecksum(const std::vector<Cell> &locations, const std::vector<Probe> &probes)
         {
-            string map;
-            copystring(map, game::getclientmap());
-            fixmapname(map);
-            if(!*map || map[0] == '/' || map[0] == '\\' || strstr(map, "..")) return false;
-            formatstring(name, "sauerract/maps/%s.probes", map);
-            path(name);
-            return true;
-        }
-
-        uint64_t cachekey()
-        {
-            uint64_t key = 14695981039346656037ull;
-            const auto append = [&](const void *bytes, size_t size)
+            uint64_t hash = 14695981039346656037ull;
+            const auto append = [&](const auto &value)
             {
-                const auto *p = static_cast<const uchar *>(bytes);
-                for(size_t i = 0; i < size; ++i) key = (key ^ p[i])*1099511628211ull;
+                const auto little = lilswap(value);
+                const auto *bytes = reinterpret_cast<const uchar *>(&little);
+                for(size_t i = 0; i < sizeof(little); ++i) hash = (hash ^ bytes[i])*1099511628211ull;
             };
-            const auto &layout = baking::lightmaplayout();
-            const uint settings[] = { uint(layout.size), uint(layout.padding), uint(layout.pages.size()), uint(layout.charts.size()),
-                                      uint(baking::gibakebounces), uint(baking::gibakerussianroulette) };
-            append(settings, sizeof(settings));
-            const float lighting[] = { layout.density, gibakeskyintensity(), pbrroughnessscale, pbrspecularscale, getskyboxrotation() };
-            append(lighting, sizeof(lighting));
-            const uint64_t material = raytracing::staticmaterialsignature(false);
-            if(!material || !getmapcrc()) return 0;
-            append(&material, sizeof(material));
-
-            const LightStorage storage = lightstorage();
-            std::vector<GPULight> lights(storage.staticcount);
-            if(!lights.empty())
+            for(size_t i = 0; i < probes.size(); ++i)
             {
-                GLint previous;
-                glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previous);
-                glBindBuffer_(GL_COPY_READ_BUFFER, storage.staticbuffer);
-                glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, lights.size()*sizeof(GPULight), lights.data());
-                glBindBuffer_(GL_COPY_READ_BUFFER, previous);
-                for(const GPULight &light : lights)
-                    if(light.metadata[1] != SKY) append(&light, sizeof(light));
+                append(locations[i].x);
+                append(locations[i].y);
+                append(locations[i].z);
+                for(float value : probes[i].position.v) append(value);
+                for(uint value : probes[i].coefficients) append(value);
+                for(uint value : probes[i].visibility) append(value);
             }
-
-            // Compare actual source texels. This readback is only used by explicit save/load commands.
-            constexpr GLenum parameters[] = { GL_PACK_ALIGNMENT, GL_PACK_SWAP_BYTES, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS };
-            GLint values[5], previous, pack;
-            glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
-            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack);
-            glBindBuffer_(GL_PIXEL_PACK_BUFFER, 0);
-            loopi(5)
-            {
-                glGetIntegerv(parameters[i], &values[i]);
-                glPixelStorei(parameters[i], i == 0 ? 1 : 0);
-            }
-            glMemoryBarrier_(GL_TEXTURE_UPDATE_BARRIER_BIT);
-            std::vector<ushort> page(size_t(layout.size)*layout.size*4);
-            for(int signal = 0; signal < 2; ++signal) loopi(layout.pages.size())
-            {
-                const GLuint texture = baking::probebakedtexture(baking::BakeSignal(signal), i);
-                const uchar present = texture != 0;
-                append(&present, sizeof(present));
-                if(!present) continue;
-                glBindTexture(GL_TEXTURE_2D, texture);
-                glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_HALF_FLOAT, page.data());
-                append(page.data(), page.size()*sizeof(ushort));
-            }
-            loopi(5) glPixelStorei(parameters[i], values[i]);
-            glBindTexture(GL_TEXTURE_2D, previous);
-            glBindBuffer_(GL_PIXEL_PACK_BUFFER, pack);
-            return key;
+            return hash;
         }
 
         bool savecache()
         {
             string name, temporary;
             std::vector<Probe> records;
-            if(source != baking::lightmapprobesource() || !cachepath(name) || !readprobes(records)) return false;
-            const uint64_t key = cachekey();
-            if(!key) return false;
+            const uint64_t key = baking::lightmapcachekey();
+            if(!key || source != baking::lightmapprobesource() || !baking::lightmapsidecarpath(name, "probes") || !readprobes(records))
+                return false;
             formatstring(temporary, "%s.%llu.tmp", name, (unsigned long long)SDL_GetPerformanceCounter());
             std::unique_ptr<stream> file(openfile(temporary, "wb"));
             if(!file) return false;
-            bool ok = file->write("SAPROBES", 8) == 8 && file->putlil(cacheversion) && file->putlil(getmapcrc()) &&
+            bool ok = file->write("SAPROBES", 8) == 8 && file->putlil(cacheversion) && file->putlil(baking::lightmapsidecarcrc()) &&
                       file->putlil(uint(key)) && file->putlil(uint(key >> 32)) && file->putlil(uint(spacing)) &&
-                      file->putlil(uint(target)) && file->putlil(uint(giprobebakemode)) && file->putlil(uint(records.size()));
+                      file->putlil(uint(target)) && file->putlil(uint(bakemode)) && file->putlil(uint(records.size()));
             for(size_t i = 0; i < records.size() && ok; ++i)
             {
                 const Cell &cell = cells[i];
@@ -558,7 +508,8 @@ namespace renderer::lighting::probes
                 for(uint value : probe.coefficients) ok = ok && file->putlil(value);
                 for(uint value : probe.visibility) ok = ok && file->putlil(value);
             }
-            ok = ok && file->flush();
+            const uint64_t checksum = probecachechecksum(cells, records);
+            ok = ok && file->putlil(uint(checksum)) && file->putlil(uint(checksum >> 32)) && file->flush();
             file.reset();
             string src, dst;
             copystring(src, findfile(temporary, "wb"));
@@ -579,18 +530,20 @@ namespace renderer::lighting::probes
         {
             const uint64_t current = baking::lightmapprobesource();
             string name;
-            if(!current || !physical() || maxdrawbufs < 5 || !hasAFBO || !hasTF || !cachepath(name)) return false;
+            if(!current || glslversion < 430 || maxdrawbufs < 5 || !hasAFBO || !hasTF ||
+               !baking::lightmapsidecarpath(name, "probes")) return false;
             std::unique_ptr<stream> file(openfile(name, "rb"));
             if(!file) return false;
             char magic[8];
             if(file->read(magic, sizeof(magic)) != sizeof(magic) || memcmp(magic, "SAPROBES", 8) ||
-               file->getlil<uint>() != cacheversion || file->getlil<uint>() != getmapcrc()) return false;
+               file->getlil<uint>() != cacheversion || file->getlil<uint>() != baking::lightmapsidecarcrc()) return false;
             const uint64_t low = file->getlil<uint>(), high = file->getlil<uint>();
             const uint cachedspacing = file->getlil<uint>(), cachedsamples = file->getlil<uint>(), mode = file->getlil<uint>();
             const uint count = file->getlil<uint>();
-            if(!count || count > maxprobes || cachedspacing != uint(giprobesspacing) || mode != uint(giprobebakemode) ||
-               cachedsamples < 16 || cachedsamples > 4096 || file->size() != stream::offset(cacheheadersize + count*cacherecordsize) ||
-               (low | (high << 32)) == 0 || (low | (high << 32)) != cachekey()) return false;
+            if(!count || count > maxprobes || cachedspacing < 8 || cachedspacing > 256 || mode > 1 ||
+               cachedsamples < 16 || cachedsamples > 4096 ||
+               file->size() != stream::offset(cacheheadersize + count*cacherecordsize + cachefootersize) ||
+               (low | (high << 32)) == 0 || (low | (high << 32)) != baking::lightmapcachekey()) return false;
 
             std::vector<Cell> loadedcells(count);
             std::vector<Probe> loadedprobes(count);
@@ -616,7 +569,8 @@ namespace renderer::lighting::probes
                    !unique.insert(cell).second) return false;
             }
 
-            if(!anyvalid) return false;
+            const uint64_t checksumlo = file->getlil<uint>(), checksumhi = file->getlil<uint>();
+            if(!anyvalid || (checksumlo | (checksumhi << 32)) != probecachechecksum(loadedcells, loadedprobes)) return false;
             GLuint newgrid = 0, newvolume = 0;
             int newmask;
             if(!uploadvolume(loadedcells, loadedprobes, newgrid, newvolume, newmask))
@@ -632,6 +586,7 @@ namespace renderer::lighting::probes
             volume = newvolume;
             gridmask = newmask;
             spacing = cachedspacing;
+            bakemode = mode;
             samples = target = cachedsamples;
             testedcells = count;
             source = current;
@@ -657,6 +612,23 @@ namespace renderer::lighting::probes
         return frameactive && !drawtex && !(editmode && fullbright);
     }
 
+    bool fallbackenabled()
+    {
+        return giprobes != 0;
+    }
+
+    void resavesidecar()
+    {
+        if(state == COMPLETE) savepending = true;
+    }
+
+    bool loadsavedprobes()
+    {
+        if(!loadcache()) return false;
+        conoutf("Loaded %u baked probes from the map sidecar.", uint(positions.size()));
+        return true;
+    }
+
     void beginview()
     {
         frameactive = false;
@@ -676,6 +648,12 @@ namespace renderer::lighting::probes
         {
             releasevolume();
             if(state != RUNNING) transition(IDLE, "source lightmaps changed");
+        }
+        if(state == COMPLETE && savepending && baking::lightmapcachekey())
+        {
+            savepending = false;
+            if(savecache()) conoutf("Saved baked probes beside the map's GI lightmaps.");
+            else conoutf(CON_ERROR, "Could not save baked probes. Use saveprobes to retry.");
         }
         if(state == FINALIZING)
         {
@@ -700,6 +678,7 @@ namespace renderer::lighting::probes
                 return;
             }
             transition(COMPLETE, "complete");
+            savepending = true;
             conoutf("Baked %u probes at %d samples per probe (%u valid).", uint(positions.size()), target, valid);
             return;
         }
@@ -724,7 +703,7 @@ namespace renderer::lighting::probes
                 return;
             }
         }
-        if(const char *reason = gi::renderprobebaketrace(giprobebakemode == 0, lightstorage())) status = reason;
+        if(const char *reason = gi::renderprobebaketrace(bakemode == 0, lightstorage())) status = reason;
         else if(state == RUNNING) status = "running";
     }
 
@@ -944,7 +923,16 @@ namespace renderer::lighting::probes
     ICOMMAND(resumeprobebake, "", (), { if(state == PAUSED) transition(RUNNING, "running"); });
     ICOMMAND(cancelprobebake, "", (), { if(state == RUNNING || state == PAUSED || state == FINALIZING) cleanup(); });
     ICOMMAND(clearprobes, "", (), cleanup());
-    ICOMMAND(saveprobes, "", (), conoutf(savecache() ? "Saved baked probes." : "Could not save probes for the current lightmaps."));
+    ICOMMAND(saveprobes, "", (),
+    {
+        if(!baking::lightmapsidecarcrc()) conoutf("Save the map before writing its probe sidecar.");
+        else if(state != COMPLETE) conoutf("Finish baking probes before saving.");
+        else
+        {
+            savepending = true;
+            if(!baking::lightmapcachekey()) conoutf("Probe save queued until the paired lightmaps are saved.");
+        }
+    });
     ICOMMAND(loadprobes, "", (), conoutf(loadcache() ? "Loaded baked probes." : "No compatible probe cache for the current lightmaps."));
     ICOMMAND(probebakestatus, "", (),
     {
@@ -953,12 +941,13 @@ namespace renderer::lighting::probes
         const size_t gpu = (volume ? (positions.size() + 1)*sizeof(Probe) : 0) + (grid ? (gridmask + 1)*sizeof(Cell) : 0) +
                            (history ? positions.size()*accumulationbytes : 0) + atlasbytes + trianglebytes + chartbytes;
         const size_t screen = size_t(signalwidth)*signalheight*signalcount*8;
-        const size_t cache = state == COMPLETE ? cacheheadersize + positions.size()*cacherecordsize : 0;
+        const size_t cache = state == COMPLETE ? cacheheadersize + positions.size()*cacherecordsize + cachefootersize : 0;
         conoutf("Probe payload: %llu GPU bytes, %llu MSAA signal bytes, %llu CPU bytes, %llu cache bytes",
                 (unsigned long long)gpu, (unsigned long long)screen,
                 (unsigned long long)(cells.capacity()*sizeof(Cell) + (positions.capacity() + debugpositions.capacity())*sizeof(Probe)),
                 (unsigned long long)cache);
-        if(state == COMPLETE) conoutf("Baked-only lighting %s", active() && physical() ? "active" : "inactive");
+        if(physical() && fallbackenabled())
+            conoutf(active() ? "Baked-only lighting active" : "Dynamic PTGI fallback selected");
         std::vector<Probe> result;
         if(readprobes(result))
         {

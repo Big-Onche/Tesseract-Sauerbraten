@@ -8,7 +8,7 @@ namespace renderer::lighting::baking
     {
         LightmapLayout layout;
         uint64_t revision;
-        bool pending, report;
+        bool pending, report, loadqueued;
         int allocation = -1;
     }
 
@@ -38,7 +38,7 @@ namespace renderer::lighting::baking
     {
         invalidatelightmaps();
         resetlightmapbakes(true);
-        pending = report = false;
+        pending = report = loadqueued = false;
         allocation = -1;
     }
 
@@ -180,9 +180,17 @@ namespace renderer::lighting::baking
         COMMAND(lightmapallocate, "");
     }
 
+    void queuemaplightingload()
+    {
+        loadqueued = true;
+    }
+
     void updatelightmaps()
     {
-        if(!lightmaps || mainmenu || !worldroot || hwtexsize < 64) return;
+        if(mainmenu || !worldroot || hwtexsize < 64) return;
+        const bool restore = loadqueued && hassavedlightmaps();
+        loadqueued = false;
+        if(!lightmaps && !restore) return;
         if(!layout.size || pending)
         {
             layout.revision = ++revision;
@@ -197,6 +205,11 @@ namespace renderer::lighting::baking
             pending = false;
             if(report) lightmapstats();
             report = false;
+        }
+        if(restore)
+        {
+            if(!loadsavedlightmaps()) conoutf(CON_WARN, "Map lighting sidecar is incompatible or unreadable.");
+            else if(!probes::loadsavedprobes()) conoutf(CON_WARN, "No compatible baked probe sidecar for these lightmaps.");
         }
         if(allocation >= 0)
         {

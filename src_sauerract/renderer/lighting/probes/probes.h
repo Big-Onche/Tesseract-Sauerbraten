@@ -11,6 +11,9 @@ namespace renderer::lighting
     {
         void beginview();
         bool active();
+        bool fallbackenabled();
+        bool loadsavedprobes();
+        void resavesidecar();
         void update();
         void cleanup();
         constexpr int SIGNAL_UNIT = 28;

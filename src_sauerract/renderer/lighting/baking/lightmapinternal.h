@@ -46,6 +46,8 @@ namespace renderer::lighting::baking
     extern int gibakedebug, gibakesamples, gibakeadaptive;
     extern float skybakeintensity, gibakeintensity;
     void resetlightmapbakes(bool unload);
+    bool hassavedlightmaps();
+    bool loadsavedlightmaps();
     GLuint bakedtexture(BakeSignal signal, uint page);
     GLuint probebakedtexture(BakeSignal signal, uint page);
     GLuint displaybakedtexture(BakeSignal signal, uint page);

@@ -110,6 +110,11 @@ namespace renderer
             void invalidatelightmaps();
             void unloadlightmaps();
             void updatelightmaps();
+            void queuemaplightingload();
+            bool lightmapsidecarpath(string &filename, const char *extension);
+            uint64_t lightmapcachekey();
+            uint lightmapsidecarcrc();
+            void lightmapmapwritten(const char *name, uint crc);
             void renderlightmapdebug();
             void drawlightmapdebug(int width, int height);
             int lightmapbakesignalmode();

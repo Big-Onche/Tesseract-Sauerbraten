@@ -818,13 +818,13 @@ namespace renderer
 
             bool enabled()
             {
-                return ptgi != 0;
+                return !probes::active() && (ptgi || probes::fallbackenabled());
             }
 
             bool environmentimportance()
             {
                 return (baking::gibakeenvironmentimportance && baking::lightmapbakerunning(baking::INDIRECT_BAKE)) ||
-                       (gienvimportance && ((ptgi && !probes::active()) || baking::lightmapbakerunning(baking::SKY_BAKE) ||
+                       (gienvimportance && (enabled() || baking::lightmapbakerunning(baking::SKY_BAKE) ||
                                            (baking::giworlddebug && baking::worldreceiver.selected && (baking::giworldsignals & 1))));
             }
 
@@ -845,7 +845,7 @@ namespace renderer
 
             void request(bool physical)
             {
-                raytracing::require(raytracing::DIFFUSE_GI, physical && ((ptgi && !probes::active()) || baking::giworlddebug));
+                raytracing::require(raytracing::DIFFUSE_GI, physical && (enabled() || baking::giworlddebug));
             }
 
             namespace
@@ -1236,7 +1236,7 @@ namespace renderer
 
             Result render(const OpaqueInputs &inputs, int samples)
             {
-                if(!ptgi || probes::active()) return {};
+                if(!enabled()) return {};
                 lastspatialfbo = 0;
                 if(editmode && fullbright) return unavailable("fullbright");
                 if(!raytracing::prepare() || raytracing::scenepending()) return unavailable("waiting for the traced scene");

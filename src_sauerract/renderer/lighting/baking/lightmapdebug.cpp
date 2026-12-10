@@ -542,7 +542,7 @@ namespace renderer::lighting::baking
         if(lightmapsignaldebug == coverageview) return coveragedisplay;
         if((gibakedebug >= 1 && gibakedebug <= 3) || gibakedebug == 10) return gibakedebug;
         if(skybakedebug == 1) return 2;
-        return lightmapsignaldebug || lightmapbakepreviewactive() || probes::active() ? 3 : 0;
+        return lightmapsignaldebug || probes::active() || (!probes::fallbackenabled() && lightmapbakepreviewactive()) ? 3 : 0;
     }
 
     GLuint renderlightmapbakesignal(const OpaqueInputs &inputs, bool multisampled, int display)
