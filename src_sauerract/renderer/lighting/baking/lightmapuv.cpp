@@ -40,7 +40,8 @@ namespace renderer::lighting::baking
             {
                 const LightmapPoint &point = polygon.points[i];
                 const double after = distance(point);
-                if((before < 0) != (after < 0))
+                // Boundary vertices are already emitted below. Duplicating them can overflow the clipped polygon.
+                if((before < 0 && after > 0) || (before > 0 && after < 0))
                 {
                     const double fraction = before/(before - after);
                     LightmapPoint intersection = { previous.x + (point.x - previous.x)*fraction, previous.y + (point.y - previous.y)*fraction };
@@ -195,10 +196,15 @@ namespace renderer::lighting::baking
 
     LightmapPolygon cliplightmap(LightmapPolygon polygon, const LightmapRect &bounds)
     {
-        polygon = clipedge(polygon, true, bounds.x, 1);
-        polygon = clipedge(polygon, true, bounds.x + bounds.w, -1);
-        polygon = clipedge(polygon, false, bounds.y, 1);
-        return clipedge(polygon, false, bounds.y + bounds.h, -1);
+        return cliplightmap(polygon, { double(bounds.x), double(bounds.y) }, { double(bounds.x + bounds.w), double(bounds.y + bounds.h) });
+    }
+
+    LightmapPolygon cliplightmap(LightmapPolygon polygon, const LightmapPoint &lo, const LightmapPoint &hi)
+    {
+        polygon = clipedge(polygon, true, lo.x, 1);
+        polygon = clipedge(polygon, true, hi.x, -1);
+        polygon = clipedge(polygon, false, lo.y, 1);
+        return clipedge(polygon, false, hi.y, -1);
     }
 
     double lightmaparea(const LightmapPolygon &polygon)
@@ -409,6 +415,33 @@ namespace renderer::lighting::baking
         layout.projections.reserve(layout.triangles.size());
         for(uint id = 0; id < layout.triangles.size(); ++id) layout.projections.push_back(lightmapprojection(layout, id));
         unfoldlightmaps(layout);
+        std::vector<bool> localcharts(layout.triangles.size());
+        for(uint id = 0; id < layout.triangles.size(); ++id)
+        {
+            LightmapPolygon &projection = layout.projections[id];
+            if(lightmaparea(projection) > 0) continue;
+            const LightmapPolygon local = triangleprojection(layout.triangles[id], layout.density);
+            if(lightmaparea(local) <= 0) continue;
+            // A collapsed shared projection gets a local chart with its own grid origin.
+            projection = local;
+            localcharts[id] = true;
+            ++layout.recoveredprojections;
+        }
+        if(layout.recoveredprojections)
+        {
+            std::vector<uint> representatives(layout.triangles.size(), ~0u);
+            for(uint id = 0; id < layout.triangles.size(); ++id)
+            {
+                const uint surface = layout.triangles[id].surface;
+                if(localcharts[surface] && !localcharts[id]) representatives[surface] = min(representatives[surface], id);
+            }
+            for(uint id = 0; id < layout.triangles.size(); ++id)
+            {
+                uint &surface = layout.triangles[id].surface;
+                if(localcharts[id]) surface = id;
+                else if(localcharts[surface]) surface = representatives[surface];
+            }
+        }
         // Include both the neighboring bilinear tap and its closest coverage donor at a tile boundary.
         constexpr int overlap = 2;
         const int limit = min(128, layout.size - 2*layout.padding) - 2*overlap;
@@ -444,7 +477,7 @@ namespace renderer::lighting::baking
                 }
                 for(int x = int(floor((xmin - overlap)/limit))*limit; x < xmax + overlap; x += limit)
                 {
-                    if(lightmaparea(cliplightmap(row, { x - overlap, y - overlap, limit + 2*overlap, limit + 2*overlap })) <= 0) continue;
+                    if(lightmaparea(clipedge(clipedge(row, true, x - overlap, 1), true, x + limit + overlap, -1)) <= 0) continue;
                     Tile &tile = tiles[{ layout.triangles[id].surface, y, x }];
                     tile.sampletriangles.push_back(id);
                     if(lightmaparea(cliplightmap(projection, { x, y, limit, limit })) > 0) tile.drawtriangles.push_back(id);
@@ -475,7 +508,7 @@ namespace renderer::lighting::baking
                 }
             }
             const int left = int(floor(xmin)), bottom = int(floor(ymin));
-            const LightmapRect samples = { left, bottom, int(ceil(xmax)) - left, int(ceil(ymax)) - bottom };
+            const LightmapRect samples = { left, bottom, max(1, int(ceil(xmax)) - left), max(1, int(ceil(ymax)) - bottom) };
             LightmapTriangle &firsttriangle = layout.triangles[surface];
             if(!firsttriangle.surfacecharts) firsttriangle.firstsurfacechart = chart;
             ++firsttriangle.surfacecharts;

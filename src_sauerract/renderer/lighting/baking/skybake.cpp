@@ -9,7 +9,7 @@
 
 namespace renderer::lighting::baking
 {
-    VAR(skybakesamples, 1, 1024, 16777216);
+    VAR(skybakesamples, 1, 256, 16777216);
     VAR(skybakebatchsize, 1, 65536, 524288);
     VAR(skybakesamplesperpass, 1, 1, 16);
     VAR(skybakeadaptive, 0, 0, 1);
@@ -530,7 +530,7 @@ namespace renderer::lighting::baking
                    bakehash(uint(int(position.z*8)) + 0x85ebca77u);
         }
 
-        void reconstruct(const LightmapLayout &layout, const Placement &page, uint first, uint count)
+        void reconstruct(const LightmapLayout &layout, const Placement &page, uint first, uint count, uint sweep)
         {
             receivers.clear();
             receivers.reserve(count);
@@ -545,8 +545,11 @@ namespace renderer::lighting::baking
                     {
                         const size_t texelid = chart.firsttexel + index - base;
                         const LightmapTexel &texel = layout.texels[texelid];
-                        const LightmapTriangle &triangle = layout.triangles[texel.triangle];
-                        const LightmapReceiver receiver = lightmapreceiver(triangle, texel.triangle, texel.weights);
+                        // Sample overlapping tiles in the same order and spread sweeps across the covered strata.
+                        const uint phase = bakehash(texel.seed) + sweep*0x9e3779b9u;
+                        const LightmapStratum stratum = lightmapstratum(layout, chart, texel, double(phase)/4294967296.0);
+                        const LightmapTriangle &triangle = layout.triangles[stratum.triangle];
+                        const LightmapReceiver receiver = lightmapreceiver(triangle, stratum.triangle, stratum.weights);
                         uint signature = 0;
                         bool suspect = false;
                         if(lightmapraydiagnostics)
@@ -722,7 +725,7 @@ namespace renderer::lighting::baking
         void Bake::status() const
         {
             const LightmapLayout &layout = lightmaplayout();
-            uint64_t processed = 0, finished = 0, samples = 0, bytes = 0;
+            uint64_t processed = 0, finished = 0, samples = 0, bytes = 0, zeroirradiance = 0;
             std::array<uint64_t, 4> work = {}, paths = {}, rayevents = {};
             double rayattempts = 0, firsthits = 0, sumdistance = 0;
             float maxdisplacement = 0;
@@ -744,6 +747,7 @@ namespace renderer::lighting::baking
                     {
                         const uint count = uint(texel.mean.w);
                         processed += count > 0;
+                        zeroirradiance += count > 0 && texel.mean.x == 0 && texel.mean.y == 0 && texel.mean.z == 0;
                         finished += count >= uint(sampletarget()) || (adapt() && texel.variance.w > 0);
                         samples += count;
                         loopj(4)
@@ -774,6 +778,8 @@ namespace renderer::lighting::baking
             conoutf("%s %s: %llu/%llu initialized, %llu pending, %llu converged or capped (%.2f%%), %u/%u pages touched", name(),
                     states[bakestate], (unsigned long long)processed, (unsigned long long)valid, (unsigned long long)(valid - finished),
                     (unsigned long long)finished, valid ? 100.0*finished/valid : 0, submittedpages, uint(layout.pages.size()));
+            conoutf("%llu valid texels with zero accumulated samples, %llu sampled texels with zero irradiance",
+                    (unsigned long long)(valid - processed), (unsigned long long)zeroirradiance);
             conoutf("%llu samples, %.2f per texel, %llu invalid samples, %.0f samples/s, %llu GPU payload bytes (+%llu shared)",
                     (unsigned long long)samples, valid ? double(samples)/valid : 0, (unsigned long long)work[1],
                     seconds > 0 ? samples/seconds : 0, (unsigned long long)bytes, (unsigned long long)shared);
@@ -861,8 +867,8 @@ namespace renderer::lighting::baking
                         conoutf("%s %d/%d/%d: E/pi (%.8g %.8g %.8g), %u samples, variance %.8g, standard error %.8g, adaptive %d",
                                 job.name(), page, x, y, history.mean.x, history.mean.y, history.mean.z, uint(count), variance,
                                 sqrtf(variance/max(count, 1.0f)), history.variance.w > 0);
-                        conoutf("Chart %u, source triangle %u", id, texel.triangle);
-                        conoutf("Position %.8g %.8g %.8g, geometric normal %.6g %.6g %.6g, shading normal %.6g %.6g %.6g",
+                        conoutf("Chart %u, reference triangle %u", id, texel.triangle);
+                        conoutf("Reference position %.8g %.8g %.8g, geometric normal %.6g %.6g %.6g, shading normal %.6g %.6g %.6g",
                                 receiver.position.x, receiver.position.y, receiver.position.z,
                                 receiver.geometric.x, receiver.geometric.y, receiver.geometric.z,
                                 receiver.shading.x, receiver.shading.y, receiver.shading.z);
@@ -1118,7 +1124,7 @@ namespace renderer::lighting::baking
                     stop(PAUSED);
                     return;
                 }
-                reconstruct(layout, placement, firsttexel, count);
+                reconstruct(layout, placement, firsttexel, count, sweep);
             }
             if(!upload(batchbuffer, count*sizeof(BatchTexel), receivers.data(), GL_STREAM_DRAW))
             {

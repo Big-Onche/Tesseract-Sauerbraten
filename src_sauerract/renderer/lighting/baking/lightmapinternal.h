@@ -24,6 +24,7 @@ namespace renderer::lighting::baking
     };
     void buildlightmapfilterguides(const LightmapLayout &layout, std::vector<LightmapFilterGuide> &guides);
     LightmapPolygon cliplightmap(LightmapPolygon polygon, const LightmapRect &bounds);
+    LightmapPolygon cliplightmap(LightmapPolygon polygon, const LightmapPoint &lo, const LightmapPoint &hi);
     double lightmaparea(const LightmapPolygon &polygon);
     vec2 lightmapweights(const LightmapPolygon &triangle, const LightmapPoint &point, bool clampweights = true);
     LightmapPoint lightmapgridpoint(const LightmapPolygon &triangle, const vec2 &weights);
@@ -33,6 +34,7 @@ namespace renderer::lighting::baking
     void projectlightmaps(LightmapLayout &layout);
     void packlightmaps(LightmapLayout &layout);
     void rasterlightmaps(LightmapLayout &layout);
+    LightmapStratum lightmapstratum(const LightmapLayout &layout, const LightmapChart &chart, const LightmapTexel &texel, double phase);
     void cleanuplightmappages(LightmapLayout &layout);
     void cleanuplightmapdebug();
     void invalidatelightmapraydebug();

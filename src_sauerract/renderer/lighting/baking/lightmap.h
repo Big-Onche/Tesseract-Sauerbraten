@@ -38,6 +38,7 @@ namespace renderer
                 ushort texture, layertexture;
                 uint firstchart, charts, surface;
                 uint firstsurfacechart = 0, surfacecharts = 0; // Stored on the surface's representative triangle.
+                uint coveredtexels = 0, receivertexels = 0; // Intersections and selected receivers, including tile overlap.
             };
 
             struct LightmapChart
@@ -52,6 +53,15 @@ namespace renderer
                 ushort x, y; // Relative to the padded rectangle.
                 vec2 weights; // Barycentrics for vertices 1 and 2.
                 uint triangle, seed;
+                uint firststratum = 0;
+                uchar strata = 0; // Full texels can sample their triangle directly.
+            };
+
+            struct LightmapStratum
+            {
+                vec2 weights;
+                uint triangle;
+                float area;
             };
 
             struct LightmapReceiver
@@ -76,12 +86,13 @@ namespace renderer
                 uint64_t revision = 0;
                 int size = 0, padding = 0;
                 float density = 0;
-                size_t degenerate = 0;
+                size_t degenerate = 0, recoveredprojections = 0, conservative = 0;
                 std::vector<LightmapTriangle> triangles;
                 std::vector<LightmapPolygon> projections;
                 std::vector<LightmapChart> charts;
                 std::vector<uint> trianglecharts, charttriangles;
                 std::vector<LightmapTexel> texels;
+                std::vector<LightmapStratum> strata;
                 std::vector<LightmapPage> pages;
             };
 

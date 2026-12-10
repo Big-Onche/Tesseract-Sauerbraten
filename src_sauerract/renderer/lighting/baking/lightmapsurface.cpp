@@ -1,5 +1,6 @@
 #include "lightmapinternal.h"
 
+#include <array>
 #include <cfloat>
 
 namespace renderer::lighting::baking
@@ -134,14 +135,25 @@ namespace renderer::lighting::baking
             return { origin.x + sum.x/polygon.count, origin.y + sum.y/polygon.count };
         }
 
-        bool contains(const LightmapPolygon &triangle, const LightmapPoint &point)
+        bool containscenter(const LightmapPolygon &triangle, const LightmapPoint &point, double clearance = 1.0/64.0)
         {
+            // A chart basis can place an authored edge a few ULPs away from a grid center.
+            // Use the covered footprint when the center would sample a grazing point on that edge.
             loopi(3)
             {
                 const LightmapPoint &a = triangle.points[i], &b = triangle.points[(i + 1)%3];
-                if((b.x - a.x)*(point.y - a.y) < (b.y - a.y)*(point.x - a.x)) return false;
+                const double dx = b.x - a.x, dy = b.y - a.y;
+                if(dx*(point.y - a.y) - dy*(point.x - a.x) <= clearance*(fabs(dx) + fabs(dy))) return false;
             }
             return true;
+        }
+
+        constexpr int strataside = 4, numstrata = strataside*strataside;
+        constexpr double stratumsize = 1.0/strataside;
+
+        LightmapPoint stratumorigin(int x, int y, int stratum)
+        {
+            return { x + stratumsize*(stratum%strataside), y + stratumsize*(stratum/strataside) };
         }
     }
 
@@ -205,15 +217,27 @@ namespace renderer::lighting::baking
             LightmapPoint point = {};
             bool centered = false;
         };
-        std::vector<Coverage> cells;
+        struct Stratum
+        {
+            Coverage receiver;
+            double area = 0;
+        };
+        struct Cell
+        {
+            Coverage receiver;
+            std::array<Stratum, numstrata> strata;
+            bool full = false;
+        };
+        std::vector<Cell> cells;
         for(LightmapChart &chart : layout.charts)
         {
             const LightmapRect &bounds = chart.samples;
-            cells.assign(size_t(bounds.w)*bounds.h, Coverage{});
+            cells.assign(size_t(bounds.w)*bounds.h, Cell{});
             for(uint ref = chart.firsttriangle; ref < chart.firsttriangle + chart.triangles; ++ref)
             {
                 const uint id = layout.charttriangles[ref];
-                const LightmapPolygon projection = layout.projections[id];
+                LightmapTriangle &triangle = layout.triangles[id];
+                const LightmapPolygon &projection = layout.projections[id];
                 for(int y = bounds.y; y < bounds.y + bounds.h; ++y)
                 {
                     const LightmapPolygon row = cliplightmap(projection, { bounds.x, y, bounds.w, 1 });
@@ -226,15 +250,40 @@ namespace renderer::lighting::baking
                     }
                     for(int x = max(bounds.x, int(floor(lo))); x < min(bounds.x + bounds.w, int(ceil(hi))); ++x)
                     {
-                        Coverage &cell = cells[(y - bounds.y)*bounds.w + x - bounds.x];
-                        if(cell.centered) continue;
+                        Cell &cell = cells[(y - bounds.y)*bounds.w + x - bounds.x];
                         const LightmapPoint center = { x + 0.5, y + 0.5 };
-                        if(contains(projection, center)) cell = { 2, id, center, true };
+                        Coverage &receiver = cell.receiver;
+                        if(containscenter(projection, center))
+                        {
+                            if(!receiver.centered) receiver = { 2, id, center, true };
+                            if(!cell.full && containscenter(projection, { double(x), double(y) }, 0) &&
+                               containscenter(projection, { double(x + 1), double(y) }, 0) &&
+                               containscenter(projection, { double(x), double(y + 1) }, 0) &&
+                               containscenter(projection, { double(x + 1), double(y + 1) }, 0))
+                            {
+                                receiver = { 2, id, center, true };
+                                cell.full = true;
+                            }
+                        }
                         else
                         {
                             const LightmapPolygon covered = cliplightmap(projection, { x, y, 1, 1 });
                             const double area = lightmaparea(covered);
-                            if(area > cell.area) cell = { area, id, interior(covered) };
+                            if(area <= 0) continue;
+                            if(!receiver.centered && area > receiver.area) receiver = { area, id, interior(covered) };
+                        }
+                        ++triangle.coveredtexels;
+                        if(cell.full) continue;
+                        // Clip each stratum independently so split triangles can contribute across the footprint.
+                        loopk(numstrata)
+                        {
+                            const LightmapPoint lo = stratumorigin(x, y, k), hi = { lo.x + stratumsize, lo.y + stratumsize };
+                            const LightmapPolygon covered = cliplightmap(projection, lo, hi);
+                            const double area = lightmaparea(covered);
+                            if(area <= 0) continue;
+                            Stratum &stratum = cell.strata[k];
+                            stratum.area += area;
+                            if(area > stratum.receiver.area) stratum.receiver = { area, id, interior(covered) };
                         }
                     }
                 }
@@ -243,18 +292,18 @@ namespace renderer::lighting::baking
             chart.firsttexel = layout.texels.size();
             for(size_t i = 0; i < cells.size(); ++i)
             {
-                const Coverage &cell = cells[i];
+                const Coverage &cell = cells[i].receiver;
                 if(cell.area <= 0) continue;
                 const int x = int(i%bounds.w), y = int(i/bounds.w);
                 // Overlapping tile borders use the same receiver and sample stream.
                 const uint seed = uint(x + bounds.x)*0x9e3779b1u ^ uint(y + bounds.y)*0x85ebca77u;
                 const LightmapPolygon projection = layout.projections[cell.triangle];
-                const LightmapTriangle &source = layout.triangles[cell.triangle];
+                LightmapTriangle &source = layout.triangles[cell.triangle];
                 vec2 weights = lightmapweights(projection, cell.point);
                 if(lightmapinvalidorigin(source, lightmapreceiver(source, cell.triangle, weights)))
                 {
                     const LightmapPolygon covered = cliplightmap(projection, { x + bounds.x, y + bounds.y, 1, 1 });
-                    const LightmapPoint center = interior(covered);
+                    const LightmapPoint center = covered.count ? interior(covered) : cell.point;
                     // Retry only inside the same covered footprint and keep the closest acceptable point.
                     double best = 2;
                     for(int candidate = -1; candidate < covered.count; ++candidate)
@@ -269,7 +318,24 @@ namespace renderer::lighting::baking
                         weights = alternate;
                     }
                 }
-                layout.texels.push_back({ ushort(x + layout.padding), ushort(y + layout.padding), weights, cell.triangle, seed });
+                LightmapTexel texel = { ushort(x + layout.padding), ushort(y + layout.padding), weights, cell.triangle, seed };
+                if(!cells[i].full)
+                {
+                    double total = 0;
+                    for(const Stratum &stratum : cells[i].strata) total += stratum.area;
+                    texel.firststratum = uint(layout.strata.size());
+                    for(const Stratum &stratum : cells[i].strata)
+                    {
+                        if(stratum.area <= 0) continue;
+                        const Coverage &sample = stratum.receiver;
+                        layout.strata.push_back({ lightmapweights(layout.projections[sample.triangle], sample.point), sample.triangle,
+                                                 float(stratum.area/total) });
+                        ++texel.strata;
+                    }
+                }
+                layout.texels.push_back(texel);
+                ++source.receivertexels;
+                layout.conservative += !cell.centered;
             }
             chart.texels = layout.texels.size() - chart.firsttexel;
             LightmapPage &page = layout.pages[chart.page];
@@ -281,5 +347,30 @@ namespace renderer::lighting::baking
                 page.padding -= chart.texels;
             }
         }
+    }
+
+    LightmapStratum lightmapstratum(const LightmapLayout &layout, const LightmapChart &chart, const LightmapTexel &texel, double phase)
+    {
+        LightmapStratum receiver = { texel.weights, texel.triangle, 1.0f };
+        if(texel.strata)
+        {
+            for(uint i = texel.firststratum; i < texel.firststratum + texel.strata; ++i)
+            {
+                const LightmapStratum &stratum = layout.strata[i];
+                receiver = stratum;
+                phase -= stratum.area;
+                if(phase < 0) break;
+            }
+        }
+        else
+        {
+            const LightmapPoint lo = stratumorigin(chart.samples.x + texel.x - layout.padding, chart.samples.y + texel.y - layout.padding,
+                                                   int(numstrata*phase));
+            const LightmapPoint point = { lo.x + 0.5*stratumsize, lo.y + 0.5*stratumsize };
+            const LightmapPolygon &projection = layout.projections[texel.triangle];
+            // A rounded-away footprint can retain its original conservative receiver.
+            if(containscenter(projection, point, 0)) receiver.weights = lightmapweights(projection, point);
+        }
+        return receiver;
     }
 }

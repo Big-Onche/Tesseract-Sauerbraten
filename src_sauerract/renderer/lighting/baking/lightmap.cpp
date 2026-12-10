@@ -46,6 +46,11 @@ namespace renderer::lighting::baking
         else if(!layout.size) pending = true;
     });
     FVARFP(lightmapdensity, 1.0f, 8.0f, 256.0f, invalidatelightmaps());
+    ICOMMAND(lightmaptexelsize, "fN", (float *size, int *numargs),
+    {
+        if(*numargs && *size != lightmapdensity) setfvar("lightmapdensity", *size);
+        floatret(lightmapdensity);
+    });
     VARFP(lightmapatlassize, 64, 512, 2048, invalidatelightmaps());
     VARFP(lightmappadding, 0, 2, 16, invalidatelightmaps());
     VARFP(lightmapdebug, 0, 0, 9, cleanuplightmapdebug());
@@ -103,6 +108,7 @@ namespace renderer::lighting::baking
             const uint64_t valid = layout.texels.size(), empty = allocated - valid - padding;
             const size_t cpu = sizeof(layout) + layout.triangles.capacity()*sizeof(LightmapTriangle) +
                                layout.charts.capacity()*sizeof(LightmapChart) + layout.texels.capacity()*sizeof(LightmapTexel) +
+                               layout.strata.capacity()*sizeof(LightmapStratum) +
                                layout.pages.capacity()*sizeof(LightmapPage) + layout.projections.capacity()*sizeof(LightmapPolygon) +
                                (layout.trianglecharts.capacity() + layout.charttriangles.capacity())*sizeof(uint);
             const uint64_t gpu = textures*pagearea*8 + lightmapdebugbytes();
@@ -112,6 +118,20 @@ namespace renderer::lighting::baking
             conoutf("Texels: %llu allocated, %llu valid, %llu padding, %llu empty (%.2f%% valid)",
                     (unsigned long long)allocated, (unsigned long long)valid, (unsigned long long)padding, (unsigned long long)empty,
                     allocated ? 100.0*valid/allocated : 0.0);
+            std::vector<bool> coveredsurfaces(layout.triangles.size());
+            size_t uncoveredtriangles = 0, sharedtriangles = 0, uncoveredsurfaces = 0;
+            for(const LightmapTriangle &triangle : layout.triangles)
+            {
+                if(triangle.receivertexels) coveredsurfaces[triangle.surface] = true;
+                uncoveredtriangles += !triangle.coveredtexels;
+                sharedtriangles += triangle.coveredtexels && !triangle.receivertexels;
+            }
+            for(uint id = 0; id < layout.triangles.size(); ++id)
+                uncoveredsurfaces += layout.triangles[id].surface == id && !coveredsurfaces[id];
+            conoutf("Coverage: %llu surfaces with zero valid texels, %llu triangles with zero coverage, %llu triangles sharing all covered texels",
+                    (unsigned long long)uncoveredsurfaces, (unsigned long long)uncoveredtriangles, (unsigned long long)sharedtriangles);
+            conoutf("Coverage: %llu off-center receivers, %llu recovered UV projections",
+                    (unsigned long long)layout.conservative, (unsigned long long)layout.recoveredprojections);
             conoutf("Storage: %llu CPU bytes, %llu GPU payload bytes (%llu HDR textures)",
                     (unsigned long long)cpu, (unsigned long long)gpu, (unsigned long long)textures);
             if(size_t(lightmapdebugpage) < layout.pages.size())
@@ -122,6 +142,20 @@ namespace renderer::lighting::baking
             }
         }
         COMMAND(lightmapstats, "");
+
+        void lightmaptrianglecoverage(int *id)
+        {
+            if(*id < 0 || size_t(*id) >= layout.triangles.size())
+            {
+                conoutf("Lightmap triangle %d unavailable (%llu triangles).", *id, (unsigned long long)layout.triangles.size());
+                return;
+            }
+            const LightmapTriangle &triangle = layout.triangles[*id];
+            conoutf("Triangle %d, surface %u, element %u, index offset %u: %u charts, %u covered texels, %u reference receivers, UV area %.9g",
+                    *id, triangle.surface, triangle.element, triangle.first, triangle.charts, triangle.coveredtexels, triangle.receivertexels,
+                    0.5*lightmaparea(layout.projections[*id]));
+        }
+        COMMAND(lightmaptrianglecoverage, "i");
 
         void lightmapgenerate()
         {
