@@ -12,7 +12,7 @@ namespace renderer::lighting::baking
         uint frame;
         Uint64 start;
 
-        explicit LightmapProfile(profiling::Pass pass);
+        explicit LightmapProfile(profiling::Pass pass, bool enabled = true);
         ~LightmapProfile();
     };
 

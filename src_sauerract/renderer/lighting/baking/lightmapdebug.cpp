@@ -608,13 +608,19 @@ namespace renderer::lighting::baking
         diagnosticpages.clear();
     }
 
-    int lightmapbakesignalmode()
+    static int lightmapbakesignaldebugmode()
     {
-        if(drawtex) return 0;
         if(lightmapsignaldebug == coverageview) return coveragedisplay;
         if((gibakedebug >= 1 && gibakedebug <= 3) || gibakedebug == 10) return gibakedebug;
         if(skybakedebug == 1) return 2;
-        return lightmapsignaldebug || lightmapvisibilityactive() || lightmapautomaticdisplay() || probes::active() ||
+        return lightmapsignaldebug ? 3 : 0;
+    }
+
+    int lightmapbakesignalmode()
+    {
+        if(drawtex) return 0;
+        if(const int debugmode = lightmapbakesignaldebugmode()) return debugmode;
+        return lightmapvisibilityactive() || lightmapautomaticdisplay() || probes::active() ||
                (!probes::fallbackenabled() && lightmapbakepreviewactive()) ? 3 : 0;
     }
 
@@ -647,7 +653,8 @@ namespace renderer::lighting::baking
             return 0;
         }
 
-        LightmapProfile cpu(profiling::LIGHTMAP_DEBUG_CPU);
+        const bool debug = visibilitydebug || lightmapbakesignaldebugmode() != 0;
+        LightmapProfile cpu(profiling::LIGHTMAP_DEBUG_CPU, debug);
         GLint framebuffer, active, viewport[4];
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
@@ -729,7 +736,7 @@ namespace renderer::lighting::baking
             LOCALPARAMF(bakeSampleShift, sample.x*2.0f/vieww, sample.y*2.0f/viewh);
         }
         {
-            profiling::Scope gpu(collect ? profiling::LIGHTMAP_VISIBLE : profiling::LIGHTMAP_DEBUG_GPU);
+            profiling::Scope gpu(collect ? profiling::LIGHTMAP_VISIBLE : profiling::LIGHTMAP_DEBUG_GPU, collect || debug);
             drawworldcharts(layout, true, display, lightmapsignaldebug, collect, fillmissing);
         }
         if(collect) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);

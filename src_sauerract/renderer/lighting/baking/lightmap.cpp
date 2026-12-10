@@ -12,8 +12,8 @@ namespace renderer::lighting::baking
         int allocation = -1;
     }
 
-    LightmapProfile::LightmapProfile(profiling::Pass pass)
-        : pass(pass), frame(profiling::track(pass)), start(frame ? SDL_GetPerformanceCounter() : 0)
+    LightmapProfile::LightmapProfile(profiling::Pass pass, bool enabled)
+        : pass(pass), frame(enabled ? profiling::track(pass) : 0), start(frame ? SDL_GetPerformanceCounter() : 0)
     {
     }
 
