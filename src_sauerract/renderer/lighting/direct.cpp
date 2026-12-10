@@ -12,7 +12,7 @@ namespace renderer
     {
         namespace
         {
-            enum { SIGNAL_COUNT = 3, CURRENT_DIRECT_TAIL = 2 };
+            enum { SIGNAL_COUNT = 3, CURRENT_DIRECT_TAIL = 2, AO_UNIT = 27 };
             const GLenum signalattachments[SIGNAL_COUNT] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
             struct SignalBuffers
             {
@@ -212,7 +212,7 @@ namespace renderer
             void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, bool statistics,
                                 const TemporalOutput &history, const SpatialOutput &filtered, bool spatialdebug, GLuint reflections,
                                 int scaled, int checkerboard, int upscale, bool compact, const GLuint *reconstructed,
-                                const gi::Result &indirect)
+                                const gi::Result &indirect, const vec &aoparams)
             {
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -242,6 +242,7 @@ namespace renderer
                     const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, debug ? 3 : temporal ? 2 : 0, results);
                     program.set();
                     if(layout.indirect) gi::bindparams(indirect);
+                    LOCALPARAM(physicalAOParams, aoparams);
                     if(spatialdebug)
                     {
                         const bool inputvariance = lightingspatialdebug == 3;
@@ -526,6 +527,9 @@ namespace renderer
                 }
             }
             const ScopedSignalTextures gibinding(GL_TEXTURE_RECTANGLE, gi::SIGNAL_UNIT, indirect.texture ? 1 : 0, &indirect.texture);
+            vec aoparams(0, 0, 1);
+            const GLuint aotexture = diagnostic ? 0 : ambientocclusiontexture(aoparams);
+            const ScopedSignalTextures aobinding(GL_TEXTURE_RECTANGLE, AO_UNIT, aotexture ? 1 : 0, &aotexture);
 
             glActiveTexture_(GL_TEXTURE0);
             glBindTexture(target, inputs.color);
@@ -584,6 +588,7 @@ namespace renderer
                     const SamplingBindings sampling(layout.bluenoise ? samplingtexture() : 0, skyunit + 1);
                     program.set();
                     if(layout.indirect) gi::bindparams(indirect);
+                    LOCALPARAM(physicalAOParams, aoparams);
                     LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
                     LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, storage.localgridbase);
                     if(usevisibility) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
@@ -750,7 +755,7 @@ namespace renderer
                 else if(!scaled || !lightingresolutiondebug ||
                         !displayresolutiondebug(samplecount, histories, reconstructed, scaled, checkerboard, upscale))
                     displaysignals(*compositor, layout, samplecount, temporal != nullptr, variancedebug, history, filtered, spatialdebug != nullptr,
-                                   reflections, scaled, checkerboard, upscale, compact, reconstructed, indirect);
+                                   reflections, scaled, checkerboard, upscale, compact, reconstructed, indirect, aoparams);
                 loopi(2) if(checkerboard & (1 << i)) finishcheckerboard(i, lightingframe);
             }
             else invalidatelightinghistory();

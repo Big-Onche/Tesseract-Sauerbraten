@@ -182,7 +182,7 @@ void setbilateralshader(int radius, int pass, float depth)
 }
 
 static Shader *ambientobscuranceshader = NULL;
-static bool cortaoactive = false;
+static bool cortaoactive = false, aoready = false;
 
 Shader *loadambientobscuranceshader()
 {
@@ -273,6 +273,7 @@ void cleanupao()
 {
     renderer::cortao::cleanup();
     cortaoactive = false;
+    aoready = false;
     loopi(4) if(aofbo[i]) { glDeleteFramebuffers_(1, &aofbo[i]); aofbo[i] = 0; }
     loopi(4) if(aotex[i]) { glDeleteTextures(1, &aotex[i]); aotex[i] = 0; }
     if(aonoisetex) { glDeleteTextures(1, &aonoisetex); aonoisetex = 0; }
@@ -338,7 +339,8 @@ void viewao()
 
 void renderao()
 {
-    if(!ao) return;
+    aoready = false;
+    if(!ao || aow <= 0 || aoh <= 0) return;
 
     if(cortaoactive)
     {
@@ -353,6 +355,7 @@ void renderao()
         }
         glBindFramebuffer_(GL_FRAMEBUFFER, msaasamples ? msfbo : gfbo);
         glViewport(0, 0, vieww, viewh);
+        aoready = true;
         return;
     }
 
@@ -451,6 +454,18 @@ void renderao()
     glViewport(0, 0, vieww, viewh);
 
     aotimer.end();
+    aoready = true;
+}
+
+GLuint ambientocclusiontexture(vec &params)
+{
+    params = vec(0, 0, 1);
+    if(!ao || !aoready || drawtex || (editmode && fullbright)) return 0;
+    const GLuint texture = cortaoactive ? renderer::cortao::outputtexture() : (aotex[2] ? aotex[2] : aotex[0]);
+    if(!texture) return 0;
+    const bool native = cortaoactive || aotex[2];
+    params = vec(native ? 1.0f : float(aow)/vieww, native ? 1.0f : float(aoh)/viewh, aomin);
+    return texture;
 }
 
 void cleanupscale()
