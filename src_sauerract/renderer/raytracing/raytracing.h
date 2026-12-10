@@ -43,14 +43,14 @@ namespace renderer
                         unsigned int mask);
 
         void trackmodel(const void *key, const char *name, const vec &origin, float yaw, float pitch, float roll, float scale, unsigned int mask);
-        void setmappose(const void *key);
-        int beginpose(const void *key, model &m);
-        void beginposemesh(const void *triangles);
+        bool beginpose(const void *key, const model &m, bool mapmodel);
+        bool capturingpose();
+        void beginposemesh(model &m, const void *skin, int vertices, int triangles);
         void posevertex(const vec &position, const vec &normal, const vec2 &uv);
+        void posetriangle(unsigned int a, unsigned int b, unsigned int c);
         void endpose();
         bool beginragdoll(const void *key);
         void ragdollvertex(const vec &position);
-        void ragdolltriangle(unsigned int a, unsigned int b, unsigned int c);
 
         using SurfaceData = unsigned int (*)(unsigned int surface);
 

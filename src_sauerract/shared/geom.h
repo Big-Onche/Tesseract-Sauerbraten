@@ -1866,6 +1866,20 @@ struct half
         val = signbit | (ushort(exponent)<<10) | mantissa;
     }
 
+    float tofloat() const
+    {
+        const uint exponent = (val >> 10) & 31u, mantissa = val & 1023u;
+        if(!exponent)
+        {
+            const float magnitude = mantissa * (1.0f / 16777216.0f);
+            return val & 0x8000u ? -magnitude : magnitude;
+        }
+        const uint bits = (uint(val & 0x8000u) << 16) | ((exponent == 31 ? 255u : exponent + 112u) << 23) | (mantissa << 13);
+        float result;
+        memcpy(&result, &bits, sizeof(result));
+        return result;
+    }
+
     bool operator==(const half &h) const { return val == h.val; }
     bool operator!=(const half &h) const { return val != h.val; }
 };

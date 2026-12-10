@@ -85,7 +85,7 @@ struct skelmodel : animmodel
         }
 
         template<class T>
-        void serialize(T &v)
+        void serialize(T &v) const
         {
             if(interpindex >= 0)
             {
@@ -1406,6 +1406,64 @@ struct skelmodel : animmodel
             if(!vbocache->vbuf) genvbo(*vbocache);
         }
 
+        dualquat capturebone(const vert &v, const skelcacheentry &sc, const blendcacheentry *bc, int weights) const
+        {
+            if(!skel->usegpuskel)
+                return v.interpindex < skel->numgpubones ? sc.bdata[v.interpindex] : bc->bdata[v.interpindex - skel->numgpubones];
+
+            const blendcombo &blend = blendcombos[v.blend];
+            if(blend.interpindex >= 0)
+            {
+                dualquat bone = bc->bdata[blend.interpindex - skel->numgpubones];
+                if(weights > 1) bone.normalize();
+                return bone;
+            }
+
+            dualquat bone = sc.bdata[blend.interpbones[0]];
+            if(weights > 1)
+            {
+                // Match the normalized byte weights and signed quaternion sum in the vertex shader.
+                vvertgw packed;
+                blend.serialize(packed);
+                bone.mul(packed.weights[0] / 255.0f);
+                for(int i = 1; i < weights; ++i)
+                {
+                    const dualquat &next = sc.bdata[packed.bones[i] / 2];
+                    const float weight = packed.weights[i] / 255.0f;
+                    bone.real.madd(next.real, weight);
+                    bone.dual.madd(next.dual, weight);
+                }
+                bone.normalize();
+            }
+            return bone;
+        }
+
+        void capturemesh(const skelmesh &m, part *p, const skin &s, const skelcacheentry *sc, const blendcacheentry *bc)
+        {
+            using namespace renderer::raytracing;
+            beginposemesh(*p->model, &s, m.numverts, m.numtris);
+            const matrix4 &transform = matrixstack[matrixpos];
+            const float resize = p->model->scale * sizescale;
+            const int weights = min(m.maxweights, vweights);
+            loopi(m.numverts)
+            {
+                const vert &v = m.verts[i];
+                vec position = v.pos, normal = v.norm;
+                if(!sc || skel->usegpuskel)
+                    position = vec(half(position.x).tofloat(), half(position.y).tofloat(), half(position.z).tofloat());
+                if(sc)
+                {
+                    const dualquat bone = capturebone(v, *sc, bc, weights);
+                    position = bone.transform(position);
+                    normal = bone.transformnormal(normal);
+                }
+                const hvec2 uv(v.tc);
+                posevertex(transform.transform<vec>(position.mul(resize)), transform.transformnormal<vec>(normal),
+                           vec2(uv.x.tofloat(), uv.y.tofloat()));
+            }
+            loopi(m.numtris) posetriangle(m.tris[i].vert[0], m.tris[i].vert[1], m.tris[i].vert[2]);
+        }
+
         void render(const animstate *as, float pitch, const vec &axis, const vec &forward, dynent *d, part *p)
         {
             if(skel->shouldcleanup()) { skel->cleanup(); disablevbo(); }
@@ -1419,6 +1477,8 @@ struct skelmodel : animmodel
                     looprendermeshes(skelmesh, m,
                     {
                         p->skins[i].bind(m, as);
+                        if(m.canrender && m.numtris && Shader::lastshader && renderer::raytracing::capturingpose())
+                            capturemesh(m, p, p->skins[i], NULL, NULL);
                         m.render(as, p->skins[i], *vbocache);
                     });
                 }
@@ -1427,42 +1487,6 @@ struct skelmodel : animmodel
             }
 
             skelcacheentry &sc = skel->checkskelcache(p, as, pitch, axis, forward, !d || !d->ragdoll || d->ragdoll->skel != skel->ragdoll || d->ragdoll->millis == lastmillis ? NULL : d->ragdoll);
-            if(!(as->cur.anim & ANIM_NORENDER) && p == p->model->parts[0])
-            {
-                using namespace renderer::raytracing;
-                if(int budget = beginpose(d, *p->model))
-                {
-                    const matrix4 &transform = matrixstack[matrixpos];
-                    const float resize = p->model->scale * sizescale;
-                    const int permesh = max(1, budget/max(1, meshes.length()));
-                    loopv(meshes)
-                    {
-                        const skelmesh &m = *(const skelmesh *)meshes[i];
-                        if(!m.canrender || !m.numtris) continue;
-                        beginposemesh(m.tris);
-                        const int count = min(m.numtris, permesh);
-                        loopj(count)
-                        {
-                            const tri &triangle = m.tris[(static_cast<long long>(j)*m.numtris)/count];
-                            loopk(3)
-                            {
-                                const vert &v = m.verts[triangle.vert[k]];
-                                const blendcombo &blend = blendcombos[v.blend];
-                                dualquat bone = sc.bdata[blend.interpbones[0]];
-                                if(blend.weights[1])
-                                {
-                                    blendbones(bone, sc.bdata, blend);
-                                    bone.normalize();
-                                }
-                                const vec position = transform.transform<vec>(bone.transform(v.pos).mul(resize));
-                                const vec normal = transform.transformnormal<vec>(bone.transformnormal(v.norm));
-                                posevertex(position, normal, v.tc);
-                            }
-                        }
-                    }
-                    endpose();
-                }
-            }
             if(!(as->cur.anim&ANIM_NORENDER))
             {
                 int owner = &sc-&skel->skelcache[0];
@@ -1499,6 +1523,8 @@ struct skelmodel : animmodel
                 {
                     p->skins[i].bind(m, as);
                     if(skel->usegpuskel) skel->setgpubones(sc, bc, vblends);
+                    if(m.canrender && m.numtris && Shader::lastshader && renderer::raytracing::capturingpose())
+                        capturemesh(m, p, p->skins[i], &sc, bc);
                     m.render(as, p->skins[i], vc);
                 });
             }

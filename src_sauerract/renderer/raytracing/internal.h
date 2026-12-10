@@ -71,7 +71,7 @@ namespace renderer
             std::vector<SourceBatch> batches;
             uint base = 0;
             bool flat = false, flippednormals = false;
-            int modelmesh = -1;
+            MaterialSource modelmaterial = {};
         };
 
         struct Ray

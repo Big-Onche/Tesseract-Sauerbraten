@@ -603,9 +603,11 @@ static inline void renderbatchedmodel(model *m, const batchedmodel &b)
         if(b.flags&MDL_FULLBRIGHT) anim |= ANIM_FULLBRIGHT;
     }
 
-    if(b.mapentity) renderer::raytracing::setmappose(b.mapentity);
+    using namespace renderer::raytracing;
+    const void *key = b.mapentity ? static_cast<const void *>(b.mapentity) : static_cast<const void *>(b.d);
+    const bool capture = !(anim & ANIM_NORENDER) && beginpose(key, *m, b.mapentity != NULL);
     m->render(anim, b.basetime, b.basetime2, b.pos, b.yaw, b.pitch, b.roll, b.d, a, b.sizescale, b.colorscale);
-    if(b.mapentity) renderer::raytracing::setmappose(NULL);
+    if(capture) endpose();
 }
 
 VAR(maxmodelradiusdistance, 10, 200, 1000);
@@ -1117,7 +1119,7 @@ hasboundbox:
                 loopv(ragdoll->skel->tris)
                 {
                     const ragdollskel::tri &triangle = ragdoll->skel->tris[i];
-                    ragdolltriangle(triangle.vert[0], triangle.vert[1], triangle.vert[2]);
+                    posetriangle(triangle.vert[0], triangle.vert[1], triangle.vert[2]);
                 }
                 endpose();
             }

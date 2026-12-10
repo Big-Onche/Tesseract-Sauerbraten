@@ -377,47 +377,6 @@ struct vertmodel : animmodel
                 return;
             }
 
-            if(numframes > 1 && p == p->model->parts[0])
-            {
-                using namespace renderer::raytracing;
-                if(int budget = beginpose(d, *p->model))
-                {
-                    const matrix4 &transform = matrixstack[matrixpos];
-                    const float resize = p->model->scale * sizescale;
-                    const int permesh = max(1, budget/max(1, meshes.length()));
-                    loopv(meshes)
-                    {
-                        const vertmesh &m = *(const vertmesh *)meshes[i];
-                        if(!m.canrender || !m.numtris) continue;
-                        beginposemesh(m.tris);
-                        const int count = min(m.numtris, permesh);
-                        loopj(count)
-                        {
-                            const tri &triangle = m.tris[(static_cast<long long>(j)*m.numtris)/count];
-                            loopk(3)
-                            {
-                                const int index = triangle.vert[k];
-                                const vert &a = m.verts[as->cur.fr1*m.numverts + index];
-                                const vert &b = m.verts[as->cur.fr2*m.numverts + index];
-                                vec position = vec().lerp(a.pos, b.pos, as->cur.t);
-                                vec normal = vec().lerp(a.norm, b.norm, as->cur.t);
-                                if(as->interp < 1)
-                                {
-                                    const vert &c = m.verts[as->prev.fr1*m.numverts + index];
-                                    const vert &d = m.verts[as->prev.fr2*m.numverts + index];
-                                    position = vec().lerp(vec().lerp(c.pos, d.pos, as->prev.t), position, as->interp);
-                                    normal = vec().lerp(vec().lerp(c.norm, d.norm, as->prev.t), normal, as->interp);
-                                }
-                                const vec worldposition = transform.transform<vec>(position.mul(resize));
-                                const vec worldnormal = transform.transformnormal<vec>(normal);
-                                posevertex(worldposition, worldnormal, m.tcverts[index].tc);
-                            }
-                        }
-                    }
-                    endpose();
-                }
-            }
-
             vbocacheentry *vc = NULL;
             if(numframes<=1) vc = vbocache;
             else
@@ -452,10 +411,42 @@ struct vertmodel : animmodel
             looprendermeshes(vertmesh, m,
             {
                 p->skins[i].bind(m, as);
+                if(m.canrender && m.numtris && Shader::lastshader && renderer::raytracing::capturingpose())
+                    capturemesh(m, p, p->skins[i], *as);
                 m.render(as, p->skins[i], *vc);
             });
 
             loopv(p->links) calctagmatrix(p, p->links[i].tag, *as, p->links[i].matrix);
+        }
+
+        void capturemesh(const vertmesh &m, part *p, const skin &s, const animstate &as)
+        {
+            using namespace renderer::raytracing;
+            beginposemesh(*p->model, &s, m.numverts, m.numtris);
+            const matrix4 &transform = matrixstack[matrixpos];
+            const float resize = p->model->scale * sizescale;
+            const vert *first = m.verts + (numframes > 1 ? as.cur.fr1*m.numverts : 0);
+            const vert *second = m.verts + (numframes > 1 ? as.cur.fr2*m.numverts : 0);
+            loopi(m.numverts)
+            {
+                vec position = first[i].pos, normal = first[i].norm;
+                if(numframes > 1)
+                {
+                    position.lerp(second[i].pos, as.cur.t);
+                    normal.lerp(second[i].norm, as.cur.t);
+                    if(as.interp < 1)
+                    {
+                        const vert &a = m.verts[as.prev.fr1*m.numverts + i], &b = m.verts[as.prev.fr2*m.numverts + i];
+                        position = vec().lerp(vec().lerp(a.pos, b.pos, as.prev.t), position, as.interp);
+                        normal = vec().lerp(vec().lerp(a.norm, b.norm, as.prev.t), normal, as.interp);
+                    }
+                }
+                else position = vec(half(position.x).tofloat(), half(position.y).tofloat(), half(position.z).tofloat());
+                const hvec2 uv(m.tcverts[i].tc);
+                posevertex(transform.transform<vec>(position.mul(resize)), transform.transformnormal<vec>(normal),
+                           vec2(uv.x.tofloat(), uv.y.tofloat()));
+            }
+            loopi(m.numtris) posetriangle(m.tris[i].vert[0], m.tris[i].vert[1], m.tris[i].vert[2]);
         }
 
         virtual bool load(const char *name, float smooth) = 0;

@@ -10,6 +10,7 @@ namespace renderer
     namespace raytracing
     {
         VARP(rtdynamicinterval, 0, 50, 1000);
+        // Keep the saved setting compatible. Any nonzero value enables full mesh capture.
         VARP(rtanimationtriangles, 0, 512, 8192);
 
         struct TrackedModel
@@ -27,14 +28,7 @@ namespace renderer
         static uint nextchunk = 1, nextdynamic = 0x80000000u;
         static bool collecting;
         static TrackedModel *posing;
-        static const BIH *posebih;
         static SourceMesh *posemesh;
-        static const void *mapkey;
-
-        void setmappose(const void *key)
-        {
-            mapkey = key;
-        }
 
         void trackmodel(const void *key, const char *name, const vec &origin, float yaw, float pitch, float roll, float scale, uint mask)
         {
@@ -42,39 +36,47 @@ namespace renderer
             if(model *m = loadmodel(name)) trackmodel(key, *m, origin, yaw, pitch, roll, vec(scale, scale, scale), mask);
         }
 
-        int beginpose(const void *key, model &m)
+        bool beginpose(const void *key, const model &m, bool mapmodel)
         {
-            if((!key && !mapkey) || !rtanimationtriangles || shadowmapping || drawtex || !trackingmodels() || !m.name) return 0;
-            auto &records = key ? (collecting ? incoming : tracked) : maptracked;
-            if(!key) key = mapkey;
+            if(!key || !rtanimationtriangles || shadowmapping || drawtex || !trackingmodels() || !m.name) return false;
+            auto &records = mapmodel ? maptracked : (collecting ? incoming : tracked);
             auto found = records.find(key);
-            if(found == records.end()) return 0;
+            if(found == records.end()) return false;
             TrackedModel &record = found->second;
             if(!(record.mask & CHARACTER) || m.name != record.name ||
                (record.pose && record.posetime + rtdynamicinterval > totalmillis) ||
-               (record.pose && record.posetime == totalmillis)) return 0;
+               (record.pose && record.posetime == totalmillis)) return false;
             record.posetime = totalmillis;
             record.pose = std::make_shared<MeshData>();
             posing = &record;
-            posebih = m.bih ? m.bih : m.setBIH();
             posemesh = NULL;
-            return rtanimationtriangles;
+            return true;
         }
 
-        void beginposemesh(const void *triangles)
+        bool capturingpose()
+        {
+            return posing != NULL;
+        }
+
+        void beginposemesh(model &m, const void *skin, int vertices, int triangles)
         {
             posemesh = &posing->pose->geometry.source.emplace_back();
-            if(posebih) loopi(posebih->nummeshes)
+            posemesh->vertices.reserve(vertices);
+            posemesh->indices.reserve(size_t(triangles)*3);
+            if(!m.name) return;
+            // Model variants and linked parts can share triangle arrays while using different skins.
+            const BIH *bih = m.bih ? m.bih : m.setBIH();
+            if(bih) loopi(bih->nummeshes)
             {
-                if(posebih->meshes[i].tris != triangles) continue;
-                posemesh->modelmesh = i;
+                const BIH::mesh &mesh = bih->meshes[i];
+                if(mesh.skin != skin) continue;
+                posemesh->modelmaterial = { 0x80000000u | (mesh.tex ? mesh.tex->id : 0u), i, m.name };
                 break;
             }
         }
 
         void posevertex(const vec &position, const vec &normal, const vec2 &uv)
         {
-            posemesh->indices.push_back(uint(posemesh->vertices.size()));
             vertex &v = posemesh->vertices.emplace_back();
             v.pos = vec(position).sub(posing->origin);
             v.norm = bvec4(bvec(vec(normal).safenormalize()));
@@ -85,7 +87,6 @@ namespace renderer
         {
             if(posing->pose->geometry.source.empty()) posing->pose.reset();
             posing = NULL;
-            posebih = NULL;
             posemesh = NULL;
         }
 
@@ -107,7 +108,6 @@ namespace renderer
             tracked.clear();
             incoming.clear();
             maptracked.clear();
-            mapkey = NULL;
             chunkids.clear();
             nextchunk = 1;
             nextdynamic = 0x80000000u;
@@ -158,7 +158,7 @@ namespace renderer
             v.tc = vec(0, 0, 0);
         }
 
-        void ragdolltriangle(uint a, uint b, uint c)
+        void posetriangle(uint a, uint b, uint c)
         {
             posemesh->indices.push_back(a);
             posemesh->indices.push_back(b);
@@ -210,17 +210,15 @@ namespace renderer
 
             auto mesh = std::make_shared<MeshData>();
             mesh->posetime = record.posetime;
-            mesh->geometry.layout = update.layout;
+            // Posed models can refit binary bounds even when the static scene uses CWBVH.
+            mesh->geometry.layout = record.mask & RAGDOLL ? update.layout : BINARY;
             mesh->geometry.source = record.pose->geometry.source;
             mesh->geometry.deformable = true;
-            const model *m = record.mask & RAGDOLL ? NULL : loadmodel(record.name.c_str());
-            const BIH *bih = m ? m->bih : NULL;
             for(SourceMesh &source : mesh->geometry.source)
             {
-                int slot = source.modelmesh;
-                const BIH::mesh *surface = bih && slot >= 0 && slot < bih->nummeshes ? &bih->meshes[slot] : NULL;
-                uint texture = 0x80000000u | (surface && surface->tex ? surface->tex->id : 0u);
-                uint material = materialindex(update.materials, texture, surface ? slot : 0, surface ? record.name.c_str() : "");
+                const MaterialSource &skin = source.modelmaterial;
+                const uint texture = skin.name.empty() ? 0x80000000u : skin.surface;
+                const uint material = materialindex(update.materials, texture, skin.mesh, skin.name.c_str());
                 source.batches.push_back({ 0, uint(source.indices.size()), texture, ~0u, (material << 3) | 3u, USHRT_MAX });
             }
             if(found != update.poses.end()) update.previous.emplace(mesh.get(), found->second);
