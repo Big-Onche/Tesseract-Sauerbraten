@@ -535,6 +535,8 @@ namespace renderer
                     if(layout.indirect) indirect = gi::render(inputs, samplecount);
                 }
             }
+            // Shadow rays are traced inside the direct-lighting draws below.
+            const profiling::Scope shadowtimer(profiling::RT_SHADOW_TOTAL, usevisibility);
             const ScopedSignalTextures probebinding(GL_TEXTURE_2D_MULTISAMPLE, probes::SIGNAL_UNIT, models ? 1 : 0, &models);
             const ScopedSignalTextures gibinding(GL_TEXTURE_RECTANGLE, gi::SIGNAL_UNIT, indirect.texture ? 1 : 0, &indirect.texture);
             vec aoparams(0, 0, 1);

@@ -736,7 +736,9 @@ namespace renderer::lighting::baking
             LOCALPARAMF(bakeSampleShift, sample.x*2.0f/vieww, sample.y*2.0f/viewh);
         }
         {
-            profiling::Scope gpu(collect ? profiling::LIGHTMAP_VISIBLE : profiling::LIGHTMAP_DEBUG_GPU, collect || debug);
+            const profiling::Pass pass = collect ? profiling::LIGHTMAP_VISIBLE :
+                                         debug ? profiling::LIGHTMAP_DEBUG_GPU : profiling::LIGHTMAP_ATLAS_DRAW;
+            profiling::Scope gpu(pass);
             drawworldcharts(layout, true, display, lightmapsignaldebug, collect, fillmissing);
         }
         if(collect) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);

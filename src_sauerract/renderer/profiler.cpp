@@ -81,10 +81,24 @@ namespace renderer
                 "Visible lightmap identification and deduplication", "Visible lightmap eligibility", "Visible lightmap compaction",
                 "On-demand Sky Lighting trace", "On-demand multibounce GI trace", "On-demand accumulation", "On-demand atlas updates",
                 "On-demand lightmap filtering", "On-demand receiver and counter staging", "On-demand sky distribution",
-                "On-demand emitter distribution", "On-demand lighting total"
+                "On-demand emitter distribution", "On-demand lighting total",
+                "Baked GI / sky atlas draw", "Ray-traced shadows (total)", "Baked GI / sky atlas (total)", "Probes (total)"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;
+
+            PassSet passrange(Pass first, Pass last)
+            {
+                PassSet passes;
+                for(int i = first; i <= last; ++i) passes.set(i);
+                return passes;
+            }
+
+            const PassSet skybakepasses = passrange(SKYBAKE_TRACE, SKYBAKE_ENVIRONMENT);
+            const PassSet gibakepasses = passrange(GIBAKE_TRACE, GIBAKE_EMITTER).reset(GIBAKE_EMITTER_CANDIDATES);
+            const PassSet ondemandpasses = passrange(LIGHTMAP_VISIBLE, LIGHTMAP_VISIBLE_EMITTER);
+            const PassSet bakedatlaspasses = (skybakepasses | gibakepasses | ondemandpasses).set(LIGHTMAP_ATLAS_DRAW);
+            const PassSet probepasses = passrange(PROBE_ATLAS_COPY, PROBE_LOOKUP);
 
             struct QueryFrame
             {
@@ -165,15 +179,11 @@ namespace renderer
                     sum(GI_SPATIAL_TOTAL, spatial);
                     sum(GI_RECONSTRUCTION_TOTAL, reconstruction);
                     sum(GI_TOTAL, gi);
-                    PassSet bake;
-                    for(int i = SKYBAKE_TRACE; i <= SKYBAKE_ENVIRONMENT; ++i) bake.set(i);
-                    sum(SKYBAKE_TOTAL, bake);
-                    bake.reset();
-                    for(int i = GIBAKE_TRACE; i <= GIBAKE_EMITTER; ++i) if(i != GIBAKE_EMITTER_CANDIDATES) bake.set(i);
-                    sum(GIBAKE_TOTAL, bake);
-                    bake.reset();
-                    for(int i = LIGHTMAP_VISIBLE; i < LIGHTMAP_VISIBLE_TOTAL; ++i) bake.set(i);
-                    sum(LIGHTMAP_VISIBLE_TOTAL, bake);
+                    sum(SKYBAKE_TOTAL, skybakepasses);
+                    sum(GIBAKE_TOTAL, gibakepasses);
+                    sum(LIGHTMAP_VISIBLE_TOTAL, ondemandpasses);
+                    sum(BAKED_ATLAS_TOTAL, bakedatlaspasses);
+                    sum(PROBE_TOTAL, probepasses);
                     loopi(PASS_COUNT) if(valid[i]) record(frame.number, Pass(i), elapsed[i]);
                     head = (head + 1)%QUERY_FRAMES;
                     --pending;
@@ -257,9 +267,11 @@ namespace renderer
                 activepasses.set(GI_RECONSTRUCTION_TOTAL);
             if(pass >= GI_TRACE && pass <= GI_CHECKERBOARD_RECONSTRUCT && pass != GI_EMITTER_CANDIDATES_CPU)
                 activepasses.set(GI_TOTAL);
-            if(pass >= SKYBAKE_TRACE && pass <= SKYBAKE_ENVIRONMENT) activepasses.set(SKYBAKE_TOTAL);
-            if(pass >= GIBAKE_TRACE && pass <= GIBAKE_EMITTER && pass != GIBAKE_EMITTER_CANDIDATES) activepasses.set(GIBAKE_TOTAL);
-            if(pass >= LIGHTMAP_VISIBLE && pass < LIGHTMAP_VISIBLE_TOTAL) activepasses.set(LIGHTMAP_VISIBLE_TOTAL);
+            if(skybakepasses[pass]) activepasses.set(SKYBAKE_TOTAL);
+            if(gibakepasses[pass]) activepasses.set(GIBAKE_TOTAL);
+            if(ondemandpasses[pass]) activepasses.set(LIGHTMAP_VISIBLE_TOTAL);
+            if(bakedatlaspasses[pass]) activepasses.set(BAKED_ATLAS_TOTAL);
+            if(probepasses[pass]) activepasses.set(PROBE_TOTAL);
             return recordingframe;
         }
 
@@ -463,9 +475,12 @@ namespace renderer
             const PassSet &passes = recordingframe ? activepasses : visiblepasses;
             const auto onscreen = [&](int pass)
             {
-                return passes[pass] &&
-                       (pass < RT_UPLOAD || (pass >= RT_REFLECTION_ALL && pass <= RT_REFLECTION_UPSCALE) ||
-                        pass >= PHYSICAL_VISIBILITY_ANY);
+                if(!passes[pass] || (pass >= SKYBAKE_RECEIVERS && pass <= LIGHTMAP_ATLAS_DRAW)) return false;
+                if(passes[RT_SHADOW_TOTAL] &&
+                   (pass == PHYSICAL_LIGHTING || (pass >= PHYSICAL_VISIBILITY_ANY && pass <= PHYSICAL_VISIBILITY_CLOSEST) ||
+                    (pass >= PHYSICAL_SIGNAL_GENERATION && pass <= PHYSICAL_LIGHTING_DIAGNOSTIC) ||
+                    (pass >= PHYSICAL_TEMPORAL_TRACE && pass <= PHYSICAL_CHECKERBOARD_FALLBACK_PROBE))) return false;
+                return pass < RT_UPLOAD || (pass >= RT_REFLECTION_ALL && pass <= RT_REFLECTION_UPSCALE) || pass >= PHYSICAL_VISIBILITY_ANY;
             };
             int rows = 0;
             float labelwidth = text_widthf("Render pass");
