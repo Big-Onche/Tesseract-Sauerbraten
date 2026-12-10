@@ -129,7 +129,7 @@ namespace renderer
             const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
             const int extra = int(layout.bluenoise) + (diagnostics ? 0 : layout.indirect) +
                               int(!diagnostics && (layout.capture == NO_CAPTURE || (layout.capture == TEMPORAL_CAPTURE && layout.mode == RESOLVE)));
-            const int resolvetextures = layout.capture == TEMPORAL_CAPTURE && layout.mode == RESOLVE ? 2 : 0;
+            const int resolvetextures = layout.capture == TEMPORAL_CAPTURE ? 2 : 0;
             if(units < coverageSlots + 4 + int(hmmreceiver) + skyTextures + extra + resolvetextures ||
                combined < int(coverageunit) + coverageSlots + (sky ? 3 + resolvetextures : layout.bluenoise ? 2 : 0))
                 coverage = -1;

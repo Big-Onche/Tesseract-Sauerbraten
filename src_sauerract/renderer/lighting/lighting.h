@@ -91,10 +91,10 @@ namespace renderer
         Shader *loadvarianceshader(const DirectLayout &layout);
         Shader *loadvariancedebugshader();
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug = false);
-        bool setupsignals(int samples, bool split, bool compact = false);
+        bool setupsignals(int samples, bool split, int compactmask = 0);
         void cleanupsignals();
         int setupscaledlighting(int samples);
-        bool compactlightingcapture(int scaled, int reconstruction);
+        int compactlightingmask(int scaled, int reconstruction);
         const char *lightingresolutionprofile();
         int temporalrequests();
         int spatialrequests();

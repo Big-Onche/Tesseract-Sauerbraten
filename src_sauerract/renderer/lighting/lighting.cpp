@@ -203,7 +203,7 @@ namespace renderer
                         VisibilityShader visibility = preparevisibilityshader(capturelayout, hmmreceiver, false);
                         if(!visibility.pending && (visibility.shader || !visibilityshader.shader) &&
                            setupsignals(capturelayout.capturesamples(samples), capture == DEBUG_CAPTURE,
-                                        compactlightingcapture(activescaled, reconstructionrequests)))
+                                        compactlightingmask(activescaled, reconstructionrequests)))
                         {
                             shadinglayout = capturelayout;
                             directshader = captureshader;

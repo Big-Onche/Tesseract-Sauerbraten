@@ -21,6 +21,7 @@ namespace renderer
             {
                 constexpr int GBUFFER_UNIT = 16, SKY_UNIT = 19, BASE_UNIT = 22;
                 constexpr int ADAPTIVE_UNIT = 23;
+                constexpr int INCIDENT_UNIT = 25;
                 constexpr int STATS_BINDING = 13, STATS_WORDS = 36, SKY_ROWS = 32, SKY_COLUMNS = 64;
                 constexpr size_t DISTRIBUTION_HEADER = sizeof(uint)*(STATS_WORDS + SKY_ROWS*(SKY_COLUMNS + 1));
                 constexpr const char *shaderfile = "sauerract/config/glsl/lighting/gi/render.cfg";
@@ -1350,8 +1351,15 @@ namespace renderer
                 }
                 if(display <= 1)
                 {
-                    defformatstring(name, "ptgi_compose_%d_%d_%d", msaa, gdepthformat, key.packednormal);
-                    compose = generateshader(name, "ptgicomposeshader %s %d %d", name, msaa, key.packednormal);
+                    const uint stack = max(64u, raytracing::traversalstackwords());
+                    defformatstring(name, "ptgi_compose_%d_%d_%d_%d_%d_%u", msaa, gdepthformat, key.packednormal, bindless, key.basereceiver, stack);
+                    compose = queueshader(name, pending, "ptgicomposeshader %s %d %d %d %d %u", name, msaa, key.packednormal, bindless,
+                                          key.basereceiver, stack);
+                    if(pending)
+                    {
+                        setstatus("waiting for GI composition shader");
+                        return {};
+                    }
                 }
                 if(countdebug) count = generateshader("ptgi_count", "ptgicountshader ptgi_count");
                 if(adaptivedebug) count = generateshader("ptgi_adaptive_debug", "ptgiadaptivedebugshader ptgi_adaptive_debug");
@@ -1662,11 +1670,23 @@ namespace renderer
                 }
                 if(compose)
                 {
+                    const Textures materials(GL_TEXTURE_2D, 0, bindless ? 0 : raytracing::MATERIAL_TEXTURE_UNITS);
+                    const Textures incident(GL_TEXTURE_RECTANGLE, INCIDENT_UNIT, 1);
+                    const SkyBindings sky(skyactive(), SKY_UNIT, false);
                     composed.bind();
-                    sources.bind(0, signal);
+                    incident.bind(0, signal);
                     compose->set();
+                    const GLuint program = compose->program;
+                    bindtransport(program, bindless, ptgistatic != 0, storage);
                     bindreceiver(key);
+                    LOCALPARAMI(giFallbackDepth, ptgivalidate ? 0 : ptgibounces);
+                    LOCALPARAMI(giRoulette, girussianroulette, girussianroulettestart);
+                    LOCALPARAMI(giEstimator, ptgiestimator);
+                    LOCALPARAMI(giEnvironmentImportance, gienvimportance);
+                    LOCALPARAMI(giAtmosphereDistribution, 0);
+                    glUniform1ui_(glGetUniformLocation_(program, "giFallbackSample"), nextsample);
                     LOCALPARAMF(giIntensity, ptgiintensity);
+                    sky.bind(gienvimportance != 0);
                     draw(profiling::GI_COMPOSE);
                     signal = composed.texture;
                 }

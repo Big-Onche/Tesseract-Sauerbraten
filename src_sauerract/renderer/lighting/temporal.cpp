@@ -779,7 +779,6 @@ namespace renderer
             LOCALPARAMF(physicalCheckerboardFar, float(farplane));
             LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
             LOCALPARAM(physicalCurrentWorld, currentview.world);
-            LOCALPARAM(physicalCheckerboardCamera, currentview.camera);
             if(!debug)
             {
                 const LightStorage storage = lightstorage();

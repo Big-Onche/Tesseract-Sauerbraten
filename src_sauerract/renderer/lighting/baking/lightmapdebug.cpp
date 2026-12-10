@@ -191,6 +191,7 @@ namespace renderer::lighting::baking
                     gle::attrib(0.0f, 0.0f, float(surface & 0xFFFFu), float(surface >> 16));
                     gle::attrib(vec4(1, 1, 0, 0)); // Reversed bounds identify geometry with no chart.
                     gle::attrib(normal);
+                    gle::attrib(vec4(0, 0, 0, 0));
                 }
                 buffered += 3;
                 if(buffered >= 32760) flush();
@@ -258,22 +259,41 @@ namespace renderer::lighting::baking
                     const float scale = 1.0f/layout.size;
                     const vec4 bounds((chart.atlas.x + 0.5f)*scale, (chart.atlas.y + 0.5f)*scale,
                                       (chart.atlas.x + chart.atlas.w - 0.5f)*scale, (chart.atlas.y + chart.atlas.h - 0.5f)*scale);
-                    auto emit = [&](const LightmapPoint &point)
+                    if(baked)
                     {
-                        const vec2 weights = lightmapweights(projection, point), uv = lightmapatlasuv(layout, chart, point);
-                        gle::attrib(vec(positions[0]).add(vec(a).mul(weights.x)).add(vec(b).mul(weights.y)));
-                        if(diagnostic == coverageview)
-                            gle::attrib(uv.x, uv.y, float(id), 0.0f);
-                        else gle::attrib(uv.x, uv.y, float(point.x), float(point.y));
-                        if(baked) gle::attrib(bounds);
-                        gle::attrib(color);
-                    };
-                    for(int i = 1; i + 1 < polygon.count; ++i)
-                    {
-                        emit(polygon.points[0]);
-                        emit(polygon.points[i]);
-                        emit(polygon.points[i + 1]);
+                        // Keep the receiver's original triangle for raster depth interpolation.
+                        // Only the tile edges that split this triangle need a fragment clip.
+                        const float right = float(chart.tile.x + chart.tile.w), top = float(chart.tile.y + chart.tile.h);
+                        const vec4 tile(xmin < chart.tile.x ? float(chart.tile.x) : -FLT_MAX, ymin < chart.tile.y ? float(chart.tile.y) : -FLT_MAX,
+                                        xmax > right ? right : FLT_MAX, ymax > top ? top : FLT_MAX);
+                        loopi(3)
+                        {
+                            const LightmapPoint &point = projection.points[i];
+                            const vec2 uv = lightmapatlasuv(layout, chart, point);
+                            gle::attrib(positions[i]);
+                            gle::attrib(uv.x, uv.y, float(point.x), float(point.y));
+                            gle::attrib(bounds);
+                            gle::attrib(color, float(id));
+                            gle::attrib(tile);
+                        }
                         buffered += 3;
+                    }
+                    else
+                    {
+                        const auto emit = [&](const LightmapPoint &point)
+                        {
+                            const vec2 weights = lightmapweights(projection, point), uv = lightmapatlasuv(layout, chart, point);
+                            gle::attrib(vec(positions[0]).add(vec(a).mul(weights.x)).add(vec(b).mul(weights.y)));
+                            gle::attrib(uv.x, uv.y, float(point.x), float(point.y));
+                            gle::attrib(color);
+                        };
+                        for(int i = 1; i + 1 < polygon.count; ++i)
+                        {
+                            emit(polygon.points[0]);
+                            emit(polygon.points[i]);
+                            emit(polygon.points[i + 1]);
+                            buffered += 3;
+                        }
                     }
                     drawn = true;
                     if(buffered >= 32760) flush();
@@ -377,7 +397,11 @@ namespace renderer::lighting::baking
             gle::defvertex();
             gle::deftexcoord0(4);
             gle::defcolor(baked ? 4 : 3);
-            if(baked) gle::deftexcoord1(3);
+            if(baked)
+            {
+                gle::deftexcoord1(4);
+                gle::defnormal(4);
+            }
             gle::begin(GL_TRIANGLES);
             WorldDebug debug = { layout, baked, display, diagnostic };
             while(debug.first < layout.triangles.size())
@@ -645,7 +669,7 @@ namespace renderer::lighting::baking
         if(multisampled)
         {
             const vec2 sample = msaapositions.empty() ? vec2(0, 0) : vec2(msaapositions[0]).sub(0.5f);
-            LOCALPARAM(bakeSampleOffset, sample);
+            LOCALPARAMF(bakeSampleShift, sample.x*2.0f/vieww, sample.y*2.0f/viewh);
         }
         {
             profiling::Scope gpu(profiling::LIGHTMAP_DEBUG_GPU);

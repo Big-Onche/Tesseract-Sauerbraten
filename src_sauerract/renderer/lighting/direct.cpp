@@ -312,10 +312,10 @@ namespace renderer
             hasresolutionprofile = false;
         }
 
-        bool setupsignals(int samples, bool split, bool compact)
+        bool setupsignals(int samples, bool split, int compactmask)
         {
             if(!glDrawBuffers_ || (samples && !glTexImage2DMultisample_)) return false;
-            const int mask = compact ? 1 : (1 << SIGNAL_COUNT) - 1;
+            const int mask = compactmask ? compactmask : (1 << SIGNAL_COUNT) - 1;
             const bool changed = nativecapture.width != vieww || nativecapture.height != viewh || nativecapture.samples != samples ||
                                  nativecapture.mask != mask || nativecapture.split != split;
             if(nativecapture.setup(vieww, viewh, samples, mask, split)) return true;
@@ -377,9 +377,11 @@ namespace renderer
             return signals;
         }
 
-        bool compactlightingcapture(int scaled, int reconstruction)
+        int compactlightingmask(int scaled, int reconstruction)
         {
-            return scaled && (scaled & TEMPORAL_SKY || !skyactive()) && !(reconstruction & ~scaled);
+            if(!scaled || (!(scaled & TEMPORAL_SKY) && skyactive()) || (reconstruction & ~scaled)) return 0;
+            // A missing reduced sky estimate can produce a native sky sample in the second target.
+            return 1 | (scaled & TEMPORAL_SKY);
         }
 
         bool directcapturesize(int &width, int &height)
@@ -434,7 +436,7 @@ namespace renderer
             GLint blocks, units;
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
             glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
-            const int resolveunits = layout.capture == TEMPORAL_CAPTURE && layout.mode == RESOLVE ? 10 : 8;
+            const int resolveunits = layout.capture == TEMPORAL_CAPTURE ? 10 : 8;
             if(hwtexunits < max(layout.capture ? resolveunits : 0, 6 + int(layout.bluenoise)) || units < resolveunits ||
                blocks < 4 || (layout.mode != SINGLE && !hasTMS) ||
                ((layout.mode == MASKED_SAMPLES || layout.mode == RESOLVE_MASKED_SIGNALS) && !glSampleMaski_))
@@ -566,7 +568,7 @@ namespace renderer
             }
 
             Shader &program = usevisibility ? *visibility.shader : shader;
-            const bool compact = layout.capture == TEMPORAL_CAPTURE && nativecapture.mask == 1;
+            const bool compact = layout.capture == TEMPORAL_CAPTURE && (nativecapture.mask & (1 << CURRENT_DIRECT_TAIL)) == 0;
             const int native = temporalsignals & ~scaled;
             const int upscale = scaled & ((lightingupscale ? TEMPORAL_DIRECT : 0) | (skylightingupscale ? TEMPORAL_SKY : 0));
             const int animated = temporalsignals & (temporalrequests() | (spatial ? spatialrequests() : 0));
@@ -609,7 +611,7 @@ namespace renderer
                         LOCALPARAMI(physicalScaledSignals, scaled);
                         LOCALPARAMI(physicalCheckerboardSignals, checkerboard);
                         LOCALPARAMI(physicalCheckerboardParity, parity);
-                        if(scaled && !stream && layout.mode == RESOLVE) bindupsampleparams(upscale, samplecount);
+                        if(scaled && !stream) bindupsampleparams(upscale, samplecount);
                         LOCALPARAMI(physicalSampleTiles, sampletiles);
                         LOCALPARAMI(physicalSampleMap, samplemap);
                         if(sampletiles) LOCALPARAMI(physicalDirectSize, reducedcapture[0].width, reducedcapture[0].height);
@@ -721,7 +723,7 @@ namespace renderer
 
             if(capture) glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, nativecapture.fbo);
             {
-                const int resolvetextures = scaled && layout.mode == RESOLVE ? 2 : 0;
+                const int resolvetextures = scaled ? 2 : 0;
                 const ScopedSignalTextures resolve(GL_TEXTURE_RECTANGLE, skyunit + 3, resolvetextures, reconstructed);
                 const bool currentonly = (scaled & TEMPORAL_DIRECT) && (!evaluatesky || (scaled & TEMPORAL_SKY));
                 const profiling::Pass nativepass = samplemap ?
