@@ -520,11 +520,13 @@ namespace renderer
             if(!diagnostic && layout.capture != DEBUG_CAPTURE)
             {
                 const int baked = baking::lightmapbakesignalmode();
-                if(baked && layout.indirect && (!fullbrightview || baking::lightmapsignaldebug))
+                const bool collect = baking::lightmapvisibilityactive();
+                if(baked && layout.indirect && (!fullbrightview || baking::lightmapsignaldebug || collect))
                 {
-                    const int mode = baking::lightmapsignaldebug || baked == 10 ? -2 : -1;
-                    indirect = { baking::renderlightmapbakesignal(inputs, samplecount != 0, baked), mode };
-                    if(layout.indirect == 2 && baked == 3 && !baking::lightmapsignaldebug)
+                    const int mode = baking::lightmapsignaldebug || (collect && baking::lightmapvisibilitydebug) || baked == 10 ? -2 : -1;
+                    const GLuint texture = baking::renderlightmapbakesignal(inputs, samplecount != 0, baked);
+                    if(!fullbrightview || mode == -2) indirect = { texture, mode };
+                    if(!fullbrightview && layout.indirect == 2 && baked == 3 && mode == -1)
                         models = probes::rendermultisample(inputs, samplecount);
                 }
                 else if(!baked)

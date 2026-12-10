@@ -190,7 +190,7 @@ namespace renderer::lighting::baking
         if(mainmenu || !worldroot || hwtexsize < 64) return;
         const bool restore = loadqueued && hassavedlightmaps();
         loadqueued = false;
-        if(!lightmaps && !restore) return;
+        if(!lightmaps && !restore && !gibakeondemand && !lightmapvisibilitydebug) return;
         if(!layout.size || pending)
         {
             layout.revision = ++revision;

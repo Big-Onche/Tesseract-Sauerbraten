@@ -683,7 +683,7 @@ namespace renderer::lighting::probes
             return;
         }
         if(state != RUNNING) return;
-        if(!current)
+        if(!current || (!source && !baking::lightmapprobeinputsready()))
         {
             status = "waiting for completed bakegi and bakesky lightmaps";
             return;
@@ -947,7 +947,8 @@ namespace renderer::lighting::probes
                 (unsigned long long)(cells.capacity()*sizeof(Cell) + (positions.capacity() + debugpositions.capacity())*sizeof(Probe)),
                 (unsigned long long)cache);
         if(physical() && fallbackenabled())
-            conoutf(active() ? "Baked-only lighting active" : "Dynamic PTGI fallback selected");
+            conoutf(active() ? "Baked-only lighting active" : baking::lightmapautomaticdisplay() ? "Baked world lighting without model probes" :
+                                                     "Dynamic PTGI fallback selected");
         std::vector<Probe> result;
         if(readprobes(result))
         {

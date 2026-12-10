@@ -17,6 +17,11 @@ namespace renderer::lighting::baking
     };
 
     extern int lightmapdebug, lightmapdebugpage;
+    extern int gibakeondemand, lightmapvisibilityatlas, lightmapvisibilitysignal;
+    void beginlightmapvisibility();
+    void resetlightmapvisibility(bool unload);
+    bool bindlightmapvisibility(uint page, bool collect);
+    void setlightmapvisibilityparams(uint page, bool collect);
     struct LightmapFilterGuide
     {
         vec4 position, geometric, shading;

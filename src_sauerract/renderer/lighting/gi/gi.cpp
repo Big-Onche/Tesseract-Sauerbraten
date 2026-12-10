@@ -726,7 +726,7 @@ namespace renderer
                     alias("lightmapbakeshaderabi", "");
                     const bool loaded = execfile("sauerract/config/glsl/lighting/baking/skybake.cfg");
                     identflags = flags;
-                    return bakealiases = loaded && !strcmp(getalias("lightmapbakeshaderabi"), "5");
+                    return bakealiases = loaded && !strcmp(getalias("lightmapbakeshaderabi"), "6");
                 }
 
                 void inspectpixel(int x, int y)
@@ -819,13 +819,15 @@ namespace renderer
 
             bool enabled()
             {
-                return !probes::active() && (ptgi || probes::fallbackenabled());
+                return !probes::active() && !baking::lightmapautomaticdisplay() && (ptgi || probes::fallbackenabled());
             }
 
             bool environmentimportance()
             {
-                return (baking::gibakeenvironmentimportance && baking::lightmapbakerunning(baking::INDIRECT_BAKE)) ||
+                return (baking::gibakeenvironmentimportance &&
+                        (baking::lightmapbakerunning(baking::INDIRECT_BAKE) || baking::lightmapbakeautomatic(baking::INDIRECT_BAKE))) ||
                        (gienvimportance && (enabled() || baking::lightmapbakerunning(baking::SKY_BAKE) ||
+                                           baking::lightmapbakeautomatic(baking::SKY_BAKE) ||
                                            (baking::giworlddebug && baking::worldreceiver.selected && (baking::giworldsignals & 1))));
             }
 
@@ -887,7 +889,12 @@ namespace renderer
                 request(lighting != 0);
             }
 
-            void renderlightmapbaketrace(baking::BakeSignal signal, const baking::BakeEnvironment &key, const LightStorage &storage)
+            bool preparelightmapbakeshaders()
+            {
+                return loadbakealiases();
+            }
+
+            void renderlightmapbaketrace(baking::BakeSignal signal, const baking::BakeEnvironment &key, const LightStorage &storage, bool sparse)
             {
                 using namespace baking;
                 const bool indirect = signal == INDIRECT_BAKE;
@@ -927,12 +934,13 @@ namespace renderer
                 }
                 const uint stack = max(64u, raytracing::traversalstackwords());
                 const int materialmode = bindless ? -1 : slots;
-                const bool stats = indirect && gibakestats;
+                const bool stats = indirect && (gibakestats || (sparse && lightmapvisibilitystats));
                 const bool raydiagnostics = lightmapraydiagnostics != 0;
-                defformatstring(name, "lightmap_bake_%d_%d_%u_%d_%d_%d", indirect, materialmode + 1, stack, distribution, stats, raydiagnostics);
+                defformatstring(name, "lightmap_bake_%d_%d_%u_%d_%d_%d_%d", indirect, materialmode + 1, stack, distribution, stats, raydiagnostics,
+                                sparse);
                 bool pending = false;
-                Shader *trace = queueshader(name, pending, "skybaketraceshader %s %d %u %d %d %d %d",
-                                           name, materialmode, stack, distribution, indirect, stats, raydiagnostics);
+                Shader *trace = queueshader(name, pending, "skybaketraceshader %s %d %u %d %d %d %d %d",
+                                           name, materialmode, stack, distribution, indirect, stats, raydiagnostics, sparse);
                 if(!trace || trace == nullshader)
                 {
                     lightmapbakewaiting(signal, pending ? "is preparing the trace shader" : "could not compile the trace shader");
@@ -955,13 +963,14 @@ namespace renderer
                     if(emitters && bakeimportance.leaves)
                     {
                         if(!bindless) raytracing::bindreflectionmaterials();
-                        bakeimportance.buildemitters(bindless, profiling::GIBAKE_EMITTER);
+                        bakeimportance.buildemitters(bindless, sparse ? profiling::LIGHTMAP_VISIBLE_EMITTER : profiling::GIBAKE_EMITTER);
                     }
                 }
                 const Target unused;
+                const profiling::Pass skyprofile = sparse ? profiling::LIGHTMAP_VISIBLE_ENVIRONMENT :
+                                                   indirect ? profiling::GIBAKE_ENVIRONMENT : profiling::SKYBAKE_ENVIRONMENT;
                 const bool proposal = distribution && atmosphere &&
-                                      bakeimportance.buildsky(key.atmosphere, key.rotation, sky, unused,
-                                                              indirect ? profiling::GIBAKE_ENVIRONMENT : profiling::SKYBAKE_ENVIRONMENT, true);
+                                      bakeimportance.buildsky(key.atmosphere, key.rotation, sky, unused, skyprofile, true);
                 glActiveTexture_(GL_TEXTURE0);
                 trace->set();
                 const GLuint program = trace->program;
@@ -990,7 +999,7 @@ namespace renderer
                 LOCALPARAMI(giEnvironmentImportance, environment);
                 LOCALPARAMI(giAtmosphereDistribution, proposal);
                 sky.bind(environment, true, indirect);
-                lightmapbakebatch(signal, *trace);
+                lightmapbakebatch(signal, *trace, sparse);
             }
 
             const char *renderprobebaketrace(bool assisted, const LightStorage &storage)

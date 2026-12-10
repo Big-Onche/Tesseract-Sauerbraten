@@ -31,7 +31,9 @@ namespace renderer
             void bindparams(const Result &result);
             void worlddebugchanged();
             void renderworlddebug(const LightStorage &storage);
-            void renderlightmapbaketrace(baking::BakeSignal signal, const baking::BakeEnvironment &key, const LightStorage &storage);
+            bool preparelightmapbakeshaders();
+            void renderlightmapbaketrace(baking::BakeSignal signal, const baking::BakeEnvironment &key, const LightStorage &storage,
+                                        bool sparse = false);
             const char *renderprobebaketrace(bool assisted, const LightStorage &storage);
             void releaselightmapbakeproposals();
             unsigned long long lightmapbakeproposalbytes();

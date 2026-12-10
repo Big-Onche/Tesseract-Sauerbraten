@@ -119,6 +119,10 @@ namespace renderer
             void drawlightmapdebug(int width, int height);
             int lightmapbakesignalmode();
             extern int lightmapsignaldebug;
+            extern int lightmapvisibilitydebug;
+            extern int lightmapvisibilitystats;
+            bool lightmapvisibilityactive();
+            bool lightmapautomaticdisplay();
             GLuint renderlightmapbakesignal(const OpaqueInputs &inputs, bool multisampled, int display);
             int drawlightmapbakehud(int width, int height, float scale);
 
@@ -143,10 +147,12 @@ namespace renderer
             extern int gibakeenvironmentimportance, gibakeemissiveimportance;
             bool lightmapbakewatching(BakeSignal signal);
             bool lightmapbakerunning(BakeSignal signal);
+            bool lightmapbakeautomatic(BakeSignal signal);
             bool lightmapbakepreviewactive();
             uint64_t lightmapprobesource();
+            bool lightmapprobeinputsready();
             void lightmapbakewaiting(BakeSignal signal, const char *reason);
-            void lightmapbakebatch(BakeSignal signal, Shader &trace);
+            void lightmapbakebatch(BakeSignal signal, Shader &trace, bool sparse);
             void renderlightmapbakes();
         }
     }

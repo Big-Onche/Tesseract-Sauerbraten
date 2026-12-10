@@ -19,6 +19,31 @@ namespace renderer::lighting::baking
     namespace
     {
         constexpr int coverageview = 22;
+        struct VisibilityBinding
+        {
+            GLint name = 0;
+            GLint64 offset = 0, size = 0;
+            bool enabled;
+
+            explicit VisibilityBinding(bool enabled) : enabled(enabled)
+            {
+                if(!enabled) return;
+                glGetIntegeri_v_(GL_SHADER_STORAGE_BUFFER_BINDING, 0, &name);
+                glGetInteger64i_v_(GL_SHADER_STORAGE_BUFFER_START, 0, &offset);
+                glGetInteger64i_v_(GL_SHADER_STORAGE_BUFFER_SIZE, 0, &size);
+            }
+
+            ~VisibilityBinding()
+            {
+                if(!enabled) return;
+                GLint generic;
+                glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &generic);
+                if(name && size) glBindBufferRange_(GL_SHADER_STORAGE_BUFFER, 0, name, GLintptr(offset), GLsizeiptr(size));
+                else glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 0, name);
+                glBindBuffer_(GL_SHADER_STORAGE_BUFFER, generic);
+            }
+        };
+
         bool coveragepending;
         int coveragedisplay = 3;
         GLuint preview, signaltex, signalfbo;
@@ -28,10 +53,10 @@ namespace renderer::lighting::baking
         uint64_t failedrevision;
         std::set<std::string> failedshaders;
 
-        bool loaddebugshader(const char *name)
+        bool loaddebugshader(const char *name, const char *file = "sauerract/config/glsl/lighting/baking/lightmapdebug.cfg")
         {
             if(failedshaders.count(name)) return false;
-            if((lookupshaderbyname(name) || execfile("sauerract/config/glsl/lighting/baking/lightmapdebug.cfg")) && setdebugshader(name)) return true;
+            if((lookupshaderbyname(name) || execfile(file)) && setdebugshader(name)) return true;
             failedshaders.insert(name);
             conoutf(CON_ERROR, "Could not load lightmap debug shader %s.", name);
             return false;
@@ -168,6 +193,7 @@ namespace renderer::lighting::baking
             const LightmapLayout &layout;
             bool baked;
             int display, diagnostic;
+            bool collect, fillmissing;
             uint page = ~0u;
             uint first = 0, end = 0, last = ~0u;
             uint elementfirst = 0, elementend = 0;
@@ -183,7 +209,7 @@ namespace renderer::lighting::baking
 
             void uncharted(uint surface, const vec *positions)
             {
-                if(diagnostic != coverageview) return;
+                if(!baked || (diagnostic != coverageview && lightmapvisibilitydebug != 6)) return;
                 const vec normal = vec().cross(positions[0], positions[1], positions[2]).safenormalize().mul(0.5f).add(0.5f);
                 loopi(3)
                 {
@@ -227,7 +253,7 @@ namespace renderer::lighting::baking
                         const GLuint sky = display == 2 || display == 3 ? displaybakedtexture(SKY_BAKE, chart.page) : 0;
                         const GLuint gi = display == 10 ? bakedtexture(INDIRECT_BAKE, chart.page) :
                                           display == 1 || display == 3 ? displaybakedtexture(INDIRECT_BAKE, chart.page) : 0;
-                        if(!sky && !gi && !diagnostic) continue;
+                        if(!sky && !gi && !diagnostic && !collect) continue;
                         if(chart.page != page)
                         {
                             gle::end();
@@ -237,10 +263,31 @@ namespace renderer::lighting::baking
                             glBindTexture(GL_TEXTURE_2D, data);
                             glActiveTexture_(GL_TEXTURE1);
                             glBindTexture(GL_TEXTURE_2D, gi);
+                            if(fillmissing)
+                            {
+                                const GLuint rawsky = sky ? bakedtexture(SKY_BAKE, chart.page) : 0;
+                                const GLuint rawgi = gi ? bakedtexture(INDIRECT_BAKE, chart.page) : 0;
+                                glActiveTexture_(GL_TEXTURE6);
+                                glBindTexture(GL_TEXTURE_2D, rawsky != sky ? rawsky : 0);
+                                glActiveTexture_(GL_TEXTURE7);
+                                glBindTexture(GL_TEXTURE_2D, rawgi != gi ? rawgi : 0);
+                                LOCALPARAMI(bakeRawAvailable, rawsky != sky && rawsky != 0, rawgi != gi && rawgi != 0);
+                            }
                             if(diagnostic == coverageview)
                             {
                                 glActiveTexture_(GL_TEXTURE4);
                                 glBindTexture(GL_TEXTURE_2D, diagnostictexture(layout, chart.page, diagnostic));
+                            }
+                            if(collect)
+                            {
+                                setlightmapvisibilityparams(chart.page, bindlightmapvisibility(chart.page, true));
+                                if(lightmapvisibilitydebug)
+                                {
+                                    const GLuint stats = bakestatstexture(lightmapvisibilitysignal ? INDIRECT_BAKE : SKY_BAKE, chart.page);
+                                    glActiveTexture_(GL_TEXTURE5);
+                                    glBindTexture(GL_TEXTURE_2D, stats);
+                                    LOCALPARAMI(bakeVisibilityHasStats, stats != 0);
+                                }
                             }
                             glActiveTexture_(GL_TEXTURE0);
                             LOCALPARAMI(giBakeAvailable, data != 0, gi != 0);
@@ -392,7 +439,8 @@ namespace renderer::lighting::baking
                 }
             }
         };
-        void drawworldcharts(const LightmapLayout &layout, bool baked, int display, int diagnostic = 0)
+        void drawworldcharts(const LightmapLayout &layout, bool baked, int display, int diagnostic = 0, bool collect = false,
+                             bool fillmissing = false)
         {
             gle::defvertex();
             gle::deftexcoord0(4);
@@ -403,7 +451,7 @@ namespace renderer::lighting::baking
                 gle::defnormal(4);
             }
             gle::begin(GL_TRIANGLES);
-            WorldDebug debug = { layout, baked, display, diagnostic };
+            WorldDebug debug = { layout, baked, display, diagnostic, collect, fillmissing };
             while(debug.first < layout.triangles.size())
             {
                 const vtxarray *array = layout.triangles[debug.first].array;
@@ -566,26 +614,32 @@ namespace renderer::lighting::baking
         if(lightmapsignaldebug == coverageview) return coveragedisplay;
         if((gibakedebug >= 1 && gibakedebug <= 3) || gibakedebug == 10) return gibakedebug;
         if(skybakedebug == 1) return 2;
-        return lightmapsignaldebug || probes::active() || (!probes::fallbackenabled() && lightmapbakepreviewactive()) ? 3 : 0;
+        return lightmapsignaldebug || lightmapvisibilityactive() || lightmapautomaticdisplay() || probes::active() ||
+               (!probes::fallbackenabled() && lightmapbakepreviewactive()) ? 3 : 0;
     }
 
     GLuint renderlightmapbakesignal(const OpaqueInputs &inputs, bool multisampled, int display)
     {
         const GLuint depth = inputs.depth, normal = inputs.normal;
-        const bool models = probes::active() && !multisampled && inputs.shadowoffset && !lightmapsignaldebug && display == 3;
+        const bool collect = lightmapvisibilityactive();
+        const bool visibilitydebug = collect && lightmapvisibilitydebug != 0;
+        const bool fillmissing = lightmapautomaticdisplay() && !lightmapsignaldebug && !visibilitydebug;
+        const bool models = probes::active() && !multisampled && inputs.shadowoffset && !lightmapsignaldebug && !visibilitydebug && display == 3;
         const LightmapLayout &layout = lightmaplayout();
         const bool coverage = lightmapsignaldebug == coverageview;
         if(!depth || (layout.charts.empty() && (!coverage || layout.triangles.empty()))) return 0;
-        bool available = lightmapsignaldebug != 0;
+        bool available = lightmapsignaldebug != 0 || collect;
         for(uint i = 0; i < layout.pages.size() && !available; ++i)
             available = ((display == 2 || display == 3) && bakedtexture(SKY_BAKE, i)) ||
                         (display != 2 && bakedtexture(INDIRECT_BAKE, i));
         if(!available) return 0;
 
-        defformatstring(name, "lightmap_baked_signal_%d_%d", multisampled, gdepthformat);
+        defformatstring(name, "lightmap_baked_signal_%d_%d_%d_%d_%d", multisampled, gdepthformat, collect, visibilitydebug, fillmissing);
         if(failedshaders.count(name)) return 0;
-        Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/baking/lightmapdebug.cfg; lightmapbakesignalshader %s %d",
-                                        name, multisampled);
+        Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/baking/%s.cfg; "
+                                        "exec sauerract/config/glsl/lighting/baking/lightmapdebug.cfg; lightmapbakesignalshader %s %d %d %d %d",
+                                        visibilitydebug ? "visibilitydebug" : "visibility",
+                                        name, multisampled, collect, visibilitydebug, fillmissing);
         if(!shader || shader == nullshader)
         {
             failedshaders.insert(name);
@@ -606,11 +660,14 @@ namespace renderer::lighting::baking
 
         const GLenum depthtarget = multisampled ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
         const GLenum depthbinding = multisampled ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE;
-        const GLenum targets[] = { GL_TEXTURE_2D, GL_TEXTURE_2D, depthtarget, depthtarget, models ? depthtarget : GL_TEXTURE_2D };
+        const VisibilityBinding visibility(collect);
+        const GLenum targets[] = { GL_TEXTURE_2D, GL_TEXTURE_2D, depthtarget, depthtarget, models ? depthtarget : GL_TEXTURE_2D,
+                                   GL_TEXTURE_2D, GL_TEXTURE_2D, GL_TEXTURE_2D };
         const GLenum bindings[] = { GL_TEXTURE_BINDING_2D, GL_TEXTURE_BINDING_2D, depthbinding, depthbinding,
-                                     models ? depthbinding : GL_TEXTURE_BINDING_2D };
-        const int units = coverage || models ? 5 : 4;
-        GLint textures[5], samplers[5];
+                                     models ? depthbinding : GL_TEXTURE_BINDING_2D, GL_TEXTURE_BINDING_2D, GL_TEXTURE_BINDING_2D,
+                                     GL_TEXTURE_BINDING_2D };
+        const int units = fillmissing ? 8 : visibilitydebug ? 6 : coverage || models ? 5 : 4;
+        GLint textures[8], samplers[8];
         loopi(units)
         {
             glActiveTexture_(GL_TEXTURE0 + i);
@@ -672,9 +729,10 @@ namespace renderer::lighting::baking
             LOCALPARAMF(bakeSampleShift, sample.x*2.0f/vieww, sample.y*2.0f/viewh);
         }
         {
-            profiling::Scope gpu(profiling::LIGHTMAP_DEBUG_GPU);
-            drawworldcharts(layout, true, display, lightmapsignaldebug);
+            profiling::Scope gpu(collect ? profiling::LIGHTMAP_VISIBLE : profiling::LIGHTMAP_DEBUG_GPU);
+            drawworldcharts(layout, true, display, lightmapsignaldebug, collect, fillmissing);
         }
+        if(collect) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
         if(framebufferreport) reportframe(layout, framebufferreport, display);
         if(models) probes::drawsignal(inputs, 0);
 
@@ -728,6 +786,29 @@ namespace renderer::lighting::baking
 
     void drawlightmapdebug(int width, int height)
     {
+        if(lightmapvisibilityatlas && lightmapvisibilitydebug && lightmapvisibilityactive())
+        {
+            const VisibilityBinding visibility(true);
+            if(!bindlightmapvisibility(uint(lightmapdebugpage), false) ||
+               !loaddebugshader("lightmapvisibilityatlasdebug", "sauerract/config/glsl/lighting/baking/visibilitydebug.cfg")) return;
+            GLint old, active, sampler;
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+            glActiveTexture_(GL_TEXTURE0);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &old);
+            glGetIntegeri_v_(GL_SAMPLER_BINDING, 0, &sampler);
+            glBindSampler_(0, 0);
+            const GLuint stats = bakestatstexture(lightmapvisibilitysignal ? INDIRECT_BAKE : SKY_BAKE, lightmapdebugpage);
+            glBindTexture(GL_TEXTURE_2D, stats);
+            setlightmapvisibilityparams(lightmapdebugpage, true);
+            LOCALPARAMI(bakeVisibilityHasStats, stats != 0);
+            const float side = max(1.0f, min(width, height)*0.46f);
+            hudquad(24, 24 + FONTH, side, side, 0, 1, 1, -1);
+            glBindTexture(GL_TEXTURE_2D, old);
+            glBindSampler_(0, sampler);
+            glActiveTexture_(active);
+            resethudshader();
+            return;
+        }
         const bool gi = (gibakedebug >= 4 && gibakedebug <= 9) || gibakedebug == 11;
         const BakeSignal signal = gi ? INDIRECT_BAKE : SKY_BAKE;
         const int gimodes[] = { 2, 3, 4, 5, 7, 6, 8 };
