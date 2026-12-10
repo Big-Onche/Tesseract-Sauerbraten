@@ -1142,6 +1142,29 @@ struct skelmodel : animmodel
 
         virtual skelanimspec *loadanim(const char *filename) { return NULL; }
 
+        void setupblends()
+        {
+            if(vweights) return;
+            vblends = 0;
+            if(!skel->numframes)
+            {
+                loopv(blendcombos) blendcombos[i].interpindex = -1;
+                return;
+            }
+            vweights = 1;
+            if(skel->usegpuskel)
+            {
+                vweights = 4;
+                int availbones = skel->availgpubones() - skel->numgpubones;
+                while(vweights > 1 && availbones >= numblends[vweights-1]) availbones -= numblends[--vweights];
+            }
+            loopv(blendcombos)
+            {
+                blendcombo &c = blendcombos[i];
+                c.interpindex = c.size() > vweights ? skel->numgpubones + vblends++ : -1;
+            }
+        }
+
         void genvbo(vbocacheentry &vc)
         {
             if(!vc.vbuf) glGenBuffers_(1, &vc.vbuf);
@@ -1150,16 +1173,9 @@ struct skelmodel : animmodel
             vector<ushort> idxs;
 
             vlen = 0;
-            vblends = 0;
+            setupblends();
             if(skel->numframes && !skel->usegpuskel)
             {
-                vweights = 1;
-                loopv(blendcombos)
-                {
-                    blendcombo &c = blendcombos[i];
-                    c.interpindex = c.weights[1] ? skel->numgpubones + vblends++ : -1;
-                }
-
                 vertsize = sizeof(vvert);
                 looprendermeshes(skelmesh, m, vlen += m.genvbo(idxs, vlen));
                 DELETEA(vdata);
@@ -1171,23 +1187,6 @@ struct skelmodel : animmodel
             }
             else
             {
-                if(skel->numframes)
-                {
-                    vweights = 4;
-                    int availbones = skel->availgpubones() - skel->numgpubones;
-                    while(vweights > 1 && availbones >= numblends[vweights-1]) availbones -= numblends[--vweights];
-                    loopv(blendcombos)
-                    {
-                        blendcombo &c = blendcombos[i];
-                        c.interpindex = c.size() > vweights ? skel->numgpubones + vblends++ : -1;
-                    }
-                }
-                else
-                {
-                    vweights = 0;
-                    loopv(blendcombos) blendcombos[i].interpindex = -1;
-                }
-
                 gle::bindvbo(vc.vbuf);
                 #define GENVBO(type, args) \
                     do \
@@ -1334,6 +1333,7 @@ struct skelmodel : animmodel
 
         void cleanup()
         {
+            vweights = vblends = 0;
             loopi(MAXBLENDCACHE)
             {
                 blendcacheentry &c = blendcache[i];
@@ -1408,9 +1408,6 @@ struct skelmodel : animmodel
 
         dualquat capturebone(const vert &v, const skelcacheentry &sc, const blendcacheentry *bc, int weights) const
         {
-            if(!skel->usegpuskel)
-                return v.interpindex < skel->numgpubones ? sc.bdata[v.interpindex] : bc->bdata[v.interpindex - skel->numgpubones];
-
             const blendcombo &blend = blendcombos[v.blend];
             if(blend.interpindex >= 0)
             {
@@ -1464,6 +1461,28 @@ struct skelmodel : animmodel
             loopi(m.numtris) posetriangle(m.tris[i].vert[0], m.tris[i].vert[1], m.tris[i].vert[2]);
         }
 
+        blendcacheentry *renderblends(skelcacheentry &sc, int owner)
+        {
+            if(!vblends) return NULL;
+            blendcacheentry &bc = checkblendcache(sc, owner);
+            bc.millis = lastmillis;
+            if(bc.owner != owner)
+            {
+                bc.owner = owner;
+                static_cast<animcacheentry &>(bc) = sc;
+                blendbones(sc, bc);
+            }
+            return &bc;
+        }
+
+        void capturemeshes(part *p, const skelcacheentry *sc, const blendcacheentry *bc)
+        {
+            looprendermeshes(skelmesh, m,
+            {
+                if(m.canrender && m.numtris) capturemesh(m, p, p->skins[i], sc, bc);
+            });
+        }
+
         void render(const animstate *as, float pitch, const vec &axis, const vec &forward, dynent *d, part *p)
         {
             if(skel->shouldcleanup()) { skel->cleanup(); disablevbo(); }
@@ -1482,29 +1501,19 @@ struct skelmodel : animmodel
                         m.render(as, p->skins[i], *vbocache);
                     });
                 }
+                else if(renderer::raytracing::capturingpose()) capturemeshes(p, NULL, NULL);
                 skel->calctags(p);
                 return;
             }
 
             skelcacheentry &sc = skel->checkskelcache(p, as, pitch, axis, forward, !d || !d->ragdoll || d->ragdoll->skel != skel->ragdoll || d->ragdoll->millis == lastmillis ? NULL : d->ragdoll);
+            const int owner = int(&sc - skel->skelcache.getbuf());
             if(!(as->cur.anim&ANIM_NORENDER))
             {
-                int owner = &sc-&skel->skelcache[0];
                 vbocacheentry &vc = skel->usegpuskel ? *vbocache : checkvbocache(sc, owner);
                 vc.millis = lastmillis;
                 if(!vc.vbuf) genvbo(vc);
-                blendcacheentry *bc = NULL;
-                if(vblends)
-                {
-                    bc = &checkblendcache(sc, owner);
-                    bc->millis = lastmillis;
-                    if(bc->owner!=owner)
-                    {
-                        bc->owner = owner;
-                        *(animcacheentry *)bc = sc;
-                        blendbones(sc, *bc);
-                    }
-                }
+                blendcacheentry *bc = renderblends(sc, owner);
                 if(!skel->usegpuskel && vc.owner != owner)
                 {
                     vc.owner = owner;
@@ -1527,6 +1536,11 @@ struct skelmodel : animmodel
                         capturemesh(m, p, p->skins[i], &sc, bc);
                     m.render(as, p->skins[i], vc);
                 });
+            }
+            else if(renderer::raytracing::capturingpose())
+            {
+                setupblends();
+                capturemeshes(p, &sc, renderblends(sc, owner));
             }
 
             skel->calctags(p, &sc);

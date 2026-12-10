@@ -588,7 +588,7 @@ foundbatch:
     b->batched = idx;
 }
 
-static inline void renderbatchedmodel(model *m, const batchedmodel &b)
+static inline void renderbatchedmodel(model *m, const batchedmodel &b, bool poseonly = false)
 {
     modelattach *a = NULL;
     if(b.attached>=0) a = &modelattached[b.attached];
@@ -606,6 +606,11 @@ static inline void renderbatchedmodel(model *m, const batchedmodel &b)
     using namespace renderer::raytracing;
     const void *key = b.mapentity ? static_cast<const void *>(b.mapentity) : static_cast<const void *>(b.d);
     const bool capture = !(anim & ANIM_NORENDER) && beginpose(key, *m, b.mapentity != NULL);
+    if(poseonly)
+    {
+        if(!capture) return;
+        anim |= ANIM_NORENDER;
+    }
     m->render(anim, b.basetime, b.basetime2, b.pos, b.yaw, b.pitch, b.roll, b.d, a, b.sizescale, b.colorscale);
     if(capture) endpose();
 }
@@ -829,7 +834,13 @@ void rendermodelbatches()
             batchedmodel &bm = batchedmodels[j];
             j = bm.next;
             bm.culled = cullmodel(b.m, bm.center, bm.radius, bm.flags, bm.d);
-            if(bm.culled || bm.flags&MDL_ONLYSHADOW) continue;
+            if(bm.flags&MDL_ONLYSHADOW)
+            {
+                // This body is absent from the camera draw but still needs animation for ray-traced shadows.
+                renderbatchedmodel(b.m, bm, true);
+                continue;
+            }
+            if(bm.culled) continue;
             if(bm.colorscale.a < 1 || bm.flags&MDL_FORCETRANSPARENT)
             {
                 float sx1, sy1, sx2, sy2;
@@ -1124,7 +1135,7 @@ hasboundbox:
                 endpose();
             }
         }
-        else trackmodel(d, *m, o, yaw, pitch, roll, vec(size, size, size), m->deforms() ? CHARACTER : DYNAMIC);
+        else trackmodel(d, *m, o, yaw, pitch, roll, vec(size, size, size), m->deforms() ? CHARACTER : DYNAMIC, (flags & MDL_ONLYSHADOW) != 0);
     }
 
     if(flags&MDL_NORENDER) anim |= ANIM_NORENDER;

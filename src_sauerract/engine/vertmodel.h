@@ -373,6 +373,10 @@ struct vertmodel : animmodel
         {
             if(as->cur.anim&ANIM_NORENDER)
             {
+                if(renderer::raytracing::capturingpose()) looprendermeshes(vertmesh, m,
+                {
+                    if(m.canrender && m.numtris) capturemesh(m, p, p->skins[i], *as);
+                });
                 loopv(p->links) calctagmatrix(p, p->links[i].tag, *as, p->links[i].matrix);
                 return;
             }

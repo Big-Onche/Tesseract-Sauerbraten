@@ -20,6 +20,7 @@ namespace renderer
             float yaw, pitch, roll;
             uint id, mask;
             int posetime = 0;
+            bool requirepose = false;
             std::shared_ptr<MeshData> pose;
         };
 
@@ -114,7 +115,8 @@ namespace renderer
             collecting = false;
         }
 
-        void trackmodel(const void *key, model &m, const vec &origin, float yaw, float pitch, float roll, const vec &scale, uint mask)
+        void trackmodel(const void *key, model &m, const vec &origin, float yaw, float pitch, float roll, const vec &scale, uint mask,
+                        bool shadowonly)
         {
             if(!collecting || !key || !m.name) return;
             auto old = tracked.find(key);
@@ -128,6 +130,8 @@ namespace renderer
             record.pitch = m.pitched() ? pitch + m.spinpitch*seconds : 0;
             record.roll = roll + m.spinroll*seconds;
             record.scale = scale;
+            // A hidden animated body enters the scene once its pose BLAS is ready.
+            record.requirepose = shadowonly && (mask & CHARACTER) && rtanimationtriangles;
             const bool deformable = (mask & RAGDOLL) || (rtanimationtriangles && (mask & CHARACTER));
             if(deformable && old != tracked.end() && old->second.mask == mask && old->second.name == record.name)
             {
@@ -244,7 +248,7 @@ namespace renderer
                     if(posechanged(record)) return true;
                     ++activeposes;
                 }
-                else if(update.models.find(record.name) == update.models.end()) return true;
+                else if(!record.requirepose && update.models.find(record.name) == update.models.end()) return true;
             }
             for(const auto &entry : maptracked)
             {
@@ -327,7 +331,7 @@ namespace renderer
                 if(record.scale.x == 0 || record.scale.y == 0 || record.scale.z == 0) continue;
                 MeshData *mesh = record.pose ? posedmesh(update, record, create) : NULL;
                 bool posed = mesh != NULL;
-                if(!mesh && !(record.mask & RAGDOLL))
+                if(!mesh && !record.requirepose && !(record.mask & RAGDOLL))
                 {
                     auto found = update.models.find(record.name);
                     if(found != update.models.end()) mesh = found->second.get();
