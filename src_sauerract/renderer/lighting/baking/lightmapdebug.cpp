@@ -1,5 +1,6 @@
 #include "lightmapinternal.h"
 #include "../lighting.h"
+#include "../probes/probes.h"
 #include "../../hmm.h"
 
 #include <algorithm>
@@ -12,8 +13,8 @@ namespace renderer::lighting::baking
     VARF(lightmapsignaldebug, 0, 0, 22, cleanuplightmapdebug());
     VARF(lightmapraydebugsky, 0, 0, 1, invalidatelightmapraydebug());
     VAR(lightmapnearest, 0, 0, 1);
-    FVARP(skybakeintensity, 0.0f, 1.0f, 16.0f);
-    FVARP(gibakeintensity, 0.0f, 1.0f, 16.0f);
+    FVAR(skybakeintensity, 0.0f, 8.0f, 16.0f);
+    FVAR(gibakeintensity, 0.0f, 16.0f, 16.0f);
 
     namespace
     {
@@ -541,11 +542,13 @@ namespace renderer::lighting::baking
         if(lightmapsignaldebug == coverageview) return coveragedisplay;
         if((gibakedebug >= 1 && gibakedebug <= 3) || gibakedebug == 10) return gibakedebug;
         if(skybakedebug == 1) return 2;
-        return lightmapsignaldebug || lightmapbakepreviewactive() ? 3 : 0;
+        return lightmapsignaldebug || lightmapbakepreviewactive() || probes::active() ? 3 : 0;
     }
 
-    GLuint renderlightmapbakesignal(GLuint depth, GLuint normal, bool multisampled, int display)
+    GLuint renderlightmapbakesignal(const OpaqueInputs &inputs, bool multisampled, int display)
     {
+        const GLuint depth = inputs.depth, normal = inputs.normal;
+        const bool models = probes::active() && !multisampled && inputs.shadowoffset && !lightmapsignaldebug && display == 3;
         const LightmapLayout &layout = lightmaplayout();
         const bool coverage = lightmapsignaldebug == coverageview;
         if(!depth || (layout.charts.empty() && (!coverage || layout.triangles.empty()))) return 0;
@@ -567,7 +570,6 @@ namespace renderer::lighting::baking
         }
 
         LightmapProfile cpu(profiling::LIGHTMAP_DEBUG_CPU);
-        profiling::Scope gpu(profiling::LIGHTMAP_DEBUG_GPU);
         GLint framebuffer, active, viewport[4];
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
@@ -580,9 +582,10 @@ namespace renderer::lighting::baking
 
         const GLenum depthtarget = multisampled ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
         const GLenum depthbinding = multisampled ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE;
-        const GLenum targets[] = { GL_TEXTURE_2D, GL_TEXTURE_2D, depthtarget, depthtarget, GL_TEXTURE_2D };
-        const GLenum bindings[] = { GL_TEXTURE_BINDING_2D, GL_TEXTURE_BINDING_2D, depthbinding, depthbinding, GL_TEXTURE_BINDING_2D };
-        const int units = coverage ? 5 : 4;
+        const GLenum targets[] = { GL_TEXTURE_2D, GL_TEXTURE_2D, depthtarget, depthtarget, models ? depthtarget : GL_TEXTURE_2D };
+        const GLenum bindings[] = { GL_TEXTURE_BINDING_2D, GL_TEXTURE_BINDING_2D, depthbinding, depthbinding,
+                                     models ? depthbinding : GL_TEXTURE_BINDING_2D };
+        const int units = coverage || models ? 5 : 4;
         GLint textures[5], samplers[5];
         loopi(units)
         {
@@ -644,8 +647,12 @@ namespace renderer::lighting::baking
             const vec2 sample = msaapositions.empty() ? vec2(0, 0) : vec2(msaapositions[0]).sub(0.5f);
             LOCALPARAM(bakeSampleOffset, sample);
         }
-        drawworldcharts(layout, true, display, lightmapsignaldebug);
+        {
+            profiling::Scope gpu(profiling::LIGHTMAP_DEBUG_GPU);
+            drawworldcharts(layout, true, display, lightmapsignaldebug);
+        }
         if(framebufferreport) reportframe(layout, framebufferreport, display);
+        if(models) probes::drawsignal(inputs, 0);
 
         loopi(sizeof(tests)/sizeof(*tests)) if(enabled[i]) glEnable(tests[i]);
         loopi(units)

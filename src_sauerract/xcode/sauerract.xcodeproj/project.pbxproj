@@ -107,6 +107,7 @@
 		34AF042FA4D04418A28F0013 /* lightmapsurface.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 34AF042FA4D04418A28F0003 /* lightmapsurface.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		34AF042FA4D04418A28F0014 /* lightmapdebug.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 34AF042FA4D04418A28F0004 /* lightmapdebug.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		34AF042FA4D04418A28F0015 /* skybake.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 34AF042FA4D04418A28F0005 /* skybake.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		34AF042FA4D04418A28F001F /* probes.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 34AF042FA4D04418A28F000F /* probes.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50112A2 /* temporal.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50112A1 /* temporal.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B5011232 /* sampling.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011231 /* sampling.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B5011242 /* shadows.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011241 /* shadows.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
@@ -280,6 +281,7 @@
 		34AF042FA4D04418A28F0003 /* lightmapsurface.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/baking/lightmapsurface.cpp; sourceTree = "<group>"; };
 		34AF042FA4D04418A28F0004 /* lightmapdebug.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/baking/lightmapdebug.cpp; sourceTree = "<group>"; };
 		34AF042FA4D04418A28F0005 /* skybake.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/baking/skybake.cpp; sourceTree = "<group>"; };
+		34AF042FA4D04418A28F000F /* probes.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/probes/probes.cpp; sourceTree = "<group>"; };
 		34AF042FA4D04418A28F0020 /* lightmap.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/baking/lightmap.h; sourceTree = "<group>"; };
 		34AF042FA4D04418A28F0021 /* lightmapinternal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/baking/lightmapinternal.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50112A1 /* temporal.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/temporal.cpp; sourceTree = "<group>"; };
@@ -410,6 +412,7 @@
 				34AF042FA4D04418A28F0003 /* lightmapsurface.cpp */,
 				34AF042FA4D04418A28F0004 /* lightmapdebug.cpp */,
 				34AF042FA4D04418A28F0005 /* skybake.cpp */,
+				34AF042FA4D04418A28F000F /* probes.cpp */,
 				34AF042FA4D04418A28F0020 /* lightmap.h */,
 				34AF042FA4D04418A28F0021 /* lightmapinternal.h */,
 				4C5A02456D0041A1B50112A1 /* temporal.cpp */,
@@ -741,6 +744,7 @@
 				34AF042FA4D04418A28F0013 /* lightmapsurface.cpp in Sources */,
 				34AF042FA4D04418A28F0014 /* lightmapdebug.cpp in Sources */,
 				34AF042FA4D04418A28F0015 /* skybake.cpp in Sources */,
+				34AF042FA4D04418A28F001F /* probes.cpp in Sources */,
 				4C5A02456D0041A1B50112A2 /* temporal.cpp in Sources */,
 				4C5A02456D0041A1B5011232 /* sampling.cpp in Sources */,
 				4C5A02456D0041A1B5011242 /* shadows.cpp in Sources */,

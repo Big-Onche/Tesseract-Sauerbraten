@@ -7,6 +7,7 @@
 #include "../renderer/raytracing/raytracing.h"
 #include "../renderer/renderer.h"
 #include "../renderer/skylight.h"
+#include "../renderer/lighting/probes/probes.h"
 #include "../renderer/volumetrics.h"
 
 namespace lightdebug
@@ -104,7 +105,9 @@ static bool usehmmshadowoffset()
 
 static bool recordhmmshadowoffset()
 {
-    return hmm && (!hmmshadowmaps || renderer::lighting::physical()) && maxdrawbufs >= 5 && hasAFBO && hasTF;
+    const bool physical = renderer::lighting::physical();
+    return ((hmm && (!hmmshadowmaps || physical)) || (physical && renderer::lighting::probes::active())) &&
+           maxdrawbufs >= 5 && hasAFBO && hasTF;
 }
 bool gdepthinit = false;
 int scalew = -1, scaleh = -1;
@@ -2444,7 +2447,8 @@ void radiancehints::bindparams()
 
 bool useradiancehints()
 {
-    return !getdirectionallightcolor().iszero() && csmshadowmap && gi && giscale && gidist;
+    return !(renderer::lighting::physical() && renderer::lighting::probes::active()) &&
+           !getdirectionallightcolor().iszero() && csmshadowmap && gi && giscale && gidist;
 }
 
 void bindvolumetriclighting(int shadowunit, int rhunit, int skyunit, int &csmcount, int &rhcount)

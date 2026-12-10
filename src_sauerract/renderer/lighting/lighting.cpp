@@ -5,6 +5,7 @@
 #include "baking/lightmap.h"
 #include "baking/worlddebug.h"
 #include "gi/gi.h"
+#include "probes/probes.h"
 
 extern int tqaaframe, amd_eal_bug;
 
@@ -105,10 +106,11 @@ namespace renderer
                 return;
             }
 
+            probes::beginview();
             gi::request(true);
             const DirectLayout current = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
                                            gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0,
-                                           gi::enabled() || baking::lightmapbakesignalmode() != 0 };
+                                           probes::active() && samples ? 2 : int(gi::enabled() || baking::lightmapbakesignalmode() != 0) };
             if(!requested || !(layout == current))
             {
                 initializationstart = shadercompileprofile ? SDL_GetPerformanceCounter() : 0;
@@ -222,7 +224,7 @@ namespace renderer
             if(!temporalshader) cleanuptemporal();
 
             if(!lightingdebug)
-                diagnosticshader = skytracedebug() ? preparevisibilityshader(layout, hmmreceiver, false, true) :
+                diagnosticshader = !probes::active() && skytracedebug() ? preparevisibilityshader(layout, hmmreceiver, false, true) :
                                    preparevisibilityshader(layout, hmmreceiver, true);
             selectphysical(true);
             if(initializationstart)
@@ -246,6 +248,7 @@ namespace renderer
             if(synclightstorage(width, height, checkerboard))
             {
                 baking::renderlightmapbakes();
+                probes::update();
                 return;
             }
             directshader = NULL;
@@ -256,7 +259,7 @@ namespace renderer
         {
             if(!lightingdebug)
             {
-                if(lightingskydebug && (!skytracedebug() || !visibilityshader.shader))
+                if(!probes::active() && lightingskydebug && (!skytracedebug() || !visibilityshader.shader))
                 {
                     if(Shader *debug = loadskydebugshader(layout))
                     {

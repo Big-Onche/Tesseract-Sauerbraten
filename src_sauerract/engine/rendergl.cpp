@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "../renderer/hmm.h"
 #include "../renderer/lighting/baking/lightmap.h"
+#include "../renderer/lighting/probes/probes.h"
 #include "../renderer/lighting/gi/gi.h"
 #include "../renderer/lighting/lighting.h"
 #include "../renderer/particles/particles.h"
@@ -1768,7 +1769,9 @@ void renderavatar()
     setcamprojmatrix(false);
 
     enableavatarmask();
+    GLOBALPARAMF(probeViewModel, 1.0f);
     game::renderavatar();
+    GLOBALPARAMF(probeViewModel, 0.0f);
     disableavatarmask();
 
     projmatrix = oldprojmatrix;
@@ -2717,6 +2720,7 @@ void gl_drawview()
 
     renderer::hmm::renderdebug();
     renderer::lighting::baking::renderlightmapdebug();
+    renderer::lighting::probes::drawdebug();
     GLERROR;
 
     if(editmode)

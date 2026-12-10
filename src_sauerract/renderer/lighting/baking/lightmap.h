@@ -12,6 +12,7 @@ namespace renderer
 {
     namespace lighting
     {
+        struct OpaqueInputs;
         namespace baking
         {
             struct LightmapRect
@@ -113,7 +114,7 @@ namespace renderer
             void drawlightmapdebug(int width, int height);
             int lightmapbakesignalmode();
             extern int lightmapsignaldebug;
-            GLuint renderlightmapbakesignal(GLuint depth, GLuint normal, bool multisampled, int display);
+            GLuint renderlightmapbakesignal(const OpaqueInputs &inputs, bool multisampled, int display);
             int drawlightmapbakehud(int width, int height, float scale);
 
             enum BakeSignal : int { SKY_BAKE, INDIRECT_BAKE };
@@ -138,6 +139,7 @@ namespace renderer
             bool lightmapbakewatching(BakeSignal signal);
             bool lightmapbakerunning(BakeSignal signal);
             bool lightmapbakepreviewactive();
+            uint64_t lightmapprobesource();
             void lightmapbakewaiting(BakeSignal signal, const char *reason);
             void lightmapbakebatch(BakeSignal signal, Shader &trace);
             void renderlightmapbakes();

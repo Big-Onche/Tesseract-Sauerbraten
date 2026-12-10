@@ -5,6 +5,7 @@
 #include "lighting.h"
 #include "gi/gi.h"
 #include "baking/lightmap.h"
+#include "probes/probes.h"
 
 namespace renderer
 {
@@ -212,7 +213,7 @@ namespace renderer
             void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, bool statistics,
                                 const TemporalOutput &history, const SpatialOutput &filtered, bool spatialdebug, GLuint reflections,
                                 int scaled, int checkerboard, int upscale, bool compact, const GLuint *reconstructed,
-                                const gi::Result &indirect, const vec &aoparams)
+                                const gi::Result &indirect, const vec &aoparams, bool probeinput)
             {
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -242,6 +243,7 @@ namespace renderer
                     const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, debug ? 3 : temporal ? 2 : 0, results);
                     program.set();
                     if(layout.indirect) gi::bindparams(indirect);
+                    if(layout.indirect == 2) LOCALPARAMI(physicalProbeInput, probeinput);
                     LOCALPARAM(physicalAOParams, aoparams);
                     if(spatialdebug)
                     {
@@ -377,7 +379,7 @@ namespace renderer
 
         bool compactlightingcapture(int scaled, int reconstruction)
         {
-            return scaled && (scaled & TEMPORAL_SKY || !lightingsky) && !(reconstruction & ~scaled);
+            return scaled && (scaled & TEMPORAL_SKY || !skyactive()) && !(reconstruction & ~scaled);
         }
 
         bool directcapturesize(int &width, int &height)
@@ -443,7 +445,7 @@ namespace renderer
 
             const int pass = layout.traceshaderpass();
             defformatstring(name, "physicallighting_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal), pass,
-                            int(layout.bluenoise), layout.indirect ? "_gi" : "");
+                            int(layout.bluenoise), layout.indirect == 2 ? "_probes" : layout.indirect ? "_gi" : "");
             const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d %d %d";
             Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), pass, int(layout.bluenoise),
                                             int(layout.indirect));
@@ -463,9 +465,9 @@ namespace renderer
 
         Shader *loadsignalcompositor(const DirectLayout &layout, int debug)
         {
-            const bool indirect = !debug && layout.indirect;
+            const int indirect = debug ? 0 : layout.indirect;
             defformatstring(name, "physicallighting_compose_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal),
-                            debug, indirect ? "_gi" : "");
+                            debug, indirect == 2 ? "_probes" : indirect ? "_gi" : "");
             const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d 0 %d";
             Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), debug ? 2 + debug : 7, int(indirect));
             if(shader && shader != nullshader) return shader;
@@ -512,13 +514,16 @@ namespace renderer
             }
 
             gi::Result indirect;
+            GLuint models = 0;
             if(!diagnostic && layout.capture != DEBUG_CAPTURE)
             {
                 const int baked = baking::lightmapbakesignalmode();
                 if(baked && layout.indirect && (!fullbrightview || baking::lightmapsignaldebug))
                 {
                     const int mode = baking::lightmapsignaldebug || baked == 10 ? -2 : -1;
-                    indirect = { baking::renderlightmapbakesignal(inputs.depth, inputs.normal, samplecount != 0, baked), mode };
+                    indirect = { baking::renderlightmapbakesignal(inputs, samplecount != 0, baked), mode };
+                    if(layout.indirect == 2 && baked == 3 && !baking::lightmapsignaldebug)
+                        models = probes::rendermultisample(inputs, samplecount);
                 }
                 else if(!baked)
                 {
@@ -526,6 +531,7 @@ namespace renderer
                     if(layout.indirect) indirect = gi::render(inputs, samplecount);
                 }
             }
+            const ScopedSignalTextures probebinding(GL_TEXTURE_2D_MULTISAMPLE, probes::SIGNAL_UNIT, models ? 1 : 0, &models);
             const ScopedSignalTextures gibinding(GL_TEXTURE_RECTANGLE, gi::SIGNAL_UNIT, indirect.texture ? 1 : 0, &indirect.texture);
             vec aoparams(0, 0, 1);
             const GLuint aotexture = diagnostic ? 0 : ambientocclusiontexture(aoparams);
@@ -588,6 +594,7 @@ namespace renderer
                     const SamplingBindings sampling(layout.bluenoise ? samplingtexture() : 0, skyunit + 1);
                     program.set();
                     if(layout.indirect) gi::bindparams(indirect);
+                    if(layout.indirect == 2) LOCALPARAMI(physicalProbeInput, models != 0);
                     LOCALPARAM(physicalAOParams, aoparams);
                     LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
                     LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, storage.localgridbase);
@@ -755,7 +762,7 @@ namespace renderer
                 else if(!scaled || !lightingresolutiondebug ||
                         !displayresolutiondebug(samplecount, histories, reconstructed, scaled, checkerboard, upscale))
                     displaysignals(*compositor, layout, samplecount, temporal != nullptr, variancedebug, history, filtered, spatialdebug != nullptr,
-                                   reflections, scaled, checkerboard, upscale, compact, reconstructed, indirect, aoparams);
+                                   reflections, scaled, checkerboard, upscale, compact, reconstructed, indirect, aoparams, models != 0);
                 loopi(2) if(checkerboard & (1 << i)) finishcheckerboard(i, lightingframe);
             }
             else invalidatelightinghistory();

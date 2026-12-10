@@ -55,7 +55,8 @@ namespace renderer
             int depthformat;
             bool packednormal;
             SignalCapture capture = NO_CAPTURE;
-            bool bluenoise = false, indirect = false;
+            bool bluenoise = false;
+            int indirect = 0; // 1 uses the shared GI signal, 2 adds an exact per-sample probe signal.
 
             int traceshaderpass() const
             {

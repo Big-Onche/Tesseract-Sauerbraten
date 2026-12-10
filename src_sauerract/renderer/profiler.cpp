@@ -76,7 +76,8 @@ namespace renderer
                 "Sky bake atlas update", "Sky bake chart padding", "Sky bake atmosphere distribution", "Sky bake GPU workload (sum)",
                 "GI bake receiver reconstruction (CPU)", "GI bake multibounce integration", "GI bake accumulation", "GI bake convergence",
                 "GI bake atlas update", "GI bake chart padding", "GI bake atmosphere distribution",
-                "GI bake emitter candidates (CPU)", "GI bake emitter distribution", "GI bake GPU workload (sum)"
+                "GI bake emitter candidates (CPU)", "GI bake emitter distribution", "GI bake GPU workload (sum)",
+                "Baked probe placement (CPU)", "Baked probe lightmap staging", "Baked probe tracing and SH accumulation", "Baked probe lookup"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;

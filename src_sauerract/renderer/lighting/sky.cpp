@@ -2,6 +2,7 @@
 #include "../profiler.h"
 #include "../raytracing/raytracing.h"
 #include "lighting.h"
+#include "probes/probes.h"
 #include "gi/gi.h"
 #include "baking/lightmap.h"
 
@@ -427,7 +428,7 @@ namespace renderer
             sky.enabled = realtime && sky.available;
             // Procedural scattering has no CPU alias table. Use a hemisphere PDF with full support.
             const bool build = sky.available && !sky.atmosphere &&
-                               ((realtime && lightingskyimportance == 1) || (!sky.constant && gi::environmentimportance())) &&
+                               ((realtime && !probes::active() && lightingskyimportance == 1) || (!sky.constant && gi::environmentimportance())) &&
                                sky.resolution != lightingskydistributionres;
             if(build)
             {
@@ -465,7 +466,7 @@ namespace renderer
 
         bool skyactive()
         {
-            return sky.enabled;
+            return sky.enabled && !probes::active();
         }
 
         bool bakeskyactive()
@@ -490,7 +491,7 @@ namespace renderer
 
         bool skyvisibilityrequested()
         {
-            return lightingsky && lightingskyvisibility && lightingskyintensity > 0 && !(editmode && fullbright);
+            return !probes::active() && lightingsky && lightingskyvisibility && lightingskyintensity > 0 && !(editmode && fullbright);
         }
 
         bool skytracedebug()

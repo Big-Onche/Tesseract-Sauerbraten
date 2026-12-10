@@ -32,6 +32,7 @@ namespace renderer
             void worlddebugchanged();
             void renderworlddebug(const LightStorage &storage);
             void renderlightmapbaketrace(baking::BakeSignal signal, const baking::BakeEnvironment &key, const LightStorage &storage);
+            const char *renderprobebaketrace(bool assisted, const LightStorage &storage);
             void releaselightmapbakeproposals();
             unsigned long long lightmapbakeproposalbytes();
             void drawworlddebug(int width, int height);

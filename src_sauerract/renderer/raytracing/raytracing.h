@@ -27,7 +27,8 @@ namespace renderer
             REFLECTIONS = 1 << 3,
             LIGHT_VISIBILITY = 1 << 4,
             DIFFUSE_GI = 1 << 5,
-            SKY_BAKE = 1 << 6
+            SKY_BAKE = 1 << 6,
+            PROBE_BAKE = 1 << 7
         };
 
         enum Visibility

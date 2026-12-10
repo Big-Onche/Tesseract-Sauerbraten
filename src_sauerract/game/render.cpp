@@ -1,4 +1,5 @@
 #include "game.h"
+#include "../renderer/lighting/probes/probes.h"
 
 struct spawninfo { const extentity *e; float weight; };
 extern float gatherspawninfos(dynent *d, int tag, vector<spawninfo> &spawninfos);
@@ -478,6 +479,7 @@ namespace game
     void renderavatar()
     {
         fpsent *d = hudplayer();
+        renderer::lighting::probes::setavatar(vec(d->o).sub(vec(0, 0, 2)));
         if(firstpersonbody && !editmode && d->state==CS_ALIVE)
         {
             physent camera = *camera1, *view = camera1;

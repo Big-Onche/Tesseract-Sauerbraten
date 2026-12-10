@@ -45,10 +45,10 @@ namespace renderer
                 unsigned int &failed = failures.variants[hmmreceiver][sundebug][localdebug + 10][coverageSlots];
                 if(failed & (1u << variant)) return nullptr;
                 const int pass = skydebug || mode || sundebug || localdebug ? 0 : layout.traceshaderpass();
-                const bool indirect = layout.indirect && (pass == 6 || (pass == 8 && layout.mode == RESOLVE));
+                const int indirect = (pass == 6 || (pass == 8 && layout.mode == RESOLVE)) ? layout.indirect : 0;
                 defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d_%d_%d%s%s", layout.mode, layout.depthformat,
                                 int(layout.packednormal), variant, sundebug, coverageSlots, localdebug, pass, int(layout.bluenoise),
-                                hmmreceiver ? "_hmm" : "", indirect ? "_gi" : "");
+                                hmmreceiver ? "_hmm" : "", indirect == 2 ? "_probes" : indirect ? "_gi" : "");
                 Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d %d %d %d %d", name, layout.mode,
                                              int(layout.packednormal), flavor, mode <= 2 ? mode : 0, sundebug, int(mode != 0),
                                              int(hmmreceiver), coverageSlots, localdebug, int(skydebug), pass, int(layout.bluenoise), int(indirect));
@@ -127,7 +127,7 @@ namespace renderer
             int coverage = blocks >= 6 + int(statistics) + sky ? raytracing::preparevisibilitycoverage() : -1;
             // Compile only the texture cases this scene can reach. Opaque-only scenes need no coverage samplers.
             const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
-            const int extra = int(layout.bluenoise) + int(layout.indirect && !diagnostics) +
+            const int extra = int(layout.bluenoise) + (diagnostics ? 0 : layout.indirect) +
                               int(!diagnostics && (layout.capture == NO_CAPTURE || (layout.capture == TEMPORAL_CAPTURE && layout.mode == RESOLVE)));
             const int resolvetextures = layout.capture == TEMPORAL_CAPTURE && layout.mode == RESOLVE ? 2 : 0;
             if(units < coverageSlots + 4 + int(hmmreceiver) + skyTextures + extra + resolvetextures ||

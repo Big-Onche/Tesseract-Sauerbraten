@@ -114,6 +114,7 @@ namespace renderer::lighting::baking
             bool probe = false, retry = false, publicationfailed = false, swept = false;
             GLuint pending = 0, readback = 0;
             int lastpublish = 0;
+            uint64_t publication = 0;
             int filteriterations = 0;
             GLuint filterchanges = 0;
             bool filterpending = false, filterfailed = false;
@@ -167,6 +168,7 @@ namespace renderer::lighting::baking
             void denoise();
         };
         Bake sky = { SKY_BAKE }, gi = { INDIRECT_BAKE };
+        uint64_t publicationrevision = 0;
 
         Bake &bake(BakeSignal signal)
         {
@@ -301,6 +303,7 @@ namespace renderer::lighting::baking
             seconds = 0;
             lastsubmit = 0;
             lastpublish = 0;
+            publication = 0;
             filteriterations = 0;
             if(filterchanges) glDeleteBuffers_(1, &filterchanges);
             filterchanges = 0;
@@ -1243,6 +1246,7 @@ namespace renderer::lighting::baking
                 page.dirtyfirst = ~0u;
                 page.dirtyend = 0;
                 lastpublish = totalmillis;
+                publication = ++publicationrevision;
             }
             invalidatelightmapraydebug();
         }
@@ -1252,6 +1256,7 @@ namespace renderer::lighting::baking
             const int iterations = denoiseiterations();
             if(!iterations)
             {
+                if(filteriterations) publication = ++publicationrevision;
                 filteriterations = 0;
                 return;
             }
@@ -1398,6 +1403,7 @@ namespace renderer::lighting::baking
             }
             filteriterations = iterations;
             filterpending = false;
+            publication = ++publicationrevision;
             std::fill(filterdirty.begin(), filterdirty.end(), 0);
         }
 
@@ -1478,6 +1484,17 @@ namespace renderer::lighting::baking
         return lightmapbakepreview && (sky.lastpublish || gi.lastpublish);
     }
 
+    uint64_t lightmapprobesource()
+    {
+        const auto ready = [](const Bake &job)
+        {
+            return job.bakestate == COMPLETE && job.publication && !job.publicationfailed &&
+                   (!job.denoiseiterations() || job.filterfailed || (!job.filterpending && job.filteriterations == job.denoiseiterations()));
+        };
+        if(!ready(sky) || !ready(gi)) return 0;
+        return (max(sky.publication, gi.publication) << 2) | (uint(gi.filterfailed) << 1) | uint(sky.filterfailed);
+    }
+
     bool lightmapbakewatching(BakeSignal signal)
     {
         return bake(signal).bakestate != IDLE;
@@ -1501,12 +1518,17 @@ namespace renderer::lighting::baking
         return signal == INDIRECT_BAKE ? atlas.indirect : atlas.sky;
     }
 
-    GLuint displaybakedtexture(BakeSignal signal, uint page)
+    GLuint probebakedtexture(BakeSignal signal, uint page)
     {
         const Bake &job = bake(signal);
-        if(!lightmapbakeraw && !job.filterfailed && job.filteriterations > 0 && job.filteriterations == job.denoiseiterations() &&
+        if(!job.filterfailed && job.filteriterations > 0 && job.filteriterations == job.denoiseiterations() &&
            page < job.pages.size() && job.pages[page].filtered) return job.pages[page].filtered;
         return bakedtexture(signal, page);
+    }
+
+    GLuint displaybakedtexture(BakeSignal signal, uint page)
+    {
+        return lightmapbakeraw ? bakedtexture(signal, page) : probebakedtexture(signal, page);
     }
 
     GLuint bakestatstexture(BakeSignal signal, uint page)

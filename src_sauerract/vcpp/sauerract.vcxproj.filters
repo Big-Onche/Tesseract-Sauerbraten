@@ -208,6 +208,9 @@
     <ClCompile Include="..\renderer\lighting\baking\skybake.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\lighting\probes\probes.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\lighting\temporal.cpp">
       <Filter>renderer</Filter>
     </ClCompile>

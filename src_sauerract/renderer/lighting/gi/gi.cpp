@@ -6,6 +6,7 @@
 #include "../baking/lightmap.h"
 #include "../lighting.h"
 #include "gi.h"
+#include "../probes/probes.h"
 
 #include <inttypes.h>
 #include <set>
@@ -823,7 +824,7 @@ namespace renderer
             bool environmentimportance()
             {
                 return (baking::gibakeenvironmentimportance && baking::lightmapbakerunning(baking::INDIRECT_BAKE)) ||
-                       (gienvimportance && (ptgi || baking::lightmapbakerunning(baking::SKY_BAKE) ||
+                       (gienvimportance && ((ptgi && !probes::active()) || baking::lightmapbakerunning(baking::SKY_BAKE) ||
                                            (baking::giworlddebug && baking::worldreceiver.selected && (baking::giworldsignals & 1))));
             }
 
@@ -844,7 +845,7 @@ namespace renderer
 
             void request(bool physical)
             {
-                raytracing::require(raytracing::DIFFUSE_GI, physical && (ptgi || baking::giworlddebug));
+                raytracing::require(raytracing::DIFFUSE_GI, physical && ((ptgi && !probes::active()) || baking::giworlddebug));
             }
 
             namespace
@@ -989,6 +990,47 @@ namespace renderer
                 LOCALPARAMI(giAtmosphereDistribution, proposal);
                 sky.bind(environment, true, indirect);
                 lightmapbakebatch(signal, *trace);
+            }
+
+            const char *renderprobebaketrace(bool assisted, const LightStorage &storage)
+            {
+                if(!raytracing::prepare() || raytracing::scenepending() || !raytracing::preparereflectionmaterials())
+                    return "waiting for the static scene and materials";
+                if(!loadaliases()) return "could not load shared GI shader definitions";
+                GLint blocks, bindings, combined;
+                glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
+                glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
+                glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
+                const int required = assisted ? 8 : 6;
+                if(blocks < required || bindings <= raytracing::MATERIAL_BINDING || combined <= (assisted ? 22 : 21))
+                    return "exceeds shader storage or texture binding limits";
+
+                const int slots = raytracing::MATERIAL_TEXTURE_UNITS;
+                const bool bindless = blocks > required && bindings > raytracing::REFLECTION_HANDLE_BINDING &&
+                                      SDL_GL_ExtensionSupported("GL_ARB_bindless_texture") && SDL_GL_ExtensionSupported("GL_NV_gpu_shader5") &&
+                                      raytracing::preparebindlessmaterials();
+                if(!bindless && (hwtexunits < slots + 2 + int(assisted) || raytracing::preparereflectionbatches() != 1))
+                    return "requires bindless texture access for this material set";
+                const uint stack = max(64u, raytracing::traversalstackwords());
+                const int materialmode = bindless ? -1 : slots;
+                defformatstring(name, "probe_bake_%d_%u_%d", materialmode + 1, stack, assisted);
+                bool pending = false;
+                Shader *trace = queueshader(name, pending, "exec sauerract/config/glsl/lighting/probes/sample.cfg; "
+                                            "exec sauerract/config/glsl/lighting/probes/bake.cfg; probebakeshader %s %d %u %d",
+                                            name, materialmode, stack, assisted);
+                if(!trace || trace == nullshader) return pending ? "preparing the probe trace shader" : "could not load the probe trace shader";
+
+                const DrawState drawstate(true);
+                const Textures materials(GL_TEXTURE_2D, 0, bindless ? 0 : slots);
+                const SceneBindings scene(bindless, false, true);
+                const SkyBindings sky(gibakeskyintensity() > 0.0f, SKY_UNIT, false);
+                trace->set();
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, STATIC_LIGHT_BINDING, storage.staticbuffer);
+                bindtransport(trace->program, bindless, true, storage);
+                LOCALPARAMI(giEnvironmentImportance, 0);
+                sky.bind(false, true, true);
+                probes::batch();
+                return nullptr;
             }
 
             void releaselightmapbakeproposals()
@@ -1194,7 +1236,7 @@ namespace renderer
 
             Result render(const OpaqueInputs &inputs, int samples)
             {
-                if(!ptgi) return {};
+                if(!ptgi || probes::active()) return {};
                 lastspatialfbo = 0;
                 if(editmode && fullbright) return unavailable("fullbright");
                 if(!raytracing::prepare() || raytracing::scenepending()) return unavailable("waiting for the traced scene");

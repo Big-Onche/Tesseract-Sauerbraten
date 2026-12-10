@@ -16,6 +16,7 @@ namespace renderer
 
         static Storage world;
         static int consumers;
+        constexpr int hierarchyconsumers = SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS | LIGHT_VISIBILITY | DIFFUSE_GI | SKY_BAKE | PROBE_BAKE;
         static uint revision, staticrevision, requested = 1, submitted;
         static uint geometryrevision, surfacerevision, modelrevision, mapmodelrevision;
         static int editmillis, retrymillis;
@@ -185,7 +186,7 @@ namespace renderer
 
         bool trackingmodels()
         {
-            return worldvalid && (consumers & (SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS | LIGHT_VISIBILITY | DIFFUSE_GI | SKY_BAKE));
+            return worldvalid && (consumers & hierarchyconsumers);
         }
 
         void worldready(bool authoredchanged)
@@ -315,7 +316,7 @@ namespace renderer
             start = Clock::now();
             // Snapshot material acceptance on the render thread before encoding the GPU leaf words.
             const bool stagematerials = built &&
-                                        (consumers & (SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS | LIGHT_VISIBILITY | DIFFUSE_GI | SKY_BAKE));
+                                        (consumers & hierarchyconsumers);
             const size_t previousflags = stagematerials ? stageintersectionflags(scene.materials) : 0;
             size_t uploaded = 0;
             bool success;

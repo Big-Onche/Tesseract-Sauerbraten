@@ -1,4 +1,5 @@
 #include "lightmapinternal.h"
+#include "../probes/probes.h"
 #include "../../hmm.h"
 
 namespace renderer::lighting::baking
@@ -24,6 +25,7 @@ namespace renderer::lighting::baking
     void invalidatelightmaps()
     {
         if(!layout.size) return;
+        probes::cleanup();
         resetlightmapbakes(false);
         cleanuplightmapdebug();
         cleanuplightmappages(layout);
