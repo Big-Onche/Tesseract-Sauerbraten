@@ -28,16 +28,10 @@ namespace renderer
 
         namespace
         {
-            struct LightRect
-            {
-                int x1, y1, x2, y2, slot;
-                uint32_t flags;
-            };
-
             GLuint gridbuffer;
             size_t gridcapacity, packedslotwords;
             int packedside, previouspackedtiles;
-            std::vector<LightRect> bounds;
+            std::vector<LocalLightBounds> bounds;
             std::vector<int> grid, cursors;
             GLuint depthprograms[2][4];
             bool depthattempted[2][4];
@@ -112,7 +106,7 @@ namespace renderer
                 const size_t headers = grid.size();
                 if(size_t(cells) > (gridcapacity - headers)/5) return 0;
                 cursors.assign(cells, sunrecords);
-                for(const LightRect &rect : bounds)
+                for(const LocalLightBounds &rect : bounds)
                 {
                     if(!(rect.flags & SPECULAR) && (checkerboard || !(rect.flags & DELTA))) continue;
                     const int records = rect.flags & DELTA ? 1 : lightingsamples;
@@ -214,6 +208,12 @@ namespace renderer
             appendbounds(dynamics, storage.dynamiccount, storage.staticcount, storage);
         }
 
+        const LocalLightBounds *localreceiverbounds(int &count)
+        {
+            count = int(bounds.size());
+            return bounds.data();
+        }
+
         bool buildlocalgrid(LightStorage &storage, uint32_t sunflags, int samplewidth, int sampleheight, bool checkerboard)
         {
             refinedbase = gridtiles = 0;
@@ -231,7 +231,7 @@ namespace renderer
 
             // Separate starts and ends let the compute pass shorten one list without changing its neighbors.
             grid.assign(2*cells, 0);
-            for(const LightRect &rect : bounds)
+            for(const LocalLightBounds &rect : bounds)
                 for(int y = rect.y1; y <= rect.y2; ++y)
                     for(int x = rect.x1; x <= rect.x2; ++x) ++grid[2*(y*width + x) + 1];
             size_t end = grid.size();
@@ -245,7 +245,7 @@ namespace renderer
                 grid[2*i + 1] = int(end);
             }
             grid.resize(end);
-            for(const LightRect &rect : bounds)
+            for(const LocalLightBounds &rect : bounds)
                 for(int y = rect.y1; y <= rect.y2; ++y)
                     for(int x = rect.x1; x <= rect.x2; ++x) grid[cursors[y*width + x]++] = rect.slot;
 

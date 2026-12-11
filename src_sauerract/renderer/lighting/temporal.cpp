@@ -5,6 +5,8 @@
 #include "lighting.h"
 
 #include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <vector>
 
 extern int tqaa;
@@ -13,6 +15,9 @@ namespace renderer
 {
     namespace lighting
     {
+        VAR(lightinghistorytiles, 0, 1, 1);
+        VAR(lightinghistoryprofile, 0, 0, 1);
+
         namespace
         {
             enum { DIRECT_HISTORY, SKY_HISTORY, GEOMETRY_HISTORY, DIRECT_MOMENTS, SKY_MOMENTS, HISTORY_COUNT, CHANGE_BINDING = 6 };
@@ -43,8 +48,6 @@ namespace renderer
             {
                 return a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d;
             }
-            GLuint changebuffer;
-            size_t changecapacity;
             static_assert(sizeof(vec4) == 16, "Invalid physical history buffer layout");
             std::vector<GPULight> previouslights, currentlights;
             std::vector<vec4> localchanges, sunchanges;
@@ -65,10 +68,16 @@ namespace renderer
                 }
             };
 
-            template<class Record, class Key, class Changed>
-            void eachchange(std::vector<Record> &previous, std::vector<Record> &current, Key key, Changed changed)
+            struct PublishedCasters
             {
-                std::sort(current.begin(), current.end(), [&](const Record &a, const Record &b) { return key(a) < key(b); });
+                uint dynamicgeneration = 0, staticgeneration = 0;
+                bool dynamicvalid = false, staticvalid = false;
+                std::vector<Caster> dynamic, statics;
+            } published;
+
+            template<class Record, class Key, class Changed>
+            void sortedchanges(const std::vector<Record> &previous, const std::vector<Record> &current, Key key, Changed changed)
+            {
                 size_t old = 0, next = 0;
                 while(old < previous.size() || next < current.size())
                 {
@@ -78,6 +87,13 @@ namespace renderer
                         changed(static_cast<const Record *>(nullptr), &current[next++]);
                     else changed(&previous[old++], &current[next++]);
                 }
+            }
+
+            template<class Record, class Key, class Changed>
+            void eachchange(std::vector<Record> &previous, std::vector<Record> &current, Key key, Changed changed)
+            {
+                std::sort(current.begin(), current.end(), [&](const Record &a, const Record &b) { return key(a) < key(b); });
+                sortedchanges(previous, current, key, changed);
                 previous.swap(current);
                 current.clear();
             }
@@ -97,21 +113,150 @@ namespace renderer
                 if(radius > 0) localchanges.emplace_back(center, radius);
             }
 
+            struct ChangeWord
+            {
+                uint data[4];
+            };
+            static_assert(sizeof(ChangeWord) == sizeof(vec4), "Invalid physical history word layout");
+
+            struct ChangePacket
+            {
+                GLuint buffer = 0;
+                size_t capacity = 0;
+                std::vector<vec4> regions;
+                int sunend = 0, tiles = -1, pairs = 0, counter = -1;
+                bool direct = false, delta = false;
+            };
+            std::vector<ChangePacket> changepackets;
+            std::vector<ChangeWord> changewords;
+            size_t activepackets, changeuploadbytes;
+
+            bool localcasteroverlap(const GPULight &light, const vec4 &caster, const vec4 &attributes)
+            {
+                const float inverseRange2 = light.shapeInner[2];
+                if(!(inverseRange2 > 0) || !std::isfinite(inverseRange2)) return true;
+                const uint32_t type = light.metadata[1];
+                const float source = type == DISK || type == RECTANGLE ? light.directionOuter[3] :
+                                     light.shapeInner[0] + (type == CAPSULE ? 0.5f*light.shapeInner[1] : 0.0f);
+                const float reach = max(0.0f, source) + max(light.positionRange[3], 1.0f/sqrtf(inverseRange2));
+                // Every receiver-to-source segment lies inside the influence sphere. The shader expands the
+                // caster by at most the emitter radius. Pad the component bounds for the shader's float math.
+                const vec center(light.positionRange), changed(caster), extent(attributes);
+                loopi(3)
+                {
+                    const float pad = 32.0f*FLT_EPSILON*(1.0f + fabsf(center[i]) + fabsf(changed[i]) + extent[i] + reach);
+                    if(fabsf(center[i] - changed[i]) > extent[i] + reach + pad) return false;
+                }
+                return true;
+            }
+
+            void appendshadowtiles(ChangePacket &packet)
+            {
+                if(!lightinghistorytiles || !packet.direct || packet.sunend == int(packet.regions.size())) return;
+                const LightStorage storage = lightstorage();
+                const int columns = storage.gridwidth, rows = (viewh + LOCAL_LIGHT_TILE_SIZE - 1)/LOCAL_LIGHT_TILE_SIZE;
+                if(columns <= 0 || rows <= 0) return;
+                int lights = 0;
+                const LocalLightBounds *bounds = localreceiverbounds(lights);
+                const int casters = (int(packet.regions.size()) - packet.sunend)/2;
+                constexpr size_t maxpairs = 1 << 18;
+                if(size_t(lights)*casters > 4*maxpairs || size_t(columns)*rows > maxpairs) return;
+
+                struct ShadowPair
+                {
+                    int light, caster;
+                };
+                const auto foreachTile = [columns](const LocalLightBounds &rect, const auto &visit)
+                {
+                    for(int y = rect.y1; y <= rect.y2; ++y)
+                        for(int x = rect.x1; x <= rect.x2; ++x) visit(y*columns + x);
+                };
+                std::vector<ShadowPair> matches;
+                std::vector<uint> counts(columns*rows, 0);
+                size_t entries = 0;
+                const uint staticcasters = raytracing::WORLD | raytracing::STATIC_MODEL;
+                loopi(lights)
+                {
+                    const LocalLightBounds &rect = bounds[i];
+                    const uint32_t flags = rect.flags;
+                    if(!(flags & SHADOW) || (!packet.delta && (flags & DELTA)) || !(flags & (POINT_RT | SPOT_RT | AREA_RT))) continue;
+                    const GPULight &light = storedlight(rect.slot);
+                    const size_t tiles = size_t(rect.x2 - rect.x1 + 1)*(rect.y2 - rect.y1 + 1);
+                    for(int caster = packet.sunend; caster < int(packet.regions.size()); caster += 2)
+                    {
+                        const vec4 &attributes = packet.regions[caster + 1];
+                        if(!(uint(attributes.w) & staticcasters) && !(flags & DYNAMIC_SHADOW)) continue;
+                        if(!localcasteroverlap(light, packet.regions[caster], attributes)) continue;
+                        if(tiles > maxpairs - entries) return;
+                        entries += tiles;
+                        matches.push_back({ i, caster });
+                        foreachTile(rect, [&](int tile) { ++counts[tile]; });
+                    }
+                }
+                if(!entries)
+                {
+                    packet.tiles = -2; // The coarse lists contain no candidate local shadow pairs.
+                    return;
+                }
+
+                packet.tiles = int(changewords.size());
+                packet.pairs = packet.tiles + int((counts.size() + 1)/2);
+                changewords.resize(packet.pairs + (entries + 1)/2);
+                uint next = 0;
+                loopi(counts.size())
+                {
+                    uint *header = changewords[packet.tiles + i/2].data + 2*(i & 1);
+                    header[0] = next;
+                    next += counts[i];
+                    header[1] = next;
+                    counts[i] = header[0];
+                }
+                for(const ShadowPair &pair : matches)
+                {
+                    const LocalLightBounds &rect = bounds[pair.light];
+                    foreachTile(rect, [&](int tile)
+                    {
+                        const uint index = counts[tile]++;
+                        uint *entry = changewords[packet.pairs + index/2].data + 2*(index & 1);
+                        entry[0] = uint(pair.caster);
+                        entry[1] = uint(rect.slot);
+                    });
+                }
+            }
+
+            bool uploadchanges(ChangePacket &packet, GLint64 limit)
+            {
+                const size_t bytes = changewords.size()*sizeof(ChangeWord);
+                if(bytes > size_t(limit)) return false;
+                if(!packet.buffer) glGenBuffers_(1, &packet.buffer);
+                if(!packet.buffer) return false;
+                glBindBuffer_(GL_SHADER_STORAGE_BUFFER, packet.buffer);
+                if(bytes > packet.capacity)
+                {
+                    const size_t capacity = min(max(bytes, packet.capacity*2), size_t(limit));
+                    glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(capacity), nullptr, GL_STREAM_DRAW);
+                    if(glGetError() != GL_NO_ERROR) return false;
+                    packet.capacity = capacity;
+                }
+                glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(bytes), changewords.data());
+                if(glGetError() != GL_NO_ERROR) return false;
+                changeuploadbytes += bytes;
+                return true;
+            }
+
             struct ChangeBinding
             {
                 GLint generic = 0, previous = 0;
                 GLint64 offset = 0, size = 0;
                 bool bound = false;
+                int tiles = -1, pairs = 0, counter = -1;
 
-                bool bind(const std::vector<vec4> &changes)
+                bool bind(const std::vector<vec4> &changes, int sunend, bool direct, bool delta)
                 {
                     if(changes.empty()) return true;
-                    GLint64 limit = 0;
-                    glGetInteger64v_(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &limit);
+                    direct = direct && lightinghistorytiles && sunend < int(changes.size());
+                    delta = direct && delta;
                     const size_t bytes = changes.size()*sizeof(vec4);
-                    if(bytes > size_t(limit)) return false;
-                    if(!changebuffer) glGenBuffers_(1, &changebuffer);
-                    if(!changebuffer) return false;
                     glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &generic);
                     glGetIntegeri_v_(GL_SHADER_STORAGE_BUFFER_BINDING, CHANGE_BINDING, &previous);
                     if(previous)
@@ -119,31 +264,56 @@ namespace renderer
                         glGetInteger64i_v_(GL_SHADER_STORAGE_BUFFER_START, CHANGE_BINDING, &offset);
                         glGetInteger64i_v_(GL_SHADER_STORAGE_BUFFER_SIZE, CHANGE_BINDING, &size);
                     }
-                    glBindBuffer_(GL_SHADER_STORAGE_BUFFER, changebuffer);
-                    if(bytes > changecapacity)
+                    size_t index = 0;
+                    for(; index < activepackets; ++index)
                     {
-                        const size_t capacity = min(max(bytes, changecapacity*2), size_t(limit));
-                        glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(capacity), nullptr, GL_STREAM_DRAW);
-                        if(glGetError() == GL_NO_ERROR) changecapacity = capacity;
+                        const ChangePacket &packet = changepackets[index];
+                        if(packet.sunend == sunend && packet.direct == direct && packet.delta == delta &&
+                           packet.regions.size() == changes.size() && !memcmp(packet.regions.data(), changes.data(), bytes)) break;
                     }
-                    bool uploaded = bytes <= changecapacity;
-                    if(uploaded)
+                    if(index == changepackets.size()) changepackets.emplace_back();
+                    ChangePacket &packet = changepackets[index];
+                    if(index == activepackets)
                     {
-                        glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(bytes), changes.data());
-                        uploaded = glGetError() == GL_NO_ERROR;
+                        GLint64 limit = 0;
+                        glGetInteger64v_(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &limit);
+                        packet.regions = changes;
+                        packet.sunend = sunend;
+                        packet.direct = direct;
+                        packet.delta = delta;
+                        packet.tiles = -1;
+                        packet.pairs = 0;
+                        packet.counter = lightinghistoryprofile && glMemoryBarrier_ && glGetBufferSubData_ ? int(changes.size()) : -1;
+                        const size_t prefix = changes.size() + int(packet.counter >= 0);
+                        changewords.resize(prefix);
+                        memcpy(changewords.data(), changes.data(), bytes);
+                        if(packet.counter >= 0) changewords[packet.counter] = {};
+                        appendshadowtiles(packet);
+                        if(!uploadchanges(packet, limit))
+                        {
+                            packet.tiles = packet.counter = -1;
+                            changewords.resize(changes.size());
+                            if(!uploadchanges(packet, limit))
+                            {
+                                glBindBuffer_(GL_SHADER_STORAGE_BUFFER, generic);
+                                return false;
+                            }
+                        }
+                        ++activepackets;
                     }
-                    if(uploaded)
-                    {
-                        glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, CHANGE_BINDING, changebuffer);
-                        bound = true;
-                    }
+                    tiles = packet.tiles;
+                    pairs = packet.pairs;
+                    counter = packet.counter;
+                    glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, CHANGE_BINDING, packet.buffer);
+                    bound = true;
                     glBindBuffer_(GL_SHADER_STORAGE_BUFFER, generic);
-                    return uploaded;
+                    return true;
                 }
 
                 ~ChangeBinding()
                 {
                     if(!bound) return;
+                    if(counter >= 0) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
                     if(size) glBindBufferRange_(GL_SHADER_STORAGE_BUFFER, CHANGE_BINDING, previous, GLintptr(offset), GLsizeiptr(size));
                     else glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, CHANGE_BINDING, previous);
                     glBindBuffer_(GL_SHADER_STORAGE_BUFFER, generic);
@@ -173,7 +343,7 @@ namespace renderer
             struct CasterChanges
             {
                 uint previousscenegeneration, previousstaticgeneration;
-                std::vector<Caster> previouscasters, previousstaticcasters, currentcasters;
+                std::vector<Caster> previouscasters, previousstaticcasters;
                 std::vector<vec4> changes;
 
                 void collectcasterchanges(bool compare)
@@ -200,25 +370,44 @@ namespace renderer
                         if(next) add(next->lo, next->hi, next->mask);
                     };
                     const uint generation = raytracing::generation(), staticgeneration = raytracing::staticgeneration();
+                    const auto id = [](const Caster &caster) { return caster.id; };
                     if(!compare || generation != previousscenegeneration)
                     {
-                        raytracing::visitresidentinstances([](uint id, uint mask, unsigned long long signature, const float *bounds,
-                                                               const float *transform, void *data)
+                        if(!published.dynamicvalid || published.dynamicgeneration != generation)
                         {
-                            Caster caster = { id, mask, signature, vec(bounds), vec(bounds + 3) };
-                            memcpy(caster.transform, transform, sizeof(caster.transform));
-                            static_cast<std::vector<Caster> *>(data)->push_back(caster);
-                        }, &currentcasters);
-                        eachchange(previouscasters, currentcasters, [](const Caster &caster) { return caster.id; }, changed);
+                            published.dynamic.clear();
+                            raytracing::visitresidentinstances([](uint id, uint mask, unsigned long long signature, const float *bounds,
+                                                                   const float *transform, void *data)
+                            {
+                                Caster caster = { id, mask, signature, vec(bounds), vec(bounds + 3) };
+                                memcpy(caster.transform, transform, sizeof(caster.transform));
+                                static_cast<std::vector<Caster> *>(data)->push_back(caster);
+                            }, &published.dynamic);
+                            std::sort(published.dynamic.begin(), published.dynamic.end(),
+                                      [](const Caster &a, const Caster &b) { return a.id < b.id; });
+                            published.dynamicgeneration = generation;
+                            published.dynamicvalid = true;
+                        }
+                        if(compare) sortedchanges(previouscasters, published.dynamic, id, changed);
+                        previouscasters = published.dynamic;
                         previousscenegeneration = generation;
                     }
                     if(!compare || staticgeneration != previousstaticgeneration)
                     {
-                        raytracing::visitstaticcasters([](uint id, uint mask, uint revision, const vec &lo, const vec &hi, void *data)
+                        if(!published.staticvalid || published.staticgeneration != staticgeneration)
                         {
-                            static_cast<std::vector<Caster> *>(data)->push_back({ id, mask, revision, lo, hi });
-                        }, &currentcasters);
-                        eachchange(previousstaticcasters, currentcasters, [](const Caster &caster) { return caster.id; }, changed);
+                            published.statics.clear();
+                            raytracing::visitstaticcasters([](uint id, uint mask, uint revision, const vec &lo, const vec &hi, void *data)
+                            {
+                                static_cast<std::vector<Caster> *>(data)->push_back({ id, mask, revision, lo, hi });
+                            }, &published.statics);
+                            std::sort(published.statics.begin(), published.statics.end(),
+                                      [](const Caster &a, const Caster &b) { return a.id < b.id; });
+                            published.staticgeneration = staticgeneration;
+                            published.staticvalid = true;
+                        }
+                        if(compare) sortedchanges(previousstaticcasters, published.statics, id, changed);
+                        previousstaticcasters = published.statics;
                         previousstaticgeneration = staticgeneration;
                     }
                 }
@@ -488,7 +677,7 @@ namespace renderer
                 sunend = int(changes.size());
             }
 
-            void bindhistorychanges(int localend, int sunend, int casterend, bool visibility, bool includeDelta)
+            void bindhistorychanges(int localend, int sunend, int casterend, bool visibility, bool includeDelta, const ChangeBinding &binding)
             {
                 const LightStorage storage = lightstorage();
                 LOCALPARAMI(physicalLightCounts, storage.staticcount, storage.dynamiccount);
@@ -497,6 +686,7 @@ namespace renderer
                 LOCALPARAMI(physicalTemporalSun, visibility && storage.sunactive ? storage.sunslot : -1);
                 LOCALPARAMI(physicalTemporalTrace, visibility);
                 LOCALPARAMI(physicalHistoryIncludesDelta, includeDelta);
+                LOCALPARAMI(physicalHistoryBins, binding.tiles, binding.pairs, binding.counter);
             }
         }
 
@@ -541,9 +731,11 @@ namespace renderer
         void cleanuptemporal()
         {
             for(TemporalBuffers &buffers : histories) buffers.cleanup();
-            if(changebuffer) glDeleteBuffers_(1, &changebuffer);
-            changebuffer = 0;
-            changecapacity = 0;
+            for(ChangePacket &packet : changepackets) if(packet.buffer) glDeleteBuffers_(1, &packet.buffer);
+            changepackets.clear();
+            changewords.clear();
+            activepackets = changeuploadbytes = 0;
+            published = {};
             previouslights.clear();
             for(CheckerboardHistory &history : checkerboardhistory) history = {};
         }
@@ -745,11 +937,39 @@ namespace renderer
 
         void beginlightinghistoryframe(int checkerboard)
         {
+            activepackets = changeuploadbytes = 0;
             lightchangescollected = false;
             checkerboardstreams = checkerboard;
             loopi(2) if(!(checkerboard & (1 << i)))
                 checkerboardhistory[i].valid = checkerboardhistory[i].reuse = false;
         }
+
+        ICOMMAND(lightinghistorychangesreport, "", (),
+        {
+            uint64_t tests = 0;
+            uint64_t suntests = 0;
+            if(lightinghistoryprofile && glMemoryBarrier_ && glGetBufferSubData_)
+            {
+                GLint previous = 0;
+                glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previous);
+                glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
+                loopi(activepackets)
+                {
+                    const ChangePacket &packet = changepackets[i];
+                    if(packet.counter < 0) continue;
+                    uint counts[2] = {};
+                    glBindBuffer_(GL_COPY_READ_BUFFER, packet.buffer);
+                    glGetBufferSubData_(GL_COPY_READ_BUFFER, GLintptr(packet.counter*sizeof(ChangeWord)), sizeof(counts), counts);
+                    tests += counts[0];
+                    suntests += counts[1];
+                }
+                glBindBuffer_(GL_COPY_READ_BUFFER, GLuint(previous));
+                conoutf("History caster/light pair tests: %llu local, %llu sun.", static_cast<unsigned long long>(tests),
+                         static_cast<unsigned long long>(suntests));
+            }
+            conoutf("History change uploads: %llu bytes across %llu packets.", static_cast<unsigned long long>(changeuploadbytes),
+                     static_cast<unsigned long long>(activepackets));
+        });
 
         void drawcheckerboard(Shader &program, int index, int width, int height, int samples, const Shader *visibility,
                               bool offsetreceiver, uint frame, int debug)
@@ -773,7 +993,8 @@ namespace renderer
                 if(visibility) history.collectcasterchanges(history.reuse);
             }
             ChangeBinding changed;
-            const bool reuse = history.reuse && (!debug || debug >= 4) && changed.bind(history.changes);
+            const bool reuse = history.reuse && (!debug || debug >= 4) &&
+                               changed.bind(history.changes, history.sunend, !index && visibility, true);
             program.set();
             LOCALPARAMI(physicalCheckerboard, frame & 1u, reuse, index, debug);
             LOCALPARAMI(physicalLightingSize, width, height);
@@ -793,7 +1014,7 @@ namespace renderer
                 LOCALPARAMI(physicalCheckerboardStationary, stationary);
                 LOCALPARAM(physicalPreviousWorld, history.view.world);
                 LOCALPARAM(physicalPreviousProjection, history.view.viewprojection);
-                bindhistorychanges(history.localend, history.sunend, int(history.changes.size()), visibility != nullptr, true);
+                bindhistorychanges(history.localend, history.sunend, int(history.changes.size()), visibility != nullptr, true, changed);
             }
             const auto pass = debug ? profiling::PHYSICAL_SIGNAL_DEBUG :
                               index ? profiling::PHYSICAL_SKY_CHECKERBOARD_RECONSTRUCT : profiling::PHYSICAL_DIRECT_CHECKERBOARD_RECONSTRUCT;
@@ -892,6 +1113,7 @@ namespace renderer
             {
                 ChangeBinding changed;
                 int localend = 0, sunend = 0;
+                const bool includeDelta = stream == TEMPORAL_DIRECT && (checkerboardstreams & TEMPORAL_DIRECT) != 0;
                 if(lightingtemporalvalidation && accumulation)
                 {
                     changes.clear();
@@ -900,7 +1122,7 @@ namespace renderer
                         appendlightchanges(changes, visibility != nullptr, localend, sunend);
                     }
                     collectcasterchanges(valid != 0);
-                    if(!changed.bind(changes))
+                    if(!valid || !changed.bind(changes, sunend, (valid & TEMPORAL_DIRECT) && visibility, includeDelta))
                     {
                         valid = 0;
                         changes.clear();
@@ -917,8 +1139,7 @@ namespace renderer
                 LOCALPARAM(physicalCurrentWorld, currentview.world);
                 if(lightingtemporalvalidation)
                 {
-                    bindhistorychanges(localend, sunend, int(changes.size()), visibility != nullptr,
-                                       stream == TEMPORAL_DIRECT && (checkerboardstreams & TEMPORAL_DIRECT) != 0);
+                    bindhistorychanges(localend, sunend, int(changes.size()), visibility != nullptr, includeDelta, changed);
                     LOCALPARAMF(physicalTemporalSkyFrames, temporalskyframes());
                     LOCALPARAM(physicalCurrentRay, currentview.ray);
                 }

@@ -411,6 +411,11 @@ namespace renderer
             return storage;
         }
 
+        const GPULight &storedlight(int slot)
+        {
+            return slot < storage.staticcount ? staticlights.records[slot] : dynamiclights.records[slot - storage.staticcount];
+        }
+
         void lightstoragerevisions(unsigned int &statics, unsigned int &dynamics)
         {
             statics = staticlights.revision;

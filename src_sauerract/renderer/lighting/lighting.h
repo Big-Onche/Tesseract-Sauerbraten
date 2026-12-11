@@ -219,6 +219,12 @@ namespace renderer
         };
 
         enum { STATIC_LIGHT_BINDING = 0, DYNAMIC_LIGHT_BINDING = 1, LOCAL_LIGHT_GRID_BINDING = 2, LOCAL_LIGHT_TILE_SIZE = 64 };
+        struct LocalLightBounds
+        {
+            int x1, y1, x2, y2, slot;
+            uint32_t flags;
+        };
+
         enum DirectDemand { DIRECT_DELTA = 1, DIRECT_DIFFUSE = 2, DIRECT_SPECULAR = 4 };
         struct LightStorage
         {
@@ -245,6 +251,8 @@ namespace renderer
         void collectlocalbounds(const GPULight *statics, const GPULight *dynamics, LightStorage &storage);
         bool buildlocalgrid(LightStorage &storage, uint32_t sunflags, int samplewidth, int sampleheight, bool checkerboard);
         bool refinelocalgrid(const LightStorage &storage, int samples);
+        const LocalLightBounds *localreceiverbounds(int &count);
+        const GPULight &storedlight(int slot);
         void releaselocalgrid();
         LightStorage lightstorage();
         void lightstoragerevisions(unsigned int &statics, unsigned int &dynamics);
