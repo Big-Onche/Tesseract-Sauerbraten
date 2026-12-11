@@ -83,9 +83,9 @@ namespace renderer::lighting::baking
         };
         struct Page
         {
-            GLuint history = 0, stats = 0, filtered = 0;
+            GLuint history = 0, stats = 0, filtered = 0, sparsedirty = 0;
             uint dirtyfirst = ~0u, dirtyend = 0;
-            bool published = false;
+            bool published = false, sparsepending = false;
         };
 
         struct Export
@@ -275,6 +275,11 @@ namespace renderer::lighting::baking
                 return indirect() ? gibakeadaptive : skybakeadaptive;
             }
 
+            bool wantsondemand() const
+            {
+                return !restored && bakestate != COMPLETE && bakestate != PAUSED;
+            }
+
             int denoiseiterations() const
             {
                 if(!(indirect() ? gibakedenoise : skybakedenoise)) return 0;
@@ -298,8 +303,10 @@ namespace renderer::lighting::baking
             bool selectvisible(int paths);
             void sparsebatch(Shader &trace);
             void pollvisible();
+            void publishvisible();
             void publish();
             void denoise();
+            void updateatlas();
         };
         Bake sky = { SKY_BAKE }, gi = { INDIRECT_BAKE };
         uint64_t publicationrevision = 0, compatibleprobes = 0;
@@ -585,6 +592,7 @@ namespace renderer::lighting::baking
                     texture = 0;
                 }
                 if(page.history) glDeleteBuffers_(1, &page.history);
+                if(page.sparsedirty) glDeleteBuffers_(1, &page.sparsedirty);
                 if(page.filtered) glDeleteTextures(1, &page.filtered);
             }
             pages.clear();
@@ -643,7 +651,7 @@ namespace renderer::lighting::baking
 
         void Bake::start()
         {
-            visible.release();
+            if(visible.stage != VisibleWork::FINISHING) visible.release();
             compatibleprobes = 0;
             if(restored) resetpages();
             if(indirect() && bakestate == COMPLETE && adapt()) probe = true;
@@ -1317,11 +1325,8 @@ namespace renderer::lighting::baking
             if(!visible.stats[20]) return;
 
             visible.accepted += visible.stats[20];
-            pages[visible.page].published = true;
+            pages[visible.page].sparsepending = true;
             sparse = true;
-            lastpublish = totalmillis;
-            if(bakestate != COMPLETE) publication = ++publicationrevision;
-            if(denoiseiterations()) filterpending = true;
         }
 
         bool Bake::selectvisible(int paths)
@@ -1426,12 +1431,14 @@ namespace renderer::lighting::baking
             Placement &placement = placements[index];
             Page &page = pages[index];
             const BatchBindings bindings;
-            const BufferBinding history(2), batch(3), pixels(4), work(6), padding(7);
+            const BufferBinding history(2), batch(3), dirty(5), work(6);
             {
                 LightmapProfile timer(pass(profiling::SKYBAKE_RECEIVERS));
                 if(!prepareplacement(layout.pages[index], layout, placement) || !preparetracefbo() ||
                    (!placement.gpupadding && !upload(placement.gpupadding, placement.paddingends.size()*sizeof(uint),
-                                                    placement.paddingends.data(), GL_STATIC_DRAW)))
+                                                    placement.paddingends.data(), GL_STATIC_DRAW)) ||
+                   (!page.sparsedirty && !upload(page.sparsedirty, layout.pages[index].valid*sizeof(uint),
+                                               std::vector<uint>(layout.pages[index].valid, 0).data(), GL_DYNAMIC_COPY)))
                 {
                     wait("could not allocate on-demand bake storage");
                     visible.stage = VisibleWork::EMPTY;
@@ -1467,9 +1474,8 @@ namespace renderer::lighting::baking
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, visible.gpu);
             glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 2, page.history);
             glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 3, batchbuffer);
-            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 4, placement.pixels);
+            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 5, page.sparsedirty);
             glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 6, visible.gpu);
-            glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 7, placement.gpupadding);
             const auto update = [&](UpdateStage stage, profiling::Pass pass)
             {
                 const GLuint program = updateprograms[stage];
@@ -1477,7 +1483,6 @@ namespace renderer::lighting::baking
                 glUniform4i_(glGetUniformLocation_(program, "skyBakeBatch"), 0, count, visible.samples, target);
                 glUniform1i_(glGetUniformLocation_(program, "skyBakeAdaptive"), adaptive);
                 glUniform3f_(glGetUniformLocation_(program, "skyBakeThresholds"), minSamples, absolute, relative);
-                glUniform1i_(glGetUniformLocation_(program, "skyBakePixelCount"), int(layout.pages[index].valid));
                 glUniform1i_(glGetUniformLocation_(program, "bakeSparseDiagnostics"), lightmapvisibilitystats);
                 profiling::Scope timer(pass);
                 glDispatchComputeIndirect_(gathercommand);
@@ -1502,10 +1507,6 @@ namespace renderer::lighting::baking
             }
             glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
             update(SPARSE_MERGE, profiling::LIGHTMAP_VISIBLE_ACCUMULATE);
-            glBindImageTexture_(0, bakedtexture(signal, index), 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-            glBindImageTexture_(1, page.stats, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-            update(SPARSE_PUBLISH, profiling::LIGHTMAP_VISIBLE_ATLAS);
-            glMemoryBarrier_(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
             glBindBuffer_(GL_DRAW_INDIRECT_BUFFER, olddraw);
             glBindBuffer_(GL_DISPATCH_INDIRECT_BUFFER, olddispatch);
             if(!sparse && !compatibleprobes) compatibleprobes = lightmapprobesource();
@@ -1734,10 +1735,43 @@ namespace renderer::lighting::baking
             wait("");
         }
 
+        void Bake::publishvisible()
+        {
+            if(!sparse || bakestate == RUNNING || visible.stage == VisibleWork::FINISHING) return;
+            const LightmapLayout &layout = lightmaplayout();
+            const GLuint program = updateprograms[SPARSE_PUBLISH];
+            if(!program) return;
+            for(uint index = 0; index < pages.size(); ++index)
+            {
+                Page &page = pages[index];
+                if(!page.sparsepending) continue;
+                const BatchBindings bindings;
+                const BufferBinding history(2), pixels(4), dirty(5), padding(7);
+                const Placement &placement = placements[index];
+                const uint valid = uint(layout.pages[index].valid);
+                glUseProgram_(program);
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 2, page.history);
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 4, placement.pixels);
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 5, page.sparsedirty);
+                glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, 7, placement.gpupadding);
+                glBindImageTexture_(0, bakedtexture(signal, index), 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+                glBindImageTexture_(1, page.stats, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
+                glUniform1ui_(glGetUniformLocation_(program, "bakeSparseValid"), valid);
+                dispatch(program, 0, valid, profiling::LIGHTMAP_VISIBLE_ATLAS);
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+                                 GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+                page.published = true;
+                page.sparsepending = false;
+                lastpublish = max(1, totalmillis);
+                publication = ++publicationrevision;
+                filterpending |= denoiseiterations() != 0;
+            }
+        }
+
         void Bake::publish()
         {
             // Both sides of a tile boundary must display the same completed sweep.
-            if(publicationfailed || !swept || (bakestate == RUNNING && lastpublish && totalmillis - lastpublish < 1000)) return;
+            if(publicationfailed || !swept) return;
             const GLuint program = updateprograms[PUBLISH];
             if(!program) return;
             swept = false;
@@ -1783,12 +1817,28 @@ namespace renderer::lighting::baking
                     filterpending = true;
                 }
                 page.published = true;
+                if(bakestate == COMPLETE && page.sparsedirty)
+                {
+                    glDeleteBuffers_(1, &page.sparsedirty);
+                    page.sparsedirty = 0;
+                    page.sparsepending = false;
+                }
                 page.dirtyfirst = ~0u;
                 page.dirtyend = 0;
-                lastpublish = totalmillis;
+                lastpublish = max(1, totalmillis);
                 publication = ++publicationrevision;
             }
             invalidatelightmapraydebug();
+        }
+
+        void Bake::updateatlas()
+        {
+            // Publish accumulated changes and any ready filter results together.
+            const int lastupdate = max(lastpublish, lastfilter);
+            if(lastupdate && totalmillis - lastupdate < 1000) return;
+            publish();
+            publishvisible();
+            denoise();
         }
 
         void Bake::denoise()
@@ -1796,12 +1846,15 @@ namespace renderer::lighting::baking
             const int iterations = denoiseiterations();
             if(!iterations)
             {
-                if(filteriterations && !sparse) publication = ++publicationrevision;
+                if(filteriterations)
+                {
+                    if(!sparse) publication = ++publicationrevision;
+                    lastfilter = max(1, totalmillis);
+                }
                 filteriterations = 0;
                 return;
             }
             if(filterfailed || !lastpublish || (!filterpending && iterations == filteriterations) || !preparefilterprogram()) return;
-            if(sparse && lastfilter && totalmillis - lastfilter < 1000) return;
 
             const LightmapLayout &layout = lightmaplayout();
             const bool all = sparse || iterations != filteriterations;
@@ -1958,7 +2011,7 @@ namespace renderer::lighting::baking
             }
             filteriterations = iterations;
             filterpending = false;
-            lastfilter = totalmillis;
+            lastfilter = max(1, totalmillis);
             if(!sparse) publication = ++publicationrevision;
             std::fill(filterdirty.begin(), filterdirty.end(), 0);
         }
@@ -2021,7 +2074,8 @@ namespace renderer::lighting::baking
 
     bool lightmapvisibilityactive()
     {
-        const bool automatic = gibakeondemand && !lightmapbakerunning(SKY_BAKE) && !lightmapbakerunning(INDIRECT_BAKE);
+        const bool automatic = gibakeondemand && (sky.wantsondemand() || gi.wantsondemand()) &&
+                               !lightmapbakerunning(SKY_BAKE) && !lightmapbakerunning(INDIRECT_BAKE);
         return (automatic || lightmapvisibilitydebug) && !drawtex && glslversion >= 430 && hasCompute && hasSSBO &&
                glGetInteger64v_ && glGetInteger64i_v_ && glMemoryBarrier_;
     }
@@ -2105,7 +2159,7 @@ namespace renderer::lighting::baking
 
     static void gibakeondemandstatus()
     {
-        size_t requests = 0, commands = 0, padding = 0, history = 0, atlases = 0;
+        size_t requests = 0, commands = 0, padding = 0, dirty = 0, history = 0, atlases = 0;
         for(const VisiblePage &page : visiblepages) requests += page.bytes;
         for(const Placement &page : placements) if(page.gpupadding) padding += page.paddingends.size()*sizeof(uint);
         const LightmapLayout &layout = lightmaplayout();
@@ -2125,6 +2179,7 @@ namespace renderer::lighting::baking
             {
                 const Page &page = job->pages[i];
                 if(page.history) history += layout.pages[i].valid*sizeof(Moments);
+                if(page.sparsedirty) dirty += layout.pages[i].valid*sizeof(uint);
                 atlases += area*(16*(page.stats != 0) + 8*(bakedtexture(job->signal, i) != 0) + 8*(page.filtered != 0));
             }
             if(job->restored) conoutf("%s: consuming a compatible display cache.", job->name());
@@ -2144,8 +2199,8 @@ namespace renderer::lighting::baking
             }
         }
         for(const Placement &page : placements) cpu += page.chartends.capacity()*sizeof(uint);
-        conoutf("On-demand storage: %llu GPU bytes for visibility, %llu for work, buckets and staging, %llu for padding ranges, %llu CPU bytes",
-                (unsigned long long)requests, (unsigned long long)commands, (unsigned long long)padding, (unsigned long long)cpu);
+        conoutf("On-demand storage: %llu GPU bytes for visibility, %llu for work, buckets and staging, %llu for padding and dirty texels, %llu CPU bytes",
+                (unsigned long long)requests, (unsigned long long)commands, (unsigned long long)(padding + dirty), (unsigned long long)cpu);
         conoutf("Shared baker storage: %llu GPU bytes of history, %llu of raw, statistics and filtered atlas textures",
                 (unsigned long long)history, (unsigned long long)atlases);
     }
@@ -2190,7 +2245,7 @@ namespace renderer::lighting::baking
         const auto ready = [](const Bake &job)
         {
             const int denoise = job.denoiseiterations();
-            return job.bakestate == COMPLETE && job.publication && !job.publicationfailed &&
+            return job.bakestate == COMPLETE && !job.swept && job.publication && !job.publicationfailed &&
                    (job.restored || !denoise || job.filterfailed || (!job.filterpending && job.filteriterations == denoise));
         };
         if(!ready(sky) || !ready(gi)) return 0;
@@ -2217,7 +2272,7 @@ namespace renderer::lighting::baking
     {
         const Bake &job = bake(signal);
         return gibakeondemand && !mainmenu && lightmapvisibilityactive() && !lightmapbakerunning(SKY_BAKE) &&
-               !lightmapbakerunning(INDIRECT_BAKE) && !job.restored && job.bakestate != PAUSED;
+               !lightmapbakerunning(INDIRECT_BAKE) && job.wantsondemand();
     }
 
     void lightmapbakewaiting(BakeSignal signal, const char *reason)
@@ -2468,7 +2523,7 @@ namespace renderer::lighting::baking
 
     static void skybakeoutput()
     {
-        if(sky.bakestate != COMPLETE || sky.sparse || written || failedsave) return;
+        if(sky.bakestate != COMPLETE || sky.swept || sky.publicationfailed || sky.sparse || written || failedsave) return;
         const LightmapLayout &layout = lightmaplayout();
         bool success = output.file || beginsave(output, layout, 0);
         if(success && output.page < layout.pages.size()) success = savepage(output, layout);
@@ -2548,13 +2603,13 @@ namespace renderer::lighting::baking
         {
             Bake &job = bake(SKY_BAKE);
             key.materials = raytracing::staticmaterialsignature(true);
-            if(job.environment(key, autosky))
+            const bool trace = job.environment(key, autosky);
+            job.updateatlas();
+            if(trace)
             {
                 if(job.bakestate == RUNNING) ::renderer::lighting::gi::renderlightmapbaketrace(SKY_BAKE, key, storage);
                 else if(job.selectvisible(skypaths)) ::renderer::lighting::gi::renderlightmapbaketrace(SKY_BAKE, key, storage, true);
             }
-            job.publish();
-            job.denoise();
             skybakeoutput();
         }
         if(indirect && !bake(INDIRECT_BAKE).restored)
@@ -2567,14 +2622,14 @@ namespace renderer::lighting::baking
             key.roughness = pbrroughnessscale;
             key.specular = pbrspecularscale;
             key.intensity = gibakeskyintensity();
-            if(job.environment(key, autogi))
+            const bool trace = job.environment(key, autogi);
+            job.updateatlas();
+            if(trace)
             {
                 if(job.bakestate == RUNNING) ::renderer::lighting::gi::renderlightmapbaketrace(INDIRECT_BAKE, key, storage);
                 else if(job.selectvisible(gibakeondemandpaths - skypaths))
                     ::renderer::lighting::gi::renderlightmapbaketrace(INDIRECT_BAKE, key, storage, true);
             }
-            job.publish();
-            job.denoise();
         }
         pairedbakeoutput();
     }

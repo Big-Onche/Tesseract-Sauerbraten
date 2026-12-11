@@ -53,6 +53,30 @@ namespace renderer::lighting::baking
         uint64_t failedrevision;
         std::set<std::string> failedshaders;
 
+        struct BakedVertex
+        {
+            vec position;
+            vec4 uvgrid, bounds, identifier, tile;
+        };
+
+        struct BakedBatch
+        {
+            uint page;
+            GLint first;
+            GLsizei count;
+        };
+
+        struct BakedRegion
+        {
+            uint first, end;
+            size_t firstbatch, endbatch;
+        };
+
+        GLuint bakedvao, bakedvbo;
+        size_t bakedvertexbytes;
+        std::vector<BakedBatch> bakedbatches;
+        std::vector<BakedRegion> bakedregions;
+
         bool loaddebugshader(const char *name, const char *file = "sauerract/config/glsl/lighting/baking/lightmapdebug.cfg")
         {
             if(failedshaders.count(name)) return false;
@@ -199,17 +223,63 @@ namespace renderer::lighting::baking
             uint elementfirst = 0, elementend = 0;
             LightmapPolygon lastprojection = {};
             int currentelement = -1, buffered = 0;
+            std::vector<BakedVertex> *cache = nullptr;
 
-            void flush()
+            void flushpage()
             {
                 gle::end();
                 gle::begin(GL_TRIANGLES);
                 buffered = 0;
             }
 
+            bool bindpage(uint nextpage, bool streaming = false)
+            {
+                if(page == nextpage) return true;
+                const GLuint sky = display == 2 || display == 3 ? displaybakedtexture(SKY_BAKE, nextpage) : 0;
+                const GLuint gi = display == 1 || display == 3 || display == 10 ? bakedtexture(INDIRECT_BAKE, nextpage) : 0;
+                if(!sky && !gi && !diagnostic && !collect) return false;
+                if(streaming) flushpage();
+                const bool synthetic = diagnostic != 0 && diagnostic != 6 && diagnostic != 8 && diagnostic != 13 &&
+                                       diagnostic != coverageview;
+                const GLuint data = synthetic ? diagnostictexture(layout, nextpage, diagnostic) : sky;
+                glBindTexture(GL_TEXTURE_2D, data);
+                glActiveTexture_(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, gi);
+                if(fillmissing)
+                {
+                    const GLuint rawsky = sky ? bakedtexture(SKY_BAKE, nextpage) : 0;
+                    const GLuint rawgi = gi ? bakedtexture(INDIRECT_BAKE, nextpage) : 0;
+                    glActiveTexture_(GL_TEXTURE6);
+                    glBindTexture(GL_TEXTURE_2D, rawsky != sky ? rawsky : 0);
+                    glActiveTexture_(GL_TEXTURE7);
+                    glBindTexture(GL_TEXTURE_2D, rawgi != gi ? rawgi : 0);
+                    LOCALPARAMI(bakeRawAvailable, rawsky != sky && rawsky != 0, rawgi != gi && rawgi != 0);
+                }
+                if(diagnostic == coverageview)
+                {
+                    glActiveTexture_(GL_TEXTURE4);
+                    glBindTexture(GL_TEXTURE_2D, diagnostictexture(layout, nextpage, diagnostic));
+                }
+                if(collect)
+                {
+                    setlightmapvisibilityparams(nextpage, bindlightmapvisibility(nextpage, true));
+                    if(lightmapvisibilitydebug)
+                    {
+                        const GLuint stats = bakestatstexture(lightmapvisibilitysignal ? INDIRECT_BAKE : SKY_BAKE, nextpage);
+                        glActiveTexture_(GL_TEXTURE5);
+                        glBindTexture(GL_TEXTURE_2D, stats);
+                        LOCALPARAMI(bakeVisibilityHasStats, stats != 0);
+                    }
+                }
+                glActiveTexture_(GL_TEXTURE0);
+                LOCALPARAMI(giBakeAvailable, data != 0, gi != 0);
+                page = nextpage;
+                return true;
+            }
+
             void uncharted(uint surface, const vec *positions)
             {
-                if(!baked || (diagnostic != coverageview && lightmapvisibilitydebug != 6)) return;
+                if(!baked || cache || (diagnostic != coverageview && lightmapvisibilitydebug != 6)) return;
                 const vec normal = vec().cross(positions[0], positions[1], positions[2]).safenormalize().mul(0.5f).add(0.5f);
                 loopi(3)
                 {
@@ -220,7 +290,7 @@ namespace renderer::lighting::baking
                     gle::attrib(vec4(0, 0, 0, 0));
                 }
                 buffered += 3;
-                if(buffered >= 32760) flush();
+                if(buffered >= 32760) flushpage();
             }
 
             void draw(uint source, const LightmapPolygon &projection, const vec *positions, bool displaced = false)
@@ -248,54 +318,7 @@ namespace renderer::lighting::baking
                        ymin >= chart.tile.y + chart.tile.h || ymax <= chart.tile.y) continue;
                     const LightmapPolygon polygon = cliplightmap(projection, chart.tile);
                     if(!lightmaparea(polygon)) continue;
-                    if(baked)
-                    {
-                        const GLuint sky = display == 2 || display == 3 ? displaybakedtexture(SKY_BAKE, chart.page) : 0;
-                        const GLuint gi = display == 10 ? bakedtexture(INDIRECT_BAKE, chart.page) :
-                                          display == 1 || display == 3 ? displaybakedtexture(INDIRECT_BAKE, chart.page) : 0;
-                        if(!sky && !gi && !diagnostic && !collect) continue;
-                        if(chart.page != page)
-                        {
-                            gle::end();
-                            const bool synthetic = diagnostic != 0 && diagnostic != 6 && diagnostic != 8 && diagnostic != 13 &&
-                                                   diagnostic != coverageview;
-                            const GLuint data = synthetic ? diagnostictexture(layout, chart.page, diagnostic) : sky;
-                            glBindTexture(GL_TEXTURE_2D, data);
-                            glActiveTexture_(GL_TEXTURE1);
-                            glBindTexture(GL_TEXTURE_2D, gi);
-                            if(fillmissing)
-                            {
-                                const GLuint rawsky = sky ? bakedtexture(SKY_BAKE, chart.page) : 0;
-                                const GLuint rawgi = gi ? bakedtexture(INDIRECT_BAKE, chart.page) : 0;
-                                glActiveTexture_(GL_TEXTURE6);
-                                glBindTexture(GL_TEXTURE_2D, rawsky != sky ? rawsky : 0);
-                                glActiveTexture_(GL_TEXTURE7);
-                                glBindTexture(GL_TEXTURE_2D, rawgi != gi ? rawgi : 0);
-                                LOCALPARAMI(bakeRawAvailable, rawsky != sky && rawsky != 0, rawgi != gi && rawgi != 0);
-                            }
-                            if(diagnostic == coverageview)
-                            {
-                                glActiveTexture_(GL_TEXTURE4);
-                                glBindTexture(GL_TEXTURE_2D, diagnostictexture(layout, chart.page, diagnostic));
-                            }
-                            if(collect)
-                            {
-                                setlightmapvisibilityparams(chart.page, bindlightmapvisibility(chart.page, true));
-                                if(lightmapvisibilitydebug)
-                                {
-                                    const GLuint stats = bakestatstexture(lightmapvisibilitysignal ? INDIRECT_BAKE : SKY_BAKE, chart.page);
-                                    glActiveTexture_(GL_TEXTURE5);
-                                    glBindTexture(GL_TEXTURE_2D, stats);
-                                    LOCALPARAMI(bakeVisibilityHasStats, stats != 0);
-                                }
-                            }
-                            glActiveTexture_(GL_TEXTURE0);
-                            LOCALPARAMI(giBakeAvailable, data != 0, gi != 0);
-                            gle::begin(GL_TRIANGLES);
-                            buffered = 0;
-                            page = chart.page;
-                        }
-                    }
+                    if(baked && !cache && !bindpage(chart.page, true)) continue;
                     vec color = colorvalue(chartcolor(lightmapdebug == 3 || diagnostic == 10 ? chart.page : id));
                     if(diagnostic == 6 || (baked && (diagnostic == 0 || diagnostic == coverageview)))
                     {
@@ -313,16 +336,24 @@ namespace renderer::lighting::baking
                         const float right = float(chart.tile.x + chart.tile.w), top = float(chart.tile.y + chart.tile.h);
                         const vec4 tile(xmin < chart.tile.x ? float(chart.tile.x) : -FLT_MAX, ymin < chart.tile.y ? float(chart.tile.y) : -FLT_MAX,
                                         xmax > right ? right : FLT_MAX, ymax > top ? top : FLT_MAX);
+                        if(cache && (!buffered || bakedbatches.back().page != chart.page))
+                            bakedbatches.push_back({ chart.page, GLint(cache->size()), 0 });
                         loopi(3)
                         {
                             const LightmapPoint &point = projection.points[i];
                             const vec2 uv = lightmapatlasuv(layout, chart, point);
-                            gle::attrib(positions[i]);
-                            gle::attrib(uv.x, uv.y, float(point.x), float(point.y));
-                            gle::attrib(bounds);
-                            gle::attrib(color, float(id));
-                            gle::attrib(tile);
+                            const vec4 uvgrid(uv.x, uv.y, float(point.x), float(point.y)), identifier(color, float(id));
+                            if(cache) cache->push_back({ positions[i], uvgrid, bounds, identifier, tile });
+                            else
+                            {
+                                gle::attrib(positions[i]);
+                                gle::attrib(uvgrid);
+                                gle::attrib(bounds);
+                                gle::attrib(identifier);
+                                gle::attrib(tile);
+                            }
                         }
+                        if(cache) bakedbatches.back().count += 3;
                         buffered += 3;
                     }
                     else
@@ -343,7 +374,7 @@ namespace renderer::lighting::baking
                         }
                     }
                     drawn = true;
-                    if(buffered >= 32760) flush();
+                    if(!cache && buffered >= 32760) flushpage();
                 }
                 if(!drawn) uncharted(triangle.surface, positions);
             }
@@ -423,22 +454,145 @@ namespace renderer::lighting::baking
                 debug.draw(debug.last, projection, positions, true);
             }
 
+            void authored()
+            {
+                for(uint id = first; id < end; ++id)
+                {
+                    const LightmapTriangle &triangle = layout.triangles[id];
+                    const vertex *vertices = triangle.array->vdata;
+                    const vec positions[] = { vertices[triangle.index[0]].pos, vertices[triangle.index[1]].pos, vertices[triangle.index[2]].pos };
+                    draw(id, layout.projections[id], positions);
+                }
+            }
+
             void region()
             {
                 const vtxarray *array = layout.triangles[first].array;
                 if(array->curvfc >= VFC_FOGGED || array->occluded >= OCCLUDE_BB) return;
                 last = ~0u;
                 currentelement = -1;
-                if(hmm::visitbasegeometry(*array, displaced, this)) return;
-                for(uint id = first; id < end; ++id)
-                {
-                    const LightmapTriangle &triangle = layout.triangles[id];
-                    const vertex *vertices = array->vdata;
-                    const vec positions[] = { vertices[triangle.index[0]].pos, vertices[triangle.index[1]].pos, vertices[triangle.index[2]].pos };
-                    draw(id, layout.projections[id], positions);
-                }
+                if(!hmm::visitbasegeometry(*array, displaced, this)) authored();
             }
         };
+
+        void setupbakedmesh(const LightmapLayout &layout)
+        {
+            if(bakedvao || !bakedregions.empty() || !glGenVertexArrays_) return;
+            std::vector<BakedVertex> vertices;
+            WorldDebug mesh = { layout, true, 3, 0, false, false };
+            mesh.cache = &vertices;
+            while(mesh.first < layout.triangles.size())
+            {
+                const vtxarray *array = layout.triangles[mesh.first].array;
+                mesh.end = mesh.first + 1;
+                while(mesh.end < layout.triangles.size() && layout.triangles[mesh.end].array == array) ++mesh.end;
+                const size_t firstbatch = bakedbatches.size();
+                mesh.buffered = 0;
+                mesh.authored();
+                bakedregions.push_back({ mesh.first, mesh.end, firstbatch, bakedbatches.size() });
+                mesh.first = mesh.end;
+            }
+            const size_t bytes = vertices.size()*sizeof(BakedVertex);
+            if(!bytes || bytes > INT_MAX) return;
+
+            glGenBuffers_(1, &bakedvbo);
+            if(!bakedvbo) return;
+            GLint arraybuffer, vao;
+            glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &arraybuffer);
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+            glBindBuffer_(GL_ARRAY_BUFFER, bakedvbo);
+            for(GLenum error; (error = glGetError()) != GL_NO_ERROR;) if(glerr) glerror(__FILE__, __LINE__, error);
+            glBufferData_(GL_ARRAY_BUFFER, bytes, vertices.data(), GL_STATIC_DRAW);
+            if(glGetError() == GL_NO_ERROR)
+            {
+                glGenVertexArrays_(1, &bakedvao);
+                if(bakedvao)
+                {
+                    glBindVertexArray_(bakedvao);
+                    const auto attrib = [](int index, int size, size_t offset)
+                    {
+                        glEnableVertexAttribArray_(index);
+                        glVertexAttribPointer_(index, size, GL_FLOAT, GL_FALSE, sizeof(BakedVertex), reinterpret_cast<const void *>(offset));
+                    };
+                    attrib(gle::ATTRIB_VERTEX, 3, offsetof(BakedVertex, position));
+                    attrib(gle::ATTRIB_TEXCOORD0, 4, offsetof(BakedVertex, uvgrid));
+                    attrib(gle::ATTRIB_COLOR, 4, offsetof(BakedVertex, bounds));
+                    attrib(gle::ATTRIB_TEXCOORD1, 4, offsetof(BakedVertex, identifier));
+                    attrib(gle::ATTRIB_NORMAL, 4, offsetof(BakedVertex, tile));
+                    glBindVertexArray_(vao);
+                    bakedvertexbytes = bytes;
+                }
+            }
+            glBindBuffer_(GL_ARRAY_BUFFER, arraybuffer);
+            if(!bakedvao && bakedvbo)
+            {
+                glDeleteBuffers_(1, &bakedvbo);
+                bakedvbo = 0;
+            }
+        }
+
+        void drawbakedmesh(const LightmapLayout &layout, int display, bool collect, bool fillmissing)
+        {
+            GLint vao;
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+            WorldDebug draw = { layout, true, display, 0, collect, fillmissing };
+            bool streaming = false;
+            BakedBatch pending = {};
+            const auto submit = [&]()
+            {
+                if(pending.count && draw.bindpage(pending.page)) glDrawArrays(GL_TRIANGLES, pending.first, pending.count);
+                pending.count = 0;
+            };
+            glBindVertexArray_(bakedvao);
+            for(const BakedRegion &region : bakedregions)
+            {
+                const vtxarray *array = layout.triangles[region.first].array;
+                if(array->curvfc >= VFC_FOGGED || array->occluded >= OCCLUDE_BB) continue;
+                if(hmm::active(array))
+                {
+                    if(!streaming)
+                    {
+                        submit();
+                        glBindVertexArray_(vao);
+                        gle::defvertex();
+                        gle::deftexcoord0(4);
+                        gle::defcolor(4);
+                        gle::deftexcoord1(4);
+                        gle::defnormal(4);
+                        gle::begin(GL_TRIANGLES);
+                        streaming = true;
+                    }
+                    draw.first = region.first;
+                    draw.end = region.end;
+                    draw.region();
+                    continue;
+                }
+                if(streaming)
+                {
+                    draw.flushpage();
+                    glBindVertexArray_(bakedvao);
+                    streaming = false;
+                }
+                for(size_t i = region.firstbatch; i < region.endbatch; ++i)
+                {
+                    const BakedBatch &batch = bakedbatches[i];
+                    if(pending.count && pending.page == batch.page && pending.first + pending.count == batch.first)
+                        pending.count += batch.count;
+                    else
+                    {
+                        submit();
+                        pending = batch;
+                    }
+                }
+            }
+            if(streaming) gle::end();
+            else
+            {
+                submit();
+                glBindVertexArray_(vao);
+            }
+        }
+
         void drawworldcharts(const LightmapLayout &layout, bool baked, int display, int diagnostic = 0, bool collect = false,
                              bool fillmissing = false)
         {
@@ -581,6 +735,12 @@ namespace renderer::lighting::baking
 
     void cleanuplightmapdebug()
     {
+        if(bakedvao) glDeleteVertexArrays_(1, &bakedvao);
+        if(bakedvbo) glDeleteBuffers_(1, &bakedvbo);
+        bakedvao = bakedvbo = 0;
+        bakedvertexbytes = 0;
+        bakedregions.clear();
+        bakedbatches.clear();
         if(preview) glDeleteTextures(1, &preview);
         if(signaltex) glDeleteTextures(1, &signaltex);
         if(signalfbo) glDeleteFramebuffers_(1, &signalfbo);
@@ -596,7 +756,7 @@ namespace renderer::lighting::baking
 
     size_t lightmapdebugbytes()
     {
-        size_t bytes = previewbytes;
+        size_t bytes = previewbytes + bakedvertexbytes;
         for(GLuint texture : diagnosticpages) if(texture) bytes += size_t(lightmaplayout().size)*lightmaplayout().size*16;
         return bytes;
     }
@@ -640,12 +800,14 @@ namespace renderer::lighting::baking
                         (display != 2 && bakedtexture(INDIRECT_BAKE, i));
         if(!available) return 0;
 
-        defformatstring(name, "lightmap_baked_signal_%d_%d_%d_%d_%d", multisampled, gdepthformat, collect, visibilitydebug, fillmissing);
+        const bool debug = visibilitydebug || lightmapbakesignaldebugmode() != 0;
+        const bool shaded = !debug && !lightmapvisibilitydebug;
+        defformatstring(name, "lightmap_baked_signal_%d_%d_%d_%d_%d_%d", multisampled, gdepthformat, collect, visibilitydebug, fillmissing, shaded);
         if(failedshaders.count(name)) return 0;
         Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/baking/%s.cfg; "
-                                        "exec sauerract/config/glsl/lighting/baking/lightmapdebug.cfg; lightmapbakesignalshader %s %d %d %d %d",
+                                        "exec sauerract/config/glsl/lighting/baking/lightmapdebug.cfg; lightmapbakesignalshader %s %d %d %d %d %d",
                                         visibilitydebug ? "visibilitydebug" : "visibility",
-                                        name, multisampled, collect, visibilitydebug, fillmissing);
+                                        name, multisampled, collect, visibilitydebug, fillmissing, shaded);
         if(!shader || shader == nullshader)
         {
             failedshaders.insert(name);
@@ -653,7 +815,7 @@ namespace renderer::lighting::baking
             return 0;
         }
 
-        const bool debug = visibilitydebug || lightmapbakesignaldebugmode() != 0;
+        if(shaded) setupbakedmesh(layout);
         LightmapProfile cpu(profiling::LIGHTMAP_DEBUG_CPU, debug);
         GLint framebuffer, active, viewport[4];
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
@@ -739,7 +901,8 @@ namespace renderer::lighting::baking
             const profiling::Pass pass = collect ? profiling::LIGHTMAP_VISIBLE :
                                          debug ? profiling::LIGHTMAP_DEBUG_GPU : profiling::LIGHTMAP_ATLAS_DRAW;
             profiling::Scope gpu(pass);
-            drawworldcharts(layout, true, display, lightmapsignaldebug, collect, fillmissing);
+            if(shaded && bakedvao) drawbakedmesh(layout, display, collect, fillmissing);
+            else drawworldcharts(layout, true, display, lightmapsignaldebug, collect, fillmissing);
         }
         if(collect) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
         if(framebufferreport) reportframe(layout, framebufferreport, display);
