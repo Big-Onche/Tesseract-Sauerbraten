@@ -21,7 +21,7 @@ namespace renderer
             Shader *baseshader, *captureshader, *directshader, *signaldisplay, *temporalshader;
             Shader *temporalcompose, *temporalreconstruction, *temporaldiagnostic, *temporalvariance;
             Shader *varianceshader, *spatialshader, *spatialdisplay;
-            Shader *scaledtemporalshader;
+            Shader *scaledtemporalshader, *reducedcompose;
             bool variancedisplay;
             int temporalvariant = -1;
             int samplecount, temporalsignals, scaledsignals;
@@ -71,6 +71,7 @@ namespace renderer
                 temporalvariant = -1;
                 signaldisplay = nullptr;
                 temporalshader = varianceshader = spatialshader = spatialdisplay = nullptr;
+                reducedcompose = nullptr;
                 variancedisplay = false;
             }
         }
@@ -128,7 +129,7 @@ namespace renderer
             visibilityshader = {};
             diagnosticshader = {};
             temporalshader = signaldisplay = varianceshader = spatialshader = spatialdisplay = nullptr;
-            scaledtemporalshader = nullptr;
+            scaledtemporalshader = reducedcompose = nullptr;
             variancedisplay = false;
             temporalsignals = scaledsignals = 0;
             if(!directshader)
@@ -201,22 +202,26 @@ namespace renderer
                     if(captureshader)
                     {
                         VisibilityShader visibility = preparevisibilityshader(capturelayout, hmmreceiver, false);
-                        if(!visibility.pending && (visibility.shader || !visibilityshader.shader) &&
-                           setupsignals(capturelayout.capturesamples(samples), capture == DEBUG_CAPTURE,
-                                        compactlightingmask(activescaled, reconstructionrequests)))
+                        if(!visibility.pending && (visibility.shader || !visibilityshader.shader))
                         {
-                            shadinglayout = capturelayout;
-                            directshader = captureshader;
-                            visibilityshader = visibility;
-                            signaldisplay = compositor;
-                            temporalshader = reconstruction;
-                            temporalsignals = reconstructionrequests;
-                            scaledsignals = activescaled;
-                            scaledtemporalshader = reduced;
-                            varianceshader = temporalvariance;
-                            spatialshader = temporalvariance ? spatialfilter : nullptr;
-                            spatialdisplay = spatialdiagnostic;
-                            variancedisplay = !spatialdisplay && variancediagnostic != nullptr;
+                            if(compositor == temporalcompose && activescaled && !(reconstructionrequests & ~activescaled))
+                                reducedcompose = loadreducedcompositor(layout, hmmreceiver, visibility);
+                            if(setupsignals(capturelayout.capturesamples(samples), capture == DEBUG_CAPTURE,
+                                            compactlightingmask(activescaled, reconstructionrequests), reducedcompose != nullptr))
+                            {
+                                shadinglayout = capturelayout;
+                                directshader = captureshader;
+                                visibilityshader = visibility;
+                                signaldisplay = compositor;
+                                temporalshader = reconstruction;
+                                temporalsignals = reconstructionrequests;
+                                scaledsignals = activescaled;
+                                scaledtemporalshader = reduced;
+                                varianceshader = temporalvariance;
+                                spatialshader = temporalvariance ? spatialfilter : nullptr;
+                                spatialdisplay = spatialdiagnostic;
+                                variancedisplay = !spatialdisplay && variancediagnostic != nullptr;
+                            }
                         }
                     }
                 }
@@ -283,7 +288,7 @@ namespace renderer
             }
             shadedirect(inputs, *directshader, shadinglayout, samplecount, visibilityshader, signaldisplay, false, false,
                         temporalshader, temporalsignals, varianceshader, variancedisplay, spatialshader, spatialdisplay, scaledsignals,
-                        scaledtemporalshader);
+                        scaledtemporalshader, reducedcompose);
         }
 
         void cleanup()

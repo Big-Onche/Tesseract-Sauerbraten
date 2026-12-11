@@ -45,7 +45,7 @@ namespace renderer
                 unsigned int &failed = failures.variants[hmmreceiver][sundebug][localdebug + 10][coverageSlots];
                 if(failed & (1u << variant)) return nullptr;
                 const int pass = skydebug || mode || sundebug || localdebug ? 0 : layout.traceshaderpass();
-                const int indirect = (pass == 6 || (pass == 8 && layout.mode == RESOLVE)) ? layout.indirect : 0;
+                const int indirect = (pass == 6 || pass == 9 || (pass == 8 && layout.mode == RESOLVE)) ? layout.indirect : 0;
                 defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d_%d_%d%s%s", layout.mode, layout.depthformat,
                                 int(layout.packednormal), variant, sundebug, coverageSlots, localdebug, pass, int(layout.bluenoise),
                                 hmmreceiver ? "_hmm" : "", indirect == 2 ? "_probes" : indirect ? "_gi" : "");
@@ -127,9 +127,11 @@ namespace renderer
             int coverage = blocks >= 6 + int(statistics) + sky ? raytracing::preparevisibilitycoverage() : -1;
             // Compile only the texture cases this scene can reach. Opaque-only scenes need no coverage samplers.
             const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
-            const int extra = int(layout.bluenoise) + (diagnostics ? 0 : layout.indirect) +
-                              int(!diagnostics && (layout.capture == NO_CAPTURE || (layout.capture == TEMPORAL_CAPTURE && layout.mode == RESOLVE)));
-            const int resolvetextures = layout.capture == TEMPORAL_CAPTURE ? 2 : 0;
+            const bool composes = layout.capture == NO_CAPTURE || layout.capture == REDUCED_COMPOSE ||
+                                  (layout.capture == TEMPORAL_CAPTURE && layout.mode == RESOLVE);
+            const int extra = int(layout.bluenoise) + (diagnostics ? 0 : layout.indirect + int(composes)) +
+                              int(layout.capture == REDUCED_COMPOSE); // AO is active in the fused program.
+            const int resolvetextures = layout.capture == TEMPORAL_CAPTURE || layout.capture == REDUCED_COMPOSE ? 2 : 0;
             if(units < coverageSlots + 4 + int(hmmreceiver) + skyTextures + extra + resolvetextures ||
                combined < int(coverageunit) + coverageSlots + (sky ? 3 + resolvetextures : layout.bluenoise ? 2 : 0))
                 coverage = -1;
@@ -219,10 +221,10 @@ namespace renderer
             glActiveTexture_(activeunit);
         }
 
-        void VisibilityBindings::bind() const
+        void VisibilityBindings::bind(const Shader &active) const
         {
             if(!shader) return;
-            const GLuint program = shader->program;
+            const GLuint program = active.program;
             raytracing::bindscene(glGetUniformLocation_(program, "rtSceneBase"));
             if(coveragecount >= 0)
             {

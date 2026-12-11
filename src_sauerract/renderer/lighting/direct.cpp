@@ -212,7 +212,7 @@ namespace renderer
 
             void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, bool statistics,
                                 const TemporalOutput &history, const SpatialOutput &filtered, bool spatialdebug, GLuint reflections,
-                                int scaled, int checkerboard, int upscale, bool compact, const GLuint *reconstructed,
+                                int scaled, int upscale, bool compact, const GLuint *reconstructed,
                                 const gi::Result &indirect, const vec &aoparams, bool probeinput)
             {
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
@@ -239,7 +239,8 @@ namespace renderer
                         if(filtered.radiance[0]) results[0] = filtered.radiance[0];
                         if(filtered.radiance[1]) results[1] = filtered.radiance[1];
                     }
-                    if(!debug) loopi(2) if(scaled & (1 << i)) results[i] = reconstructed[i];
+                    if(!debug && (compact || layout.mode == RESOLVE))
+                        loopi(2) if(scaled & (1 << i)) results[i] = reconstructed[i];
                     const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, debug ? 3 : temporal ? 2 : 0, results);
                     program.set();
                     if(layout.indirect) gi::bindparams(indirect);
@@ -266,8 +267,8 @@ namespace renderer
                         {
                             LOCALPARAMI(physicalSpatialSignals, filtered.signals);
                             LOCALPARAMI(physicalScaledSignals, scaled);
-                            LOCALPARAMI(physicalCheckerboardSignals, checkerboard);
-                            if(scaled) bindupsampleparams(upscale, layout.mode == RESOLVE ? 0 : samplecount);
+                            if(scaled && (compact || layout.mode == RESOLVE))
+                                bindupsampleparams(upscale, layout.mode == RESOLVE ? 0 : samplecount);
                             LOCALPARAMI(physicalCompactCapture, compact);
                         }
                         LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
@@ -312,8 +313,13 @@ namespace renderer
             hasresolutionprofile = false;
         }
 
-        bool setupsignals(int samples, bool split, int compactmask)
+        bool setupsignals(int samples, bool split, int compactmask, bool fused)
         {
+            if(fused)
+            {
+                if(nativecapture.mask) nativecapture.cleanup();
+                return true;
+            }
             if(!glDrawBuffers_ || (samples && !glTexImage2DMultisample_)) return false;
             const int mask = compactmask ? compactmask : (1 << SIGNAL_COUNT) - 1;
             const bool changed = nativecapture.width != vieww || nativecapture.height != viewh || nativecapture.samples != samples ||
@@ -427,6 +433,11 @@ namespace renderer
 
         Shader *loaddirectshader(const DirectLayout &layout)
         {
+            const int pass = layout.traceshaderpass();
+            defformatstring(name, "physicallighting_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal), pass,
+                            int(layout.bluenoise), layout.indirect == 2 ? "_probes" : layout.indirect ? "_gi" : "");
+            if(Shader *shader = lookupshaderbyname(name)) return shader;
+
             if(glslversion < 430 || !lightstoragesupported() || !glBindBufferRange_ || !glGetIntegeri_v_ || !glGetInteger64i_v_ ||
                !glBindSampler_ || !glDrawBuffers_)
             {
@@ -436,23 +447,23 @@ namespace renderer
             GLint blocks, units;
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
             glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
-            const int resolveunits = layout.capture == TEMPORAL_CAPTURE ? 10 : 8;
-            if(hwtexunits < max(layout.capture ? resolveunits : 0, 6 + int(layout.bluenoise)) || units < resolveunits ||
+            const bool fused = layout.capture == REDUCED_COMPOSE;
+            const int resolveunits = layout.capture == TEMPORAL_CAPTURE || fused ? 10 : 8;
+            const int textureunits = fused ? 9 + int(layout.bluenoise) + layout.indirect : layout.capture ? resolveunits : 6 + int(layout.bluenoise);
+            const int combinedunits = fused ? (layout.indirect == 2 ? probes::SIGNAL_UNIT : AO_UNIT) + 1 : resolveunits;
+            if(hwtexunits < textureunits || units < combinedunits ||
                blocks < 4 || (layout.mode != SINGLE && !hasTMS) ||
                ((layout.mode == MASKED_SAMPLES || layout.mode == RESOLVE_MASKED_SIGNALS) && !glSampleMaski_))
             {
-                conoutf(CON_WARN, "Physical lighting is unavailable for this GPU or MSAA layout. Using Legacy lighting.");
+                if(!fused) conoutf(CON_WARN, "Physical lighting is unavailable for this GPU or MSAA layout. Using Legacy lighting.");
                 return NULL;
             }
 
-            const int pass = layout.traceshaderpass();
-            defformatstring(name, "physicallighting_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal), pass,
-                            int(layout.bluenoise), layout.indirect == 2 ? "_probes" : layout.indirect ? "_gi" : "");
             const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d %d %d";
             Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), pass, int(layout.bluenoise),
                                             int(layout.indirect));
             if(shader && shader != nullshader) return shader;
-            conoutf(CON_WARN, "Physical lighting shader failed to load. Using Legacy lighting.");
+            if(!fused) conoutf(CON_WARN, "Physical lighting shader failed to load. Using Legacy lighting.");
             return NULL;
         }
 
@@ -476,10 +487,21 @@ namespace renderer
             return nullptr;
         }
 
+        Shader *loadreducedcompositor(DirectLayout layout, bool hmmreceiver, const VisibilityShader &visibility)
+        {
+            // Resolved MSAA averages raw signals at uniform pixels and composes each sample at mixed pixels.
+            if((layout.mode != SINGLE && layout.mode != MASKED_SAMPLES && layout.mode != PER_SAMPLE) ||
+               lightingcheckerboarddebug || lightingresolutiondebug || lightingtraceprofile) return nullptr;
+            layout.capture = REDUCED_COMPOSE;
+            if(!visibility.shader) return loaddirectshader(layout);
+            const VisibilityShader fused = preparevisibilityshader(layout, hmmreceiver, false);
+            return fused.coverage == visibility.coverage && fused.skyunit == visibility.skyunit ? fused.shader : nullptr;
+        }
+
         bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
                          const VisibilityShader &visibilityshader, Shader *compositor, bool skydebug, bool diagnostic,
                          Shader *temporal, int temporalsignals, Shader *variance, bool variancedebug, Shader *spatial, Shader *spatialdebug,
-                         int scaled, Shader *scaledtemporal)
+                         int scaled, Shader *scaledtemporal, Shader *reducedcompose)
         {
             const GLenum target = samplecount ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
             const bool capture = layout.capture != NO_CAPTURE;
@@ -571,8 +593,8 @@ namespace renderer
                 glEnable(GL_BLEND);
             }
 
-            Shader &program = usevisibility ? *visibility.shader : shader;
-            const bool compact = layout.capture == TEMPORAL_CAPTURE && (nativecapture.mask & (1 << CURRENT_DIRECT_TAIL)) == 0;
+            Shader &traceprogram = usevisibility ? *visibility.shader : shader;
+            const bool compact = !reducedcompose && layout.capture == TEMPORAL_CAPTURE && (nativecapture.mask & (1 << CURRENT_DIRECT_TAIL)) == 0;
             const int native = temporalsignals & ~scaled;
             const int upscale = scaled & ((lightingupscale ? TEMPORAL_DIRECT : 0) | (skylightingupscale ? TEMPORAL_SKY : 0));
             const int animated = temporalsignals & (temporalrequests() | (spatial ? spatialrequests() : 0));
@@ -593,7 +615,7 @@ namespace renderer
                 drawcheckerboard(reconstruction, index, buffer.width, buffer.height, samplecount, visibility.shader,
                                  offsetreceiver, lightingframe, debug);
             };
-            const auto trace = [&](int stream, profiling::Pass drawpass)
+            const auto trace = [&](Shader &program, int stream, profiling::Pass drawpass)
             {
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
                 {
@@ -628,7 +650,7 @@ namespace renderer
                     }
                     if(layout.mode == RESOLVE) LOCALPARAMI(physicalSamples, samplecount);
                     sampling.bind(animated, samplingframe);
-                    if(usevisibility) visibility.bind();
+                    if(usevisibility) visibility.bind(program);
                     if(usevisibility && evaluatesky)
                     {
                         vec lo, hi;
@@ -699,14 +721,14 @@ namespace renderer
                     glViewport(0, 0, raw.width, raw.height);
                     if(packed)
                     {
-                        trace(stream, i ? profiling::PHYSICAL_SKY_CHECKERBOARD_TRACE :
-                                      samplemap ? profiling::PHYSICAL_DIRECT_CHECKERBOARD_SHARED : profiling::PHYSICAL_DIRECT_CHECKERBOARD_TRACE);
+                        trace(traceprogram, stream, i ? profiling::PHYSICAL_SKY_CHECKERBOARD_TRACE :
+                              samplemap ? profiling::PHYSICAL_DIRECT_CHECKERBOARD_SHARED : profiling::PHYSICAL_DIRECT_CHECKERBOARD_TRACE);
                         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, buffer.fbo);
                         glViewport(0, 0, buffer.width, buffer.height);
                         reconstruct(*checkerboardshader, i, 0);
                     }
-                    else trace(stream, i ? profiling::PHYSICAL_SKY_REDUCED_TRACE :
-                                      sampletiles ? profiling::PHYSICAL_REDUCED_SHARED : profiling::PHYSICAL_DIRECT_REDUCED_TRACE);
+                    else trace(traceprogram, stream, i ? profiling::PHYSICAL_SKY_REDUCED_TRACE :
+                               sampletiles ? profiling::PHYSICAL_REDUCED_SHARED : profiling::PHYSICAL_DIRECT_REDUCED_TRACE);
                     if(!i && sampletiles) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 
                     if(scaledtemporal && (temporalsignals & stream))
@@ -725,7 +747,14 @@ namespace renderer
                 glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             }
 
-            if(capture) glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, nativecapture.fbo);
+            if(reducedcompose)
+            {
+                retainnativehistory(native);
+                glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, hdrfbo);
+                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                glEnable(GL_BLEND);
+            }
+            else if(capture) glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, nativecapture.fbo);
             {
                 const int resolvetextures = scaled ? 2 : 0;
                 const ScopedSignalTextures resolve(GL_TEXTURE_RECTANGLE, skyunit + 3, resolvetextures, reconstructed);
@@ -736,10 +765,10 @@ namespace renderer
                                                     (currentonly ? profiling::PHYSICAL_NATIVE_SPECULAR : profiling::PHYSICAL_NATIVE_SPECULAR_SKY) :
                                                     !currentonly ? pass : sampletiles ? profiling::PHYSICAL_NATIVE_MATERIAL :
                                                     profiling::PHYSICAL_NATIVE_CURRENT;
-                trace(0, nativepass);
+                trace(reducedcompose ? *reducedcompose : traceprogram, 0, nativepass);
             }
 
-            if(capture)
+            if(capture && !reducedcompose)
             {
                 glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, hdrfbo);
                 const GLenum signaltarget = layout.capturesamples(samplecount) ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
@@ -768,10 +797,10 @@ namespace renderer
                 else if(!scaled || !lightingresolutiondebug ||
                         !displayresolutiondebug(samplecount, histories, reconstructed, scaled, checkerboard, upscale))
                     displaysignals(*compositor, layout, samplecount, temporal != nullptr, variancedebug, history, filtered, spatialdebug != nullptr,
-                                   reflections, scaled, checkerboard, upscale, compact, reconstructed, indirect, aoparams, models != 0);
-                loopi(2) if(checkerboard & (1 << i)) finishcheckerboard(i, lightingframe);
+                                   reflections, scaled, upscale, compact, reconstructed, indirect, aoparams, models != 0);
             }
-            else invalidatelightinghistory();
+            else if(!reducedcompose) invalidatelightinghistory();
+            loopi(2) if(checkerboard & (1 << i)) finishcheckerboard(i, lightingframe);
 
             if(!diagnostic)
             {
