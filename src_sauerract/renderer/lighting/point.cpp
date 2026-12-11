@@ -28,7 +28,8 @@ namespace renderer
         {
             struct LightRect
             {
-                int x1, y1, x2, y2, slot, records;
+                int x1, y1, x2, y2, slot;
+                uint32_t flags;
             };
 
             GLuint gridbuffer;
@@ -37,7 +38,12 @@ namespace renderer
             std::vector<LightRect> bounds;
             std::vector<int> grid, cursors;
 
-            void appendbounds(const GPULight *lights, int count, int first, LightStorage &storage, bool checkerboard)
+            int directdemand(uint32_t flags)
+            {
+                return (flags & DELTA ? DIRECT_DELTA : DIRECT_DIFFUSE) | (flags & SPECULAR ? DIRECT_SPECULAR : 0);
+            }
+
+            void appendbounds(const GPULight *lights, int count, int first, LightStorage &storage)
             {
                 loopi(count)
                 {
@@ -65,10 +71,9 @@ namespace renderer
                     const int x2 = min(vieww - 1, int(ceilf((sx2*0.5f + 0.5f)*vieww)));
                     const int y2 = min(viewh - 1, int(ceilf((sy2*0.5f + 0.5f)*viewh)));
                     if(x1 > x2 || y1 > y2) continue;
-                    const bool record = (flags & SPECULAR) || (!checkerboard && (flags & DELTA));
-                    const int records = record ? ((flags & DELTA) ? 1 : lightingsamples) : 0;
                     bounds.push_back({ x1/LOCAL_LIGHT_TILE_SIZE, y1/LOCAL_LIGHT_TILE_SIZE, x2/LOCAL_LIGHT_TILE_SIZE,
-                                       y2/LOCAL_LIGHT_TILE_SIZE, first + i, records });
+                                       y2/LOCAL_LIGHT_TILE_SIZE, first + i, flags });
+                    storage.directdemand |= directdemand(flags);
                     storage.pointactive |= point && !(area && lightingarea);
                     storage.spotactive |= spot;
                     storage.areaactive |= area && lightingarea;
@@ -84,13 +89,17 @@ namespace renderer
                 if(size_t(cells) > (gridcapacity - headers)/5) return 0;
                 cursors.assign(cells, sunrecords);
                 for(const LightRect &rect : bounds)
+                {
+                    if(!(rect.flags & SPECULAR) && (checkerboard || !(rect.flags & DELTA))) continue;
+                    const int records = rect.flags & DELTA ? 1 : lightingsamples;
                     for(int y = rect.y1; y <= rect.y2; ++y)
                         for(int x = rect.x1; x <= rect.x2; ++x)
                         {
                             int &count = cursors[y*tileswide + x];
-                            if(count > int(gridcapacity/7) - rect.records) return 0;
-                            count += rect.records;
+                            if(count > int(gridcapacity/7) - records) return 0;
+                            count += records;
                         }
+                }
                 grid.resize(headers + 5*cells);
                 size_t words = grid.size();
                 for(int tile = 0; tile < cells; ++tile)
@@ -160,8 +169,15 @@ namespace renderer
             }
         }
 
-        bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage,
-                            int samplewidth, int sampleheight, bool checkerboard)
+        void collectlocalbounds(const GPULight *statics, const GPULight *dynamics, LightStorage &storage)
+        {
+            bounds.clear();
+            if(storage.sunactive) storage.directdemand = directdemand(statics[storage.sunslot].metadata[2]);
+            appendbounds(statics, storage.staticcount, 0, storage);
+            appendbounds(dynamics, storage.dynamiccount, storage.staticcount, storage);
+        }
+
+        bool buildlocalgrid(LightStorage &storage, uint32_t sunflags, int samplewidth, int sampleheight, bool checkerboard)
         {
             if(!gridcapacity)
             {
@@ -173,11 +189,6 @@ namespace renderer
             const int height = (viewh + LOCAL_LIGHT_TILE_SIZE - 1)/LOCAL_LIGHT_TILE_SIZE;
             const int cells = width*height;
             if(cells <= 0 || size_t(cells) >= gridcapacity) return false;
-
-            bounds.clear();
-            storage.pointactive = storage.spotactive = storage.areaactive = false;
-            appendbounds(statics, staticcount, 0, storage, checkerboard);
-            appendbounds(dynamics, dynamiccount, staticcount, storage, checkerboard);
 
             // Each tile stores one interval in the packed index list. Depth stays a per-receiver test.
             grid.assign(cells + 1, 0);
@@ -202,7 +213,6 @@ namespace renderer
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, gridbuffer);
             if(samplewidth && sampleheight && glMemoryBarrier_)
             {
-                const uint32_t sunflags = storage.sunactive ? statics[storage.sunslot].metadata[2] : 0;
                 const int sunrecords = !storage.sunactive || (checkerboard && !(sunflags & SPECULAR)) ? 0 :
                                        (sunflags & DELTA) ? 1 : lightingsamples;
                 const size_t words = appendsampletiles(width, height, samplewidth, sampleheight, sunrecords, checkerboard);

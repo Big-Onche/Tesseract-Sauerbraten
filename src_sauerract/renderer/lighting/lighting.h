@@ -38,6 +38,11 @@ namespace renderer
             int signals = 0, inputstatistics = 0;
         };
 
+        struct LightingStatistics
+        {
+            int moments = 0, variance = 0;
+        };
+
         struct SpatialBuffers
         {
             unsigned int radiance[2] = {}, variance[2] = {}, fbo[2] = {};
@@ -94,7 +99,8 @@ namespace renderer
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug = false);
         bool setupsignals(int samples, bool split, int compactmask, bool fused);
         void cleanupsignals();
-        int setupscaledlighting(int samples);
+        int setupscaledlighting(int samples, int demand);
+        int scaleddiagnosticrequests();
         int compactlightingmask(int scaled, int reconstruction);
         const char *lightingresolutionprofile();
         int temporalrequests();
@@ -119,13 +125,13 @@ namespace renderer
         void retainnativehistory(int signals);
         void cleanupscaledhistory(int stream);
         TemporalOutput reconstructlighting(Shader &program, Shader *variance, Shader *spatial, int samples, int signals,
-                                           const Shader *visibility, bool offsetreceiver, SpatialOutput &filtered, int w = 0, int h = 0,
-                                           int stream = 0);
+                                           const Shader *visibility, bool offsetreceiver, LightingStatistics statistics, SpatialOutput &filtered,
+                                           int w = 0, int h = 0, int stream = 0);
         bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
                          const VisibilityShader &visibilityshader, Shader *compositor = nullptr, bool skydebug = false, bool diagnostic = false,
                          Shader *temporal = nullptr, int temporalsignals = 0, Shader *variance = nullptr, bool variancedebug = false,
                          Shader *spatial = nullptr, Shader *spatialdebug = nullptr, int scaled = 0, Shader *scaledtemporal = nullptr,
-                         Shader *reducedcompose = nullptr);
+                         Shader *reducedcompose = nullptr, LightingStatistics statistics = {});
         extern int lightingsamplingdebug;
         unsigned int samplingtexture();
         struct SamplingBindings
@@ -213,12 +219,14 @@ namespace renderer
         };
 
         enum { STATIC_LIGHT_BINDING = 0, DYNAMIC_LIGHT_BINDING = 1, LOCAL_LIGHT_GRID_BINDING = 2, LOCAL_LIGHT_TILE_SIZE = 64 };
+        enum DirectDemand { DIRECT_DELTA = 1, DIRECT_DIFFUSE = 2, DIRECT_SPECULAR = 4 };
         struct LightStorage
         {
             unsigned int staticbuffer, dynamicbuffer, environment, localgrid;
             int staticcount, dynamiccount, sunslot, gridwidth;
             bool sunactive, pointactive, spotactive, areaactive;
             int sampletiles, previoussampletiles, samplemap, localgridbase;
+            int directdemand;
         };
 
         extern int lighting, lightingsundebug, lightingpoint, lightingpointdebug;
@@ -234,12 +242,13 @@ namespace renderer
         float spotemissionradius(const extentity &light);
         void setspotcone(GPULight &light, const vec &axis, int degrees);
         void tightenspotbounds(const GPULight &light, vec &center, float &range);
-        bool buildlocalgrid(const GPULight *statics, int staticcount, const GPULight *dynamics, int dynamiccount, LightStorage &storage,
-                            int samplewidth, int sampleheight, bool checkerboard);
+        void collectlocalbounds(const GPULight *statics, const GPULight *dynamics, LightStorage &storage);
+        bool buildlocalgrid(LightStorage &storage, uint32_t sunflags, int samplewidth, int sampleheight, bool checkerboard);
         void releaselocalgrid();
         LightStorage lightstorage();
         void lightstoragerevisions(unsigned int &statics, unsigned int &dynamics);
         bool lightstoragesupported();
+        int collectlightstorage();
         bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard);
         bool directcapturesize(int &width, int &height);
         void releaselightstorage();

@@ -15,16 +15,17 @@ namespace renderer
     {
         namespace
         {
-            bool mapready, requested, active;
+            bool mapready, requested, active, viewhmmreceiver;
             DirectLayout layout, shadinglayout, capturelayout;
             VisibilityShader visibilityshader, diagnosticshader;
             Shader *baseshader, *captureshader, *directshader, *signaldisplay, *temporalshader;
-            Shader *temporalcompose, *temporalreconstruction, *temporaldiagnostic, *temporalvariance;
+            Shader *temporalcompose, *temporalreconstruction, *temporaldiagnostic;
             Shader *varianceshader, *spatialshader, *spatialdisplay;
             Shader *scaledtemporalshader, *reducedcompose;
-            bool variancedisplay;
+            bool variancedisplay, temporalhasmoments;
             int temporalvariant = -1;
             int samplecount, temporalsignals, scaledsignals;
+            LightingStatistics statistics;
             Uint64 initializationstart;
 
             bool needsvisibility()
@@ -67,11 +68,12 @@ namespace renderer
                 visibilityshader = {};
                 diagnosticshader = {};
                 baseshader = captureshader = nullptr;
-                temporalcompose = temporalreconstruction = temporaldiagnostic = temporalvariance = nullptr;
+                temporalcompose = temporalreconstruction = temporaldiagnostic = nullptr;
                 temporalvariant = -1;
                 signaldisplay = nullptr;
                 temporalshader = varianceshader = spatialshader = spatialdisplay = nullptr;
                 reducedcompose = nullptr;
+                statistics = {};
                 variancedisplay = false;
             }
         }
@@ -122,6 +124,7 @@ namespace renderer
                 temporalvariant = -1;
             }
             layout = shadinglayout = current;
+            viewhmmreceiver = hmmreceiver;
             requested = true;
             samplecount = samples;
             directshader = baseshader;
@@ -132,6 +135,7 @@ namespace renderer
             scaledtemporalshader = reducedcompose = nullptr;
             variancedisplay = false;
             temporalsignals = scaledsignals = 0;
+            statistics = {};
             if(!directshader)
             {
                 selectphysical(false);
@@ -147,35 +151,57 @@ namespace renderer
                 return;
             }
 
+            if(!lightingdebug)
+                diagnosticshader = !probes::active() && skytracedebug() ? preparevisibilityshader(layout, hmmreceiver, false, true) :
+                                   preparevisibilityshader(layout, hmmreceiver, true);
+            selectphysical(true);
+        }
+
+        static void setupcapture(int direct)
+        {
+            const bool sky = skyactive();
+            const int available = editmode && fullbright ? 0 : (TEMPORAL_DIRECT | (sky ? TEMPORAL_SKY : 0));
+            const int scaledrequests = available & ((direct ? TEMPORAL_DIRECT : 0) | (sky ? TEMPORAL_SKY : 0) | scaleddiagnosticrequests());
+            const int samples = samplecount;
+            const int scaled = setupscaledlighting(samples, !lightingdebug && maxdrawbufs >= 3 ? scaledrequests : 0);
+            // Delta is evaluated natively unless checkerboard stores it in the reduced signal or a full grid supplies incident records.
+            const int radiance = (sky ? TEMPORAL_SKY : 0) | ((direct & DIRECT_DIFFUSE) ? TEMPORAL_DIRECT : 0) | scaled;
+            const int selected = 1 << lightingtemporalsignal;
             const bool momentssupported = maxdrawbufs >= 5 && hwtexunits >= 13 && !amd_eal_bug;
-            Shader *spatialfilter = !lightingdebug && momentssupported && spatialrequests() ? loadspatialshader(layout) : nullptr;
-            const int spatialsignals = spatialfilter ? spatialrequests() : 0;
             const int debugsignal = 1 << lightingspatialsignal;
-            Shader *spatialdiagnostic = !lightingdebug && !(editmode && fullbright) && lightingspatialdebug &&
-                                        (debugsignal == TEMPORAL_DIRECT || skyactive()) ? loadspatialdebugshader() : nullptr;
-            const int scaled = !lightingdebug && maxdrawbufs >= 3 ? setupscaledlighting(samples) : 0;
-            const int reconstructionrequests = lightingdebug ? 0 : temporalrequests() | spatialsignals | (spatialdiagnostic ? debugsignal : 0);
+            Shader *spatialdiagnostic = !lightingdebug && lightingspatialdebug && (available & debugsignal) ? loadspatialdebugshader() : nullptr;
+            Shader *variancediagnostic = !lightingdebug && !spatialdiagnostic && lightingvariancedebug ? loadvariancedebugshader() : nullptr;
+            const int historydebug = (lightingtemporaldebug || variancediagnostic) ? selected & available : 0;
+            const int spatialdemand = spatialrequests() & (radiance | (spatialdiagnostic ? debugsignal : 0));
+            const int variancedebugsignal = variancediagnostic ? lightingvariance & selected & available : 0;
+            const int debugmoments = lightingvariancedebug <= 2 ? variancedebugsignal : 0;
+            const int debugvariance = spatialdiagnostic && lightingspatialdebug == 3 ? debugsignal :
+                                      lightingvariancedebug == 3 ? variancedebugsignal : 0;
+            Shader *variance = !lightingdebug && momentssupported && (spatialdemand | debugvariance) ? loadvarianceshader(layout) : nullptr;
+            Shader *spatialfilter = variance && spatialdemand ? loadspatialshader(layout) : nullptr;
+            const int spatialsignals = spatialfilter ? spatialdemand : 0;
+            const int reconstructionrequests = lightingdebug ? 0 : (temporalrequests() & radiance) | spatialsignals |
+                                               (spatialdiagnostic ? debugsignal : historydebug);
             const int signals = reconstructionrequests | scaled;
             if(maxdrawbufs >= 3 && (lightingdebug || signals))
             {
                 // The explicit location workaround only binds outputs 0 through 3.
-                const int statistics = lightingvariance | spatialsignals | (spatialdiagnostic && lightingspatialdebug >= 3 ? debugsignal : 0);
-                const bool moments = (signals & statistics) != 0 && momentssupported;
+                const int varianceoutputs = variance ? (spatialsignals | debugvariance) & reconstructionrequests : 0;
+                const int momentoutputs = momentssupported ? (debugmoments | varianceoutputs) & reconstructionrequests : 0;
+                const bool moments = momentoutputs != 0;
                 const int variant = lightingtemporalvalidation + 2*int(lightingtemporaldebug != 0) + 4*int(moments);
                 if(signals && temporalvariant != variant)
                 {
                     temporalcompose = loadsignalcompositor(layout, 0);
-                    temporalvariance = moments ? loadvarianceshader(layout) : nullptr;
-                    temporalreconstruction = temporalvariance ? loadtemporalshader(layout, lightingtemporaldebug != 0, true) : nullptr;
+                    temporalreconstruction = moments ? loadtemporalshader(layout, lightingtemporaldebug != 0, true) : nullptr;
+                    temporalhasmoments = temporalreconstruction != nullptr;
                     if(!temporalreconstruction)
                     {
-                        temporalvariance = nullptr;
                         temporalreconstruction = loadtemporalshader(layout, lightingtemporaldebug != 0, false);
                     }
                     temporaldiagnostic = lightingtemporaldebug ? loadtemporaldebugshader() : nullptr;
                     temporalvariant = variant;
                 }
-                Shader *variancediagnostic = signals && lightingvariancedebug ? loadvariancedebugshader() : nullptr;
                 Shader *compositor = lightingdebug ? loadsignalcompositor(layout, lightingdebug) : spatialdiagnostic ? spatialdiagnostic :
                                      variancediagnostic ? variancediagnostic :
                                      lightingtemporaldebug ? temporaldiagnostic : temporalcompose;
@@ -187,7 +213,7 @@ namespace renderer
                     {
                         DirectLayout reducedlayout = layout;
                         reducedlayout.mode = RESOLVE;
-                        reduced = loadtemporalshader(reducedlayout, lightingtemporaldebug != 0, temporalvariance != nullptr);
+                        reduced = loadtemporalshader(reducedlayout, lightingtemporaldebug != 0, temporalhasmoments);
                     }
                     const int activescaled = reduced ? scaled : scaled & ~reconstructionrequests;
                     const SignalCapture capture = lightingdebug ? DEBUG_CAPTURE : TEMPORAL_CAPTURE;
@@ -201,11 +227,11 @@ namespace renderer
                     }
                     if(captureshader)
                     {
-                        VisibilityShader visibility = preparevisibilityshader(capturelayout, hmmreceiver, false);
+                        VisibilityShader visibility = preparevisibilityshader(capturelayout, viewhmmreceiver, false);
                         if(!visibility.pending && (visibility.shader || !visibilityshader.shader))
                         {
                             if(compositor == temporalcompose && activescaled && !(reconstructionrequests & ~activescaled))
-                                reducedcompose = loadreducedcompositor(layout, hmmreceiver, visibility);
+                                reducedcompose = loadreducedcompositor(layout, viewhmmreceiver, visibility);
                             if(setupsignals(capturelayout.capturesamples(samples), capture == DEBUG_CAPTURE,
                                             compactlightingmask(activescaled, reconstructionrequests), reducedcompose != nullptr))
                             {
@@ -217,8 +243,9 @@ namespace renderer
                                 temporalsignals = reconstructionrequests;
                                 scaledsignals = activescaled;
                                 scaledtemporalshader = reduced;
-                                varianceshader = temporalvariance;
-                                spatialshader = temporalvariance ? spatialfilter : nullptr;
+                                varianceshader = temporalhasmoments && varianceoutputs ? variance : nullptr;
+                                if(temporalhasmoments) statistics = { momentoutputs, varianceoutputs };
+                                spatialshader = varianceshader ? spatialfilter : nullptr;
                                 spatialdisplay = spatialdiagnostic;
                                 variancedisplay = !spatialdisplay && variancediagnostic != nullptr;
                             }
@@ -229,10 +256,6 @@ namespace renderer
             else cleanupsignals();
             if(!temporalshader) cleanuptemporal();
 
-            if(!lightingdebug)
-                diagnosticshader = !probes::active() && skytracedebug() ? preparevisibilityshader(layout, hmmreceiver, false, true) :
-                                   preparevisibilityshader(layout, hmmreceiver, true);
-            selectphysical(true);
             if(initializationstart)
             {
                 double elapsed = 1000.0*(SDL_GetPerformanceCounter() - initializationstart)/SDL_GetPerformanceFrequency();
@@ -249,8 +272,12 @@ namespace renderer
         void updatelights()
         {
             if(!physical()) return;
+            const int direct = collectlightstorage();
+            setupcapture(direct);
             int width = 0, height = 0;
             const bool checkerboard = (scaledsignals & TEMPORAL_DIRECT) != 0 && directcapturesize(width, height);
+            const int recorddemand = DIRECT_SPECULAR | (checkerboard ? 0 : DIRECT_DELTA);
+            if(!(direct & recorddemand)) width = height = 0;
             if(synclightstorage(width, height, checkerboard))
             {
                 baking::renderlightmapbakes();
@@ -288,7 +315,7 @@ namespace renderer
             }
             shadedirect(inputs, *directshader, shadinglayout, samplecount, visibilityshader, signaldisplay, false, false,
                         temporalshader, temporalsignals, varianceshader, variancedisplay, spatialshader, spatialdisplay, scaledsignals,
-                        scaledtemporalshader, reducedcompose);
+                        scaledtemporalshader, reducedcompose, statistics);
         }
 
         void cleanup()

@@ -256,8 +256,9 @@ namespace renderer
                     }
                     else if(statistics)
                     {
-                        const bool available = results[0] && results[1] && results[2];
-                        const int channel = signal == 1 && history.moments[0] ? 1 : 0;
+                        const bool available = results[0] && (lightingvariancedebug == 4 ||
+                                               (lightingvariancedebug == 3 ? results[2] && (filtered.inputstatistics & (1 << signal)) : results[1]));
+                        const int channel = signal == 1 && filtered.inputstatistics == TEMPORAL_ALL ? 1 : 0;
                         LOCALPARAMI(physicalVarianceDebug, lightingvariancedebug, available, channel);
                     }
                     else if(temporal)
@@ -337,16 +338,28 @@ namespace renderer
             return shader != nullshader ? shader : nullptr;
         }
 
-        int setupscaledlighting(int samples)
+        int scaleddiagnosticrequests()
         {
-            if(editmode && fullbright) return 0;
-            const bool sky = skyactive();
-            const float scales[] = { lightingresolution, sky ? skylightingresolution : 1.0f };
-            const bool packed[] = { lightingcheckerboard != 0, sky && skylightingcheckerboard != 0 };
+            int signals = lightingcheckerboarddebug ? 1 << lightingcheckerboardsignal : 0;
+            if(lightingresolutiondebug)
+                signals |= 1 << (lightingresolutiondebug <= 2 ? lightingresolutiondebug - 1 : lightingtemporalsignal);
+            if(lightingtraceprofile) signals |= TEMPORAL_DIRECT;
+            return signals;
+        }
+
+        int setupscaledlighting(int samples, int demand)
+        {
+            const float scales[] = { lightingresolution, skylightingresolution };
+            const bool packed[] = { (demand & TEMPORAL_DIRECT) && lightingcheckerboard, (demand & TEMPORAL_SKY) && skylightingcheckerboard };
             checkerboardshader = (packed[0] || packed[1]) && hwtexunits >= 8 ? loadcheckerboardshader(samples, false) : nullptr;
             int signals = 0;
             loopi(2)
             {
+                if(!(demand & (1 << i)))
+                {
+                    if(reducedcapture[i].mask || packedcapture[i][0].mask || packedcapture[i][1].mask) resetscaledlighting(i);
+                    continue;
+                }
                 const int w = max(1, int(ceilf(vieww*scales[i]))), h = max(1, int(ceilf(viewh*scales[i])));
                 SignalBuffers &buffer = reducedcapture[i];
                 bool checkerboard = packed[i] && checkerboardshader && (w > 1 || h > 1);
@@ -501,7 +514,7 @@ namespace renderer
         bool shadedirect(const OpaqueInputs &inputs, Shader &shader, const DirectLayout &layout, int samplecount,
                          const VisibilityShader &visibilityshader, Shader *compositor, bool skydebug, bool diagnostic,
                          Shader *temporal, int temporalsignals, Shader *variance, bool variancedebug, Shader *spatial, Shader *spatialdebug,
-                         int scaled, Shader *scaledtemporal, Shader *reducedcompose)
+                         int scaled, Shader *scaledtemporal, Shader *reducedcompose, LightingStatistics statistics)
         {
             const GLenum target = samplecount ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
             const bool capture = layout.capture != NO_CAPTURE;
@@ -736,7 +749,7 @@ namespace renderer
                         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, hdrfbo);
                         const ScopedSignalTextures raw(GL_TEXTURE_RECTANGLE, 5, SIGNAL_COUNT, buffer.textures);
                         histories[i] = reconstructlighting(*scaledtemporal, variance, spatial, samplecount, stream, visibility.shader,
-                                                           offsetreceiver, filters[i], buffer.width, buffer.height, stream);
+                                                           offsetreceiver, statistics, filters[i], buffer.width, buffer.height, stream);
                     }
                     else cleanupscaledhistory(stream);
 
@@ -777,9 +790,10 @@ namespace renderer
                 SpatialOutput filtered;
                 if(temporal)
                 {
-                    if(scaled) retainnativehistory(native);
+                    retainnativehistory(native);
                     if(native)
-                        history = reconstructlighting(*temporal, variance, spatial, samplecount, native, visibility.shader, offsetreceiver, filtered);
+                        history = reconstructlighting(*temporal, variance, spatial, samplecount, native, visibility.shader, offsetreceiver,
+                                                      statistics, filtered);
                 }
                 else invalidatelightinghistory();
                 const bool debug = temporal && (spatialdebug || variancedebug || lightingtemporaldebug);

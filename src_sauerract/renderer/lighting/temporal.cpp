@@ -238,7 +238,8 @@ namespace renderer
 
                 void cleanup();
                 TemporalOutput reconstruct(Shader &program, Shader *variance, Shader *spatial, int samples, int signals,
-                                           const Shader *visibility, bool offsetreceiver, SpatialOutput &filtered, int w, int h, int stream);
+                                           const Shader *visibility, bool offsetreceiver, LightingStatistics demand, SpatialOutput &filtered,
+                                           int w, int h, int stream);
 
                 void retainsignals(int signals)
                 {
@@ -809,7 +810,8 @@ namespace renderer
         }
 
         TemporalOutput TemporalBuffers::reconstruct(Shader &program, Shader *variance, Shader *spatial, int samples, int signals,
-                                           const Shader *visibility, bool offsetreceiver, SpatialOutput &filtered, int w, int h, int stream)
+                                                     const Shader *visibility, bool offsetreceiver, LightingStatistics demand,
+                                                     SpatialOutput &filtered, int w, int h, int stream)
         {
             if(width != w || height != h || vieww != nativewidth || viewh != nativeheight)
             {
@@ -827,6 +829,7 @@ namespace renderer
                 failed = 0;
                 valid = 0;
             }
+            if(failed != signals) failed = 0;
             if(failed == signals || width <= 0 || height <= 0)
             {
                 valid = 0;
@@ -841,20 +844,22 @@ namespace renderer
             GLint previousfbo;
             glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previousfbo);
             const int spatialrequested = spatial ? signals & spatialrequests() : 0;
-            const int debugstatistics = lightingspatialdebug >= 3 ? 1 << lightingspatialsignal : 0;
-            const int requested = variance ? signals & (lightingvariance | spatialrequested | debugstatistics) : 0;
+            const int moments = signals & demand.moments;
+            const int varianceoutputs = variance ? signals & demand.variance : 0;
+            const int requested = moments | (varianceoutputs << 2);
             if(variancefailed != requested) variancefailed = 0;
-            int statistics = variancefailed ? 0 : requested;
+            int statistics = variancefailed ? 0 : moments;
+            int variancesignals = statistics & varianceoutputs;
             retainmoments(statistics);
-            if(statistics && (!setupvariance(statistics, previousfbo) ||
+            if(statistics && ((variancesignals && !setupvariance(variancesignals, previousfbo)) ||
                               !setuphistory(signals | (statistics << DIRECT_MOMENTS), previousfbo)))
             {
                 variancefailed = requested;
-                statistics = 0;
+                statistics = variancesignals = 0;
                 retainmoments(0);
                 conoutf(CON_WARN, "Physical lighting could not allocate variance buffers. Using temporal lighting without variance.");
             }
-            if(!statistics) releasevariance();
+            if(!variancesignals) releasevariance();
             if(!setuphistory(signals | (statistics << DIRECT_MOMENTS), previousfbo))
             {
                 cleanup();
@@ -875,7 +880,7 @@ namespace renderer
             {
                 const int signal = 1 << i;
                 SpatialBuffers &buffers = spatialbuffers[i];
-                if(!(spatialrequested & statistics & signal))
+                if(!(spatialrequested & variancesignals & signal))
                 {
                     if(buffers.fbo[0] || buffers.failed) buffers.cleanup();
                 }
@@ -908,7 +913,7 @@ namespace renderer
                 LOCALPARAMI(physicalTemporalSamples, samples);
                 LOCALPARAMI(physicalReducedStream, stream);
                 LOCALPARAMI(physicalReconstructionSize, width, height);
-                if(variance) LOCALPARAMI(physicalVarianceSignals, statistics);
+                LOCALPARAMI(physicalVarianceSignals, statistics);
                 LOCALPARAM(physicalCurrentWorld, currentview.world);
                 if(lightingtemporalvalidation)
                 {
@@ -953,7 +958,7 @@ namespace renderer
             }
             if(firstdraw) endshaderfirstdraw(program, firstdraw);
 
-            if(statistics)
+            if(variancesignals)
             {
                 glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, variancefbo);
                 const bool changedseeds = varianceseeds != seeds;
@@ -969,11 +974,11 @@ namespace renderer
                     seeds = 0;
                     conoutf(CON_WARN, "Physical lighting could not attach spatial variance outputs.");
                 }
-                const HistoryTextures textures(history, side, signals, statistics);
+                const HistoryTextures textures(history, side, signals, variancesignals);
                 const double variancefirstdraw = shadercompileprofile ? beginshaderfirstdraw(*variance) : 0;
                 {
                     variance->set();
-                    LOCALPARAMI(physicalVarianceSignals, statistics);
+                    LOCALPARAMI(physicalVarianceSignals, variancesignals);
                     LOCALPARAMI(physicalSpatialSeeds, seeds);
                     setdenoisegeometry(width, height, currentview.projection);
                     profiling::Scope timer(stream == TEMPORAL_DIRECT ? profiling::PHYSICAL_DIRECT_VARIANCE :
@@ -983,11 +988,11 @@ namespace renderer
                 if(variancefirstdraw) endshaderfirstdraw(*variance, variancefirstdraw);
             }
 
-            filtered.inputstatistics = statistics;
+            filtered.inputstatistics = variancesignals;
             if(seeds & TEMPORAL_DIRECT)
-                filterspatial(*spatial, history[GEOMETRY_HISTORY][side], statistics, 0, lightingspatialiterations, filtered);
+                filterspatial(*spatial, history[GEOMETRY_HISTORY][side], variancesignals, 0, lightingspatialiterations, filtered);
             if(seeds & TEMPORAL_SKY)
-                filterspatial(*spatial, history[GEOMETRY_HISTORY][side], statistics, 1, skylightingspatialiterations, filtered);
+                filterspatial(*spatial, history[GEOMETRY_HISTORY][side], variancesignals, 1, skylightingspatialiterations, filtered);
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previousfbo);
             const TemporalOutput output =
             {
@@ -995,7 +1000,7 @@ namespace renderer
                 signals & TEMPORAL_SKY ? history[SKY_HISTORY][side] : 0,
                 history[GEOMETRY_HISTORY][side],
                 { statistics & TEMPORAL_DIRECT ? history[DIRECT_MOMENTS][side] : 0, statistics & TEMPORAL_SKY ? history[SKY_MOMENTS][side] : 0 },
-                statistics ? variancetexture : 0
+                variancesignals ? variancetexture : 0
             };
             previousview = currentview;
             previouslayout = current;
@@ -1005,9 +1010,10 @@ namespace renderer
         }
 
         TemporalOutput reconstructlighting(Shader &program, Shader *variance, Shader *spatial, int samples, int signals,
-                                           const Shader *visibility, bool offsetreceiver, SpatialOutput &filtered, int w, int h, int stream)
+                                           const Shader *visibility, bool offsetreceiver, LightingStatistics statistics, SpatialOutput &filtered,
+                                           int w, int h, int stream)
         {
-            return histories[stream].reconstruct(program, variance, spatial, samples, signals, visibility, offsetreceiver, filtered,
+            return histories[stream].reconstruct(program, variance, spatial, samples, signals, visibility, offsetreceiver, statistics, filtered,
                                                  w ? w : vieww, h ? h : viewh, stream);
         }
     }

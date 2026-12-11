@@ -350,7 +350,7 @@ namespace renderer
             dynamiclights.write(dynamiccount++, light);
         }
 
-        bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard)
+        int collectlightstorage()
         {
             stats = {};
             const Uint64 start = SDL_GetPerformanceCounter();
@@ -366,15 +366,23 @@ namespace renderer
             }
             collectdynamiclights();
             dynamiclights.trim(dynamiccount);
+            storage = { staticlights.name, dynamiclights.name, skytexture(), 0, int(staticlights.records.size()),
+                        int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false, false, 0, 0, 0, 0, 0 };
+            collectlocalbounds(staticlights.records.data(), dynamiclights.records.data(), storage);
             const Uint64 collected = SDL_GetPerformanceCounter();
             stats.collection = elapsedmillis(start, collected);
             profiling::record(profiling::track(profiling::LIGHT_COLLECTION_CPU), profiling::LIGHT_COLLECTION_CPU, stats.collection);
+            return storage.directdemand;
+        }
 
+        bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard)
+        {
             if(staticlights.records.size() > blockcapacity || dynamiclights.records.size() > blockcapacity)
             {
                 conoutf(CON_WARN, "Physical light storage exceeds the GPU shader storage block limit. Using Legacy lighting.");
                 return false;
             }
+            const Uint64 start = SDL_GetPerformanceCounter();
             bool uploaded;
             {
                 profiling::Scope timer(profiling::LIGHT_UPLOAD);
@@ -384,14 +392,14 @@ namespace renderer
                 uploaded = upload(staticlights) && upload(dynamiclights);
                 if(uploaded)
                 {
-                    storage = { staticlights.name, dynamiclights.name, skytexture(), 0, int(staticlights.records.size()),
-                                int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false, false, 0, 0, 0, 0 };
-                    uploaded = buildlocalgrid(staticlights.records.data(), storage.staticcount, dynamiclights.records.data(),
-                                              storage.dynamiccount, storage, samplewidth, sampleheight, checkerboard);
+                    storage.staticbuffer = staticlights.name;
+                    storage.dynamicbuffer = dynamiclights.name;
+                    const uint32_t sunflags = storage.sunactive ? staticlights.records[storage.sunslot].metadata[2] : 0;
+                    uploaded = buildlocalgrid(storage, sunflags, samplewidth, sampleheight, checkerboard);
                 }
                 glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(previous));
             }
-            stats.sync = elapsedmillis(collected, SDL_GetPerformanceCounter());
+            stats.sync = elapsedmillis(start, SDL_GetPerformanceCounter());
             profiling::record(profiling::track(profiling::LIGHT_UPLOAD_CPU), profiling::LIGHT_UPLOAD_CPU, stats.sync);
             if(uploaded) return true;
             conoutf(CON_WARN, "Could not upload Physical light storage. Using Legacy lighting.");
