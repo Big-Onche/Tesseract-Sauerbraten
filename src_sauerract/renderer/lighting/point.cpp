@@ -1,4 +1,5 @@
 #include "../../engine/engine.h"
+#include "../profiler.h"
 #include "lighting.h"
 
 #include <vector>
@@ -10,6 +11,7 @@ namespace renderer
         VARFP(lightingpoint, 0, 1, 1, invalidatelightinghistory(TEMPORAL_DIRECT));
         FVARFP(lightingpointemissionradius, 0, 0, 4096, maplightschanged());
         VAR(lightingpointdebug, 0, 0, 9);
+        VAR(lightinglocaldepth, 0, 1, 1);
         extern int lightingsamples;
 
         bool mappoint(const extentity &light)
@@ -37,6 +39,28 @@ namespace renderer
             int packedside, previouspackedtiles;
             std::vector<LightRect> bounds;
             std::vector<int> grid, cursors;
+            GLuint depthprograms[2][4];
+            bool depthattempted[2][4];
+            int refinedbase, gridtiles;
+            size_t recordwords;
+
+            GLuint localdepthprogram(bool multisample)
+            {
+                if(gdepthformat < 0 || gdepthformat >= 4) return 0;
+                GLuint &program = depthprograms[multisample][gdepthformat];
+                bool &attempted = depthattempted[multisample][gdepthformat];
+                if(attempted) return program;
+                attempted = true;
+                defformatstring(command, "exec sauerract/config/glsl/lighting/localdepth.cfg; physicallocaldepthsource %d", int(multisample));
+                char *source = executestr(command);
+                if(source && *source)
+                {
+                    const char *sources[] = { "#version 430\n", source };
+                    program = compilecomputeprogram("Physical local light depth refinement", sources, 2);
+                }
+                delete[] source;
+                return program;
+            }
 
             int directdemand(uint32_t flags)
             {
@@ -130,7 +154,7 @@ namespace renderer
             }
 
             // Keep both frames under the existing SSBO binding. Upload headers and light indices only.
-            void uploadpackedsamples(size_t words, size_t map, size_t headers, int tiles, LightStorage &storage)
+            bool uploadpackedsamples(size_t words, size_t map, size_t headers, int tiles, LightStorage &storage)
             {
                 const bool paired = words <= gridcapacity/2;
                 size_t base = 0;
@@ -140,7 +164,7 @@ namespace renderer
                     {
                         const size_t capacity = min(max(words, packedslotwords*2), gridcapacity/2);
                         glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(2*capacity*sizeof(int)), nullptr, GL_STREAM_DRAW);
-                        if(glGetError() != GL_NO_ERROR) return;
+                        if(glGetError() != GL_NO_ERROR) return false;
                         packedslotwords = capacity;
                         previouspackedtiles = packedside = 0;
                     }
@@ -150,13 +174,15 @@ namespace renderer
                 {
                     // A dense grid can still share this frame's samples if two slots would exceed the SSBO limit.
                     glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(words*sizeof(int)), nullptr, GL_STREAM_DRAW);
-                    if(glGetError() != GL_NO_ERROR) return;
+                    if(glGetError() != GL_NO_ERROR) return false;
                     packedslotwords = 0;
                     previouspackedtiles = packedside = 0;
                 }
                 loopi(tiles) grid[headers + 5*i] += int(base);
                 glBufferSubData_(GL_SHADER_STORAGE_BUFFER, GLintptr(base*sizeof(int)), GLsizeiptr(grid.size()*sizeof(int)), grid.data());
-                if(glGetError() != GL_NO_ERROR) return;
+                const bool uploaded = glGetError() == GL_NO_ERROR;
+                loopi(tiles) grid[headers + 5*i] -= int(base);
+                if(!uploaded) return false;
                 storage.localgridbase = int(base);
                 storage.sampletiles = int(base + headers);
                 storage.previoussampletiles = previouspackedtiles;
@@ -166,6 +192,17 @@ namespace renderer
                     previouspackedtiles = storage.sampletiles;
                     packedside ^= 1;
                 }
+                return true;
+            }
+
+            bool uploadgrid(size_t words)
+            {
+                const bool padded = words != grid.size();
+                glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(words*sizeof(int)), padded ? nullptr : grid.data(), GL_STREAM_DRAW);
+                if(glGetError() != GL_NO_ERROR) return false;
+                if(!padded) return true;
+                glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(grid.size()*sizeof(int)), grid.data());
+                return glGetError() == GL_NO_ERROR;
             }
         }
 
@@ -179,6 +216,8 @@ namespace renderer
 
         bool buildlocalgrid(LightStorage &storage, uint32_t sunflags, int samplewidth, int sampleheight, bool checkerboard)
         {
+            refinedbase = gridtiles = 0;
+            recordwords = 0;
             if(!gridcapacity)
             {
                 GLint64 bytes = 0;
@@ -188,21 +227,23 @@ namespace renderer
             const int width = (vieww + LOCAL_LIGHT_TILE_SIZE - 1)/LOCAL_LIGHT_TILE_SIZE;
             const int height = (viewh + LOCAL_LIGHT_TILE_SIZE - 1)/LOCAL_LIGHT_TILE_SIZE;
             const int cells = width*height;
-            if(cells <= 0 || size_t(cells) >= gridcapacity) return false;
+            if(cells <= 0 || size_t(cells) > gridcapacity/2) return false;
 
-            // Each tile stores one interval in the packed index list. Depth stays a per-receiver test.
-            grid.assign(cells + 1, 0);
+            // Separate starts and ends let the compute pass shorten one list without changing its neighbors.
+            grid.assign(2*cells, 0);
             for(const LightRect &rect : bounds)
                 for(int y = rect.y1; y <= rect.y2; ++y)
-                    for(int x = rect.x1; x <= rect.x2; ++x) ++grid[y*width + x + 1];
-            size_t end = cells + 1;
-            loopi(cells + 1)
+                    for(int x = rect.x1; x <= rect.x2; ++x) ++grid[2*(y*width + x) + 1];
+            size_t end = grid.size();
+            cursors.resize(cells);
+            loopi(cells)
             {
-                end += grid[i];
+                const int count = grid[2*i + 1];
+                grid[2*i] = cursors[i] = int(end);
+                end += count;
                 if(end > gridcapacity) return false;
-                grid[i] = int(end);
+                grid[2*i + 1] = int(end);
             }
-            cursors.assign(grid.begin(), grid.end() - 1);
             grid.resize(end);
             for(const LightRect &rect : bounds)
                 for(int y = rect.y1; y <= rect.y2; ++y)
@@ -211,6 +252,8 @@ namespace renderer
             if(!gridbuffer) glGenBuffers_(1, &gridbuffer);
             if(!gridbuffer) return false;
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, gridbuffer);
+            const size_t refine = lightinglocaldepth && glDispatchCompute_ && glMemoryBarrier_ && !bounds.empty() &&
+                                  !(editmode && fullbright) ? end : 0;
             if(samplewidth && sampleheight && glMemoryBarrier_)
             {
                 const int sunrecords = !storage.sunactive || (checkerboard && !(sunflags & SPECULAR)) ? 0 :
@@ -221,17 +264,27 @@ namespace renderer
                     if(checkerboard)
                     {
                         const size_t mapwords = size_t(samplewidth)*sampleheight;
-                        if(mapwords <= gridcapacity - words) uploadpackedsamples(words + mapwords, words, end, cells, storage);
+                        if(mapwords <= gridcapacity - words)
+                        {
+                            const size_t packedwords = words + mapwords;
+                            // Keep the existing previous-frame sample slot when the extra list would displace it.
+                            const size_t limit = packedwords <= gridcapacity/2 ? gridcapacity/2 : gridcapacity;
+                            if(refine && refine <= limit - packedwords &&
+                               uploadpackedsamples(packedwords + refine, words, end, cells, storage))
+                                storage.refinedgridbase = storage.localgridbase + int(packedwords);
+                            else uploadpackedsamples(packedwords, words, end, cells, storage);
+                        }
                     }
                     else
                     {
-                        glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(words*sizeof(int)), nullptr, GL_STREAM_DRAW);
-                        if(glGetError() == GL_NO_ERROR)
+                        if(refine && refine <= gridcapacity - words && uploadgrid(words + refine))
                         {
-                            glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(grid.size()*sizeof(int)), grid.data());
-                            if(glGetError() == GL_NO_ERROR) storage.sampletiles = int(end);
+                            storage.refinedgridbase = int(words);
+                            storage.sampletiles = int(end);
                         }
+                        else if(uploadgrid(words)) storage.sampletiles = int(end);
                     }
+                    if(storage.sampletiles) recordwords = words - grid.size();
                 }
                 grid.resize(end);
             }
@@ -240,13 +293,90 @@ namespace renderer
                 packedslotwords = 0;
                 previouspackedtiles = packedside = 0;
                 if(!storage.sampletiles)
-                    glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(grid.size()*sizeof(int)), grid.data(), GL_STREAM_DRAW);
+                {
+                    if(refine && refine <= gridcapacity - end && uploadgrid(end + refine)) storage.refinedgridbase = int(end);
+                    else if(!uploadgrid(end)) return false;
+                }
             }
             if(glGetError() != GL_NO_ERROR) return false;
             storage.localgrid = gridbuffer;
             storage.gridwidth = width;
+            gridtiles = cells;
             return true;
         }
+
+        bool refinelocalgrid(const LightStorage &storage, int samples)
+        {
+            if(!storage.refinedgridbase || !lightinglocaldepth) return false;
+            const GLuint program = localdepthprogram(samples != 0);
+            if(!program) return false;
+
+            const vec axis(cammatrix.a.z, cammatrix.b.z, cammatrix.c.z);
+            const vec absolute = vec(axis).abs();
+            const vec4 projection(axis.dot(vec(worldmatrix.a)), axis.dot(vec(worldmatrix.b)),
+                                  axis.dot(vec(worldmatrix.c)), axis.dot(vec(worldmatrix.d)));
+            const vec4 magnitude(absolute.dot(vec(worldmatrix.a).abs()), absolute.dot(vec(worldmatrix.b).abs()),
+                                 absolute.dot(vec(worldmatrix.c).abs()), absolute.dot(vec(worldmatrix.d).abs()));
+            const profiling::Scope timer(profiling::PHYSICAL_LOCAL_DEPTH);
+            GLint previous = 0;
+            glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
+            glUseProgram_(program);
+            glUniform4i_(0, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, storage.localgridbase, storage.refinedgridbase);
+            glUniform3i_(1, vieww, viewh, max(samples, 1));
+            glUniform4fv_(2, 1, &projection.x);
+            glUniform4fv_(3, 1, &magnitude.x);
+            glUniform3fv_(4, 1, &axis.x);
+            glUniform2i_(glGetUniformLocation_(program, "physicalLightCounts"), storage.staticcount, storage.dynamiccount);
+            if(!gdepthformat) glUniform4f_(5, worldmatrix.a.w, worldmatrix.b.w, worldmatrix.c.w, worldmatrix.d.w);
+            else if(gdepthformat == 1) glUniform3f_(6, -float(farplane), -farplane/255.0f, -farplane/(255.0f*255.0f));
+            const bool ready = glGetError() == GL_NO_ERROR;
+            if(ready) glDispatchCompute_(storage.gridwidth, gridtiles/storage.gridwidth, 1);
+            const bool dispatched = ready && glGetError() == GL_NO_ERROR;
+            if(dispatched)
+            {
+                glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
+                refinedbase = storage.refinedgridbase;
+            }
+            glUseProgram_(GLuint(previous));
+            return dispatched;
+        }
+
+        ICOMMAND(lightinglocaldepthreport, "", (),
+        {
+            if(!gridtiles || !physical()) return;
+            size_t coarse = 0;
+            int longest = 0;
+            loopi(gridtiles)
+            {
+                const int count = grid[2*i + 1] - grid[2*i];
+                coarse += count;
+                longest = max(longest, count);
+            }
+            if(refinedbase && glGetBufferSubData_)
+            {
+                size_t refined = 0;
+                int refinedlongest = 0;
+                GLint previous = 0;
+                glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previous);
+                glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
+                glBindBuffer_(GL_SHADER_STORAGE_BUFFER, gridbuffer);
+                std::vector<int> intervals(2*gridtiles);
+                glGetBufferSubData_(GL_SHADER_STORAGE_BUFFER, GLintptr(refinedbase*sizeof(int)), GLsizeiptr(intervals.size()*sizeof(int)),
+                                     intervals.data());
+                glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(previous));
+                loopi(gridtiles)
+                {
+                    const int count = intervals[2*i + 1] - intervals[2*i];
+                    refined += count;
+                    refinedlongest = max(refinedlongest, count);
+                }
+                conoutf("Local light tile entries %llu -> %llu across %d tiles (longest list %d -> %d).", static_cast<unsigned long long>(coarse),
+                         static_cast<unsigned long long>(refined), gridtiles, longest, refinedlongest);
+            }
+            else conoutf("Local light tile entries %llu across %d tiles (longest list %d). Coarse lists used.",
+                          static_cast<unsigned long long>(coarse), gridtiles, longest);
+            conoutf("Incident sample storage per frame slot: %llu bytes.", static_cast<unsigned long long>(recordwords*sizeof(int)));
+        });
 
         void releaselocalgrid()
         {
@@ -254,6 +384,14 @@ namespace renderer
             gridbuffer = 0;
             gridcapacity = packedslotwords = 0;
             previouspackedtiles = packedside = 0;
+            refinedbase = gridtiles = 0;
+            recordwords = 0;
+            loopi(2) loopj(4)
+            {
+                if(depthprograms[i][j]) glDeleteProgram_(depthprograms[i][j]);
+                depthprograms[i][j] = 0;
+                depthattempted[i][j] = false;
+            }
         }
     }
 }

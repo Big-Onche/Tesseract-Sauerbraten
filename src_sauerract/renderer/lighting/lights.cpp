@@ -367,7 +367,7 @@ namespace renderer
             collectdynamiclights();
             dynamiclights.trim(dynamiccount);
             storage = { staticlights.name, dynamiclights.name, skytexture(), 0, int(staticlights.records.size()),
-                        int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false, false, 0, 0, 0, 0, 0 };
+                        int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false, false, 0, 0, 0, 0, 0, 0 };
             collectlocalbounds(staticlights.records.data(), dynamiclights.records.data(), storage);
             const Uint64 collected = SDL_GetPerformanceCounter();
             stats.collection = elapsedmillis(start, collected);

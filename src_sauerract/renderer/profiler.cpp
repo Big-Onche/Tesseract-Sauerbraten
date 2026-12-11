@@ -82,7 +82,8 @@ namespace renderer
                 "On-demand Sky Lighting trace", "On-demand multibounce GI trace", "On-demand accumulation", "On-demand atlas updates",
                 "On-demand lightmap filtering", "On-demand receiver and counter staging", "On-demand sky distribution",
                 "On-demand emitter distribution", "On-demand lighting total",
-                "Baked GI / sky atlas draw", "Ray-traced shadows (total)", "Baked GI / sky atlas (total)", "Probes (total)"
+                "Baked GI / sky atlas draw", "Ray-traced shadows (total)", "Baked GI / sky atlas (total)", "Probes (total)",
+                "Physical local light depth refinement"
             };
             static_assert(sizeof(labels)/sizeof(labels[0]) == FRAME, "Invalid render profiler passes");
             using PassSet = std::bitset<PASS_COUNT>;

@@ -16,6 +16,7 @@ namespace renderer
             {
                 uint generated, rejected, queries, occluded, visible, statics, dynamics, nodes, triangles, mismatches;
                 uint localevaluated, localrejected, spotdistancerejected, spotconerejected, invalidsamples, untracedsamples;
+                uint localcandidates, localrangerejected;
             };
 
             GLuint counters;
@@ -92,6 +93,9 @@ namespace renderer
                     totals.generated, totals.rejected, totals.queries, totals.occluded, totals.visible, totals.statics, totals.dynamics);
             conoutf("Lighting visibility: %.2f nodes/ray, %.2f triangles/ray, %.2f%% early termination, %u reference mismatches",
                     totals.nodes/n, totals.triangles/n, 100.0*totals.occluded/n, totals.mismatches);
+            if(!lightingsundebug && !lightingvisibilitydebug && (lightingareadebug == 9 || lightingspotdebug == 9 || lightingpointdebug == 9))
+                conoutf("Local light tile candidate visits: %u (%u selected-light range rejections).", totals.localcandidates,
+                        totals.localrangerejected + totals.spotdistancerejected);
             if(lightingareadebug == 9 && !lightingsundebug && !lightingvisibilitydebug)
                 conoutf("Area Lights: %u evaluated, %u rejected, %u rays, %u visible (%u untraced), %u occluded, %u invalid samples",
                         totals.localevaluated, totals.localrejected, totals.queries, totals.visible + totals.untracedsamples,

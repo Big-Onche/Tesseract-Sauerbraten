@@ -226,7 +226,7 @@ namespace renderer
             int staticcount, dynamiccount, sunslot, gridwidth;
             bool sunactive, pointactive, spotactive, areaactive;
             int sampletiles, previoussampletiles, samplemap, localgridbase;
-            int directdemand;
+            int directdemand, refinedgridbase;
         };
 
         extern int lighting, lightingsundebug, lightingpoint, lightingpointdebug;
@@ -244,6 +244,7 @@ namespace renderer
         void tightenspotbounds(const GPULight &light, vec &center, float &range);
         void collectlocalbounds(const GPULight *statics, const GPULight *dynamics, LightStorage &storage);
         bool buildlocalgrid(LightStorage &storage, uint32_t sunflags, int samplewidth, int sampleheight, bool checkerboard);
+        bool refinelocalgrid(const LightStorage &storage, int samples);
         void releaselocalgrid();
         LightStorage lightstorage();
         void lightstoragerevisions(unsigned int &statics, unsigned int &dynamics);

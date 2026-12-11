@@ -570,8 +570,6 @@ namespace renderer
                     if(layout.indirect) indirect = gi::render(inputs, samplecount);
                 }
             }
-            // Shadow rays are traced inside the direct-lighting draws below.
-            const profiling::Scope shadowtimer(profiling::RT_SHADOW_TOTAL, usevisibility);
             const ScopedSignalTextures probebinding(GL_TEXTURE_2D_MULTISAMPLE, probes::SIGNAL_UNIT, models ? 1 : 0, &models);
             const ScopedSignalTextures gibinding(GL_TEXTURE_RECTANGLE, gi::SIGNAL_UNIT, indirect.texture ? 1 : 0, &indirect.texture);
             vec aoparams(0, 0, 1);
@@ -596,6 +594,11 @@ namespace renderer
             }
             glActiveTexture_(GL_TEXTURE0);
 
+            const bool measurelocal = visibilityshader.statistics && abs(visibilityshader.localdebug)%20 == 9;
+            const bool refined = !fullbrightview && (!diagnostic || measurelocal) && refinelocalgrid(storage, samplecount);
+            const int tracegridbase = refined ? storage.refinedgridbase : storage.localgridbase;
+            // Shadow rays are traced inside the direct-lighting draws below.
+            const profiling::Scope shadowtimer(profiling::RT_SHADOW_TOTAL, usevisibility);
             glDisable(GL_DEPTH_TEST);
             GLint hdrfbo = 0;
             if(capture) glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &hdrfbo);
@@ -638,7 +641,7 @@ namespace renderer
                     if(layout.indirect == 2) LOCALPARAMI(physicalProbeInput, models != 0);
                     LOCALPARAM(physicalAOParams, aoparams);
                     LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
-                    LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, storage.localgridbase);
+                    LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, tracegridbase);
                     if(usevisibility) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
                     LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
                     LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
