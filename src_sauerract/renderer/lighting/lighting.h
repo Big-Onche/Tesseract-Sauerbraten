@@ -94,7 +94,7 @@ namespace renderer
         Shader *loadreducedcompositor(DirectLayout layout, bool hmmreceiver, const VisibilityShader &visibility);
         Shader *loadtemporalshader(const DirectLayout &layout, bool debug, bool moments);
         Shader *loadtemporaldebugshader();
-        Shader *loadvarianceshader(const DirectLayout &layout);
+        Shader *loadvarianceshader(const DirectLayout &layout, bool prepared = false);
         Shader *loadvariancedebugshader();
         VisibilityShader preparevisibilityshader(const DirectLayout &layout, bool hmmreceiver, bool diagnostics, bool skydebug = false);
         bool setupsignals(int samples, bool split, int compactmask, bool fused);
@@ -105,7 +105,7 @@ namespace renderer
         const char *lightingresolutionprofile();
         int temporalrequests();
         int spatialrequests();
-        Shader *loadspatialshader(const DirectLayout &layout);
+        Shader *loadspatialshader(const DirectLayout &layout, bool prepared = false, bool threshold = false);
         Shader *loadspatialdebugshader();
         void beginlightinghistoryframe(int checkerboard);
         void drawcheckerboard(Shader &program, int index, int width, int height, int samples, const Shader *visibility,
@@ -121,7 +121,7 @@ namespace renderer
         unsigned int temporalskyoccluders();
         void invalidatelightinghistory(int signals = TEMPORAL_ALL);
         void invalidatelegacyhistory(int signals = TEMPORAL_ALL);
-        void cleanuptemporal();
+        void cleanuptemporal(bool releaseprogram = true);
         void retainnativehistory(int signals);
         void cleanupscaledhistory(int stream);
         TemporalOutput reconstructlighting(Shader &program, Shader *variance, Shader *spatial, int samples, int signals,
