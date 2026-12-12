@@ -438,12 +438,18 @@ static inline void calclocalshadowprojection(const lightinfo &l, lightshaderpara
 void calclightparams(const lightinfo &l, lightshaderparams &p)
 {
     lightshape shape;
+    float sidedness = 0.0f;
     // The raster lighting model uses the center for attached spotlights.
-    if(localshapes && l.ent >= 0 && !l.spot) shape = entities::getents()[l.ent]->emitter;
+    if(localshapes && l.ent >= 0 && !l.spot)
+    {
+        const extentity &e = *entities::getents()[l.ent];
+        shape = e.emitter;
+        if(renderer::lighting::maparea(e)) sidedness = shape.twosided ? -1.0f : 1.0f;
+    }
     vec x(1, 0, 0), y(0, 1, 0);
     if(shape.type >= LIGHT_DISK) shape.axes(x, y);
     p.emitter = vec4(shape.type, shape.radius/l.radius, shape.width*0.5f/l.radius, shape.height*0.5f/l.radius);
-    p.emitterx = vec4(x, 0);
+    p.emitterx = vec4(x, sidedness);
     p.emittery = vec4(y, 0);
     p.shadowshape = p.emitter;
     if(localshapes && l.ent >= 0)

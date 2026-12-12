@@ -810,11 +810,11 @@ static void renderlightshape(const extentity &e)
     if(!showlightshapes) return;
     using namespace renderer::lighting;
     lightshape s = e.emitter;
-    const bool physicalView = physical(), spot = physicalView && mapspot(e);
+    const bool physicalView = physical(), spot = mapspot(e);
     vec x, y, z;
     s.axes(x, y);
     z.cross(x, y);
-    if(spot)
+    if(physicalView && spot)
     {
         s.type = LIGHT_DISK;
         s.radius = spotemissionradius(e);
@@ -865,18 +865,14 @@ static void renderlightshape(const extentity &e)
             gle::attrib(vec(e.o).add(offset).add(vec(x).mul(s.width*0.5f)));
         }
     }
-    if(physicalView && !spot && (s.type == LIGHT_DISK || s.type == LIGHT_RECTANGLE))
+    xtraverts += gle::end();
+
+    if(!spot && (s.type == LIGHT_DISK || s.type == LIGHT_RECTANGLE))
     {
         const float length = max(1.0f, 0.5f*(s.type == LIGHT_DISK ? s.radius : min(s.width, s.height)));
-        gle::attrib(e.o);
-        gle::attrib(vec(e.o).madd(z, length));
-        if(s.twosided)
-        {
-            gle::attrib(e.o);
-            gle::attrib(vec(e.o).madd(z, -length));
-        }
+        renderentarrow(e, z, length);
+        if(s.twosided) renderentarrow(e, vec(z).neg(), length);
     }
-    gle::end();
 }
 
 void renderentradius(extentity &e, bool color)

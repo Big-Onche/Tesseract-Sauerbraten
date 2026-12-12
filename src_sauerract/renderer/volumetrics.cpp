@@ -196,7 +196,7 @@ namespace renderer
                 LOCALPARAMI(cvolLocalLightCount, localLightCount);
                 if(localLightCount)
                 {
-                    vec4 positionRadius[16], color[16], secondary[16], directionCone[16], attenuation[16], shadowParams[16],
+                    vec4 positionRadius[16], color[16], secondary[16], directionCone[16], emitterPlane[16], attenuation[16], shadowParams[16],
                          shadowOffsetFlags[16];
                     loopi(localLightCount)
                     {
@@ -204,6 +204,7 @@ namespace renderer
                         color[i] = localLights[i].color;
                         secondary[i] = localLights[i].secondary;
                         directionCone[i] = localLights[i].directionCone;
+                        emitterPlane[i] = localLights[i].emitterPlane;
                         attenuation[i] = localLights[i].attenuation;
                         shadowParams[i] = localLights[i].shadowParams;
                         shadowOffsetFlags[i] = localLights[i].shadowOffsetFlags;
@@ -212,6 +213,7 @@ namespace renderer
                     LOCALPARAMV(cvolLocalLightColor, color, localLightCount);
                     LOCALPARAMV(cvolLocalLightSecondary, secondary, localLightCount);
                     LOCALPARAMV(cvolLocalLightDirectionCone, directionCone, localLightCount);
+                    LOCALPARAMV(cvolLocalLightEmitterPlane, emitterPlane, localLightCount);
                     LOCALPARAMV(cvolLocalLightAttenuation, attenuation, localLightCount);
                     LOCALPARAMV(cvolLocalLightShadowParams, shadowParams, localLightCount);
                     LOCALPARAMV(cvolLocalLightShadowOffsetFlags, shadowOffsetFlags, localLightCount);

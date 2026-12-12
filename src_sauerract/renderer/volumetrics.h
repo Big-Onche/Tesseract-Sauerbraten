@@ -7,7 +7,7 @@ namespace renderer
     {
         struct locallight
         {
-            vec4 positionRadius, color, secondary, directionCone, attenuation, shadowParams, shadowOffsetFlags;
+            vec4 positionRadius, color, secondary, directionCone, emitterPlane, attenuation, shadowParams, shadowOffsetFlags;
         };
 
         int collectlocallights(locallight *destination, int maximum);

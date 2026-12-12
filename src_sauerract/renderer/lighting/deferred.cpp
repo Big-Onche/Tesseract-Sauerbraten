@@ -423,6 +423,7 @@ int renderer::volumetrics::collectlocallights(renderer::volumetrics::locallight 
         result.color = params.color;
         result.secondary = params.secondary;
         result.directionCone = light.spot > 0 ? params.spot : vec4(0, 0, 0, 0);
+        result.emitterPlane = vec4(vec().cross(params.emitterx, params.emittery), params.emitterx.w);
         result.attenuation = params.attenuation;
         result.shadowParams = light.shadowmap >= 0 ? params.shadow : vec4(0, 0, 0, 0);
         result.shadowOffsetFlags = vec4(light.shadowmap >= 0 ? params.shadowoffset.x : 0.0f,

@@ -9,6 +9,7 @@ extern int smminradius;
 // Cached for this collected view, shared by tiled, transparent, avatar and volumetric passes.
 struct lightshaderparams
 {
+    // emitterx.w stores planar sidedness: 1 for front only, -1 for both, 0 for no plane.
     vec4 emitter, emitterx, emittery, shadowshape, pcss, soft, attenuation, position, color, secondary, spot, shadow;
     vec2 distance, softdistance, shadowoffset;
     int shadowmap;
