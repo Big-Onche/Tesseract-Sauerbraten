@@ -103,9 +103,9 @@ namespace renderer
             PFNGLCLIENTWAITSYNCPROC pollsync;
             PFNGLDELETESYNCPROC deletesync;
 
-            bool tracedebug(const TraceState &state)
+            bool tracedebug(int mode)
             {
-                return state.debugmode > 0 && state.debugmode <= 16;
+                return mode > 0 && mode <= 16;
             }
 
             bool checkerboarddebug(const TraceState &state)
@@ -570,6 +570,11 @@ namespace renderer
         VAR(rtreflectiondebug, 0, 0, SPATIAL_COMPOSITION);
         VAR(rtreflectiondebugbvh, 0, 0, 1);
 
+        static bool reflectionhitlighting(int mode)
+        {
+            return !rtreflectionunlit || mode == 7 || mode == 8 || mode == 11 || mode == 13 || mode == 14;
+        }
+
         static bool shouldupscale(const TraceState &state)
         {
             return rtreflectionupscale && rtreflectionresolution < 1.0f && state.width <= vieww && state.height <= viewh &&
@@ -621,6 +626,20 @@ namespace renderer
                    reflectionsupported() && receiversupported && msaasamples <= receivermaxsamples;
         }
 
+        bool reflectionsneedscene()
+        {
+            if(pbrspecularscale <= 0.0f || !reflectionsupported()) return false;
+            return !rtreflectionhybrid || rtreflectionfullrt || tracedebug(rtreflectiondebug) ||
+                   transparentreflectionenabled(REFLECTION_WATER) || transparentreflectionenabled(REFLECTION_GLASS);
+        }
+
+        bool opaquereflectionsneedcsm()
+        {
+            const TraceState &state = states[REFLECTION_OPAQUE];
+            // Screen-space hits use the same direct shadow lookup as world hits.
+            return state.batches && reflectionhitlighting(state.debugmode);
+        }
+
         void skiptransparentreflection(ReflectionSurface surface)
         {
             TraceState &state = states[surface];
@@ -648,10 +667,10 @@ namespace renderer
             state.batches = 0;
             if(!(receiver ? transparentreflectionenabled(surface) : reflectionsupported()) ||
                pbrspecularscale <= 0.0f || vieww <= 0 || viewh <= 0) return fail();
-            const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
+            const bool multisampled = msaasamples != 0, rectangle = reflectionshadowatlasrect();
             state.debugmode = receiver ? 0 : rtreflectiondebug;
             if(!receiver && state.debugmode != SPATIAL_COMPOSITION) resetreflectioncompositiondebug();
-            const bool debug = tracedebug(state);
+            const bool debug = tracedebug(state.debugmode);
             state.hybrid = rtreflectionhybrid && !(debug && rtreflectiondebugbvh);
             const bool canscreenonly = state.hybrid && !receiver && !debug;
             // The opaque G-buffer is dielectric. SSR only requests world hits for FullRT or explicit diagnostics.
@@ -771,8 +790,8 @@ namespace renderer
             const bool receiver = surface != REFLECTION_OPAQUE;
             if(!state.batches || (receiver && !receivertexture)) return false;
             // Particle updates can publish a scene between G-buffer preparation and reflection tracing.
-            if(!state.screenonly && (state.preparedmaterials != materialgeneration() || !ready()) && !preparereflections(surface)) return false;
-            const bool multisampled = msaasamples != 0, rectangle = shadowatlastarget == GL_TEXTURE_RECTANGLE;
+            if(!state.screenonly && (state.preparedmaterials != materialgeneration() || !prepare()) && !preparereflections(surface)) return false;
+            const bool multisampled = msaasamples != 0, rectangle = reflectionshadowatlasrect();
             const bool split = state.tracemode != BINDLESS_TRACE;
             const GLuint inputs[] = { msaasamples ? msdepthtex : gdepthtex, msaasamples ? msnormaltex : gnormaltex,
                                        msaasamples ? mscolortex : gcolortex };
@@ -783,8 +802,7 @@ namespace renderer
             GLint previousprogram = 0;
             glGetIntegerv(GL_CURRENT_PROGRAM, &previousprogram);
 
-            const bool lit = !rtreflectionunlit || state.debugmode == 7 || state.debugmode == 8 ||
-                             state.debugmode == 11 || state.debugmode == 13 || state.debugmode == 14;
+            const bool lit = reflectionhitlighting(state.debugmode);
             const bool fullrt = state.hybrid && !state.screenonly && (receiver || rtreflectionfullrt != 0);
             const bool rough = rtreflectionrough != 0;
             const uint sampling = uint(state.tracemode) | (uint(state.hybrid) << 2) | (uint(fullrt) << 3) | (uint(rough) << 4) |
@@ -809,7 +827,7 @@ namespace renderer
                 state.statsmode = countersmode;
                 ++state.statsepoch;
             }
-            const bool debug = tracedebug(state), worldmsaa = multisampled && (!state.hybrid || debug);
+            const bool debug = tracedebug(state.debugmode), worldmsaa = multisampled && (!state.hybrid || debug);
             const bool worldblue = !state.hybrid && state.usebluenoise, worldreceiver = receiver && !state.hybrid;
             state.statsavailable = statsmode && bufferstorage && glMapBufferRange_ && fencesync && pollsync && deletesync &&
                                    (state.screenonly ||
@@ -879,7 +897,7 @@ namespace renderer
             }
 
             int cascades = 0;
-            const uint cascademask = lit || rough ? bindreflectionlighting(shadowunit, cascades, lit) : 0;
+            const uint cascademask = lit || rough ? bindreflectionshadowinputs(shadowunit, cascades, lit) : 0;
             const float *ambient = lit || rough ? getglobalparam("lightscale")->fval : NULL;
             const float scale = ambient ? 1.0f/ambient[3] : 1.0f;
             auto bindprogram = [&](const Program &active)
@@ -909,7 +927,7 @@ namespace renderer
                 if(locations[ROUGH_SPEC] >= 0) glUniform1i_(locations[ROUGH_SPEC], rough);
                 if(locations[TRACE_TIME] >= 0)
                     glUniform1f_(locations[TRACE_TIME], rtreflectionprofilefixedseed ? 1.0f : float(totalmillis)*0.001f);
-                if(tracedebug(state))
+                if(tracedebug(state.debugmode))
                 {
                     glUniform1i_(locations[DEBUG], state.debugmode);
                     if(state.debugmode == 16) glUniform1f_(locations[DEBUG_HDR_GAMMA], hdrgamma);
@@ -926,13 +944,8 @@ namespace renderer
                     if(state.debugmode == 14) glUniform1f_(locations[DEBUG_LIGHT_SCALE], ambient[3]);
                 }
                 if(cascademask)
-                {
-                    glUniformMatrix3fv_(locations[CSM_MATRIX], 1, GL_FALSE, getglobalparam("csmmatrix")->fval);
-                    glUniform4fv_(locations[CSM_TC], cascades, getglobalparam("csmtc")->fval);
-                    glUniform3fv_(locations[CSM_OFFSET], cascades, getglobalparam("csmoffset")->fval);
-                    glUniform2fv_(locations[CSM_Z], 1, getglobalparam("csmz")->fval);
-                    glUniform2fv_(locations[ATLAS_SCALE], 1, getglobalparam("shadowatlasscale")->fval);
-                }
+                    uploadreflectionshadowuniforms({ locations[CSM_MATRIX], locations[CSM_TC], locations[CSM_OFFSET],
+                                                     locations[CSM_Z], locations[ATLAS_SCALE] }, cascades);
             };
 
             const GLuint output = checkerboard ? state.checkerboardraw[receiver ? 0 : state.frameparity] : state.result;

@@ -428,6 +428,6 @@ void clearlights()
 void initlights()
 {
     clearshadowcache();
-    if(!renderer::lighting::lighting) loaddeferredlightshaders();
+    if(!renderer::lighting::raytracedlighting) loaddeferredlightshaders();
 }
 

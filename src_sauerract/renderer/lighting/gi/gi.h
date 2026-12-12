@@ -26,6 +26,7 @@ namespace renderer
             bool environmentimportance();
             void recordprogressiveprofile(unsigned int frame, double milliseconds, bool accumulation);
             void request(bool physical);
+            void deactivate();
             void cleanup();
             Result render(const OpaqueInputs &inputs, int samples);
             void bindparams(const Result &result);

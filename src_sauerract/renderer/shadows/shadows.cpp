@@ -1106,15 +1106,8 @@ void resetshadowatlas()
     shadowatlaspacker.reset();
 }
 
-uint bindreflectionlighting(int shadowunit, int &cascades, bool direct)
+uint bindreflectioncsm(int shadowunit, int &cascades)
 {
-    setambientlightglobals();
-    if(!direct)
-    {
-        cascades = 0;
-        return 0;
-    }
-    setdirectionallightglobals();
     cascades = csm.rendered && shadowatlastex ? csmsplits : 0;
     uint mask = 0;
     loopi(cascades) if(csm.splits[i].idx >= 0) mask |= 1u << i;
@@ -1165,11 +1158,10 @@ void renderer::particles::restorelightingresources(const int *atlasstate)
     glTexParameteri(shadowatlastarget, GL_TEXTURE_MAG_FILTER, atlasstate[2]);
 }
 
-void reservecachedlightshadows()
+void reservecachedlightshadows(bool deferlocals)
 {
     smused = 0;
 
-    const bool deferlocals = renderer::lighting::physical() && !debugshadowatlas;
     if(smcache && !smnoshadow && shadowcache.numelems) loop(mismatched, 2) loopv(lightorder)
     {
         int idx = lightorder[i];
@@ -1783,12 +1775,15 @@ void rendershadowtransparent(int idx, int side, bool cullside = false)
     if(smfilter) shadowcolorblurs.add(idx * 6 + side);
 }
 
-static bool transparentcsmreceivers()
+static void bindshadowdepth(bool &atlasbound)
 {
-    return (transmdlsx1 < transmdlsx2 && transmdlsy1 < transmdlsy2) || findalphavas() || findmaterials();
+    if(atlasbound) return;
+    glBindFramebuffer_(GL_FRAMEBUFFER, shadowatlasfbo);
+    if(!inoq) glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    atlasbound = true;
 }
 
-void rendercsmshadowmaps()
+static void rendercsmshadowmaps(SunShadowDemand demand, bool &atlasbound)
 {
     lightdebug::scope lighttimer(lightdebug::SUNSHADOWS);
     if(csminoq && !debugshadowatlas && !inoq && shouldworkinoq() && !csmdeferred) return;
@@ -1796,31 +1791,17 @@ void rendercsmshadowmaps()
     csm.rendered = 0;
 
     if(getdirectionallightcolor().iszero() || !csmshadowmap) return;
-    if(renderer::lighting::physical() && !debugshadowatlas)
+    if(demand != SunShadowDemand::Required)
     {
-        using namespace renderer;
-        const bool particlesun = particles::gpuparticles && particles::initialized() &&
-                                 particles::gpuparticleslighting && particles::gpuparticleslightingquality;
-        if(!volumetric && !useradiancehints() && !particlesun && !raytracing::reflectionsupported())
-        {
-            // Transparent receivers are known after the opaque geometry and model passes finish.
-            if(inoq)
-            {
-                csmdeferred = true;
-                return;
-            }
-            if(!transparentcsmreceivers()) return;
-        }
+        csmdeferred = demand == SunShadowDemand::Deferred;
+        return;
     }
 
     renderer::profiling::Scope csmtimer(renderer::profiling::LEGACY_CSM);
     csm.rendered = 1;
 
-    if(inoq)
-    {
-        glBindFramebuffer_(GL_FRAMEBUFFER, shadowatlasfbo);
-        glDepthMask(GL_TRUE);
-    }
+    bindshadowdepth(atlasbound);
+    if(inoq) glDepthMask(GL_TRUE);
 
     csm.setup();
 
@@ -1900,6 +1881,7 @@ void rendercsmshadowmaps()
     if(inoq)
     {
         glBindFramebuffer_(GL_FRAMEBUFFER, msaasamples ? msfbo : gfbo);
+        atlasbound = false;
         glViewport(0, 0, vieww, viewh);
 
         glFlush();
@@ -1944,7 +1926,7 @@ matrix4 shadowmatrix;
 
 VAR(smcubemodelbatch, 0, 1, 1);
 
-void rendershadowmaps(int offset = 0)
+static void rendershadowmaps(int offset, bool &atlasbound)
 {
     lightdebug::scope lighttimer(lightdebug::LOCALSHADOWS);
     if(!(sminoq && !debugshadowatlas && !inoq && shouldworkinoq())) offset = 0;
@@ -1964,11 +1946,8 @@ void rendershadowmaps(int offset = 0)
     }
     Scope localtimer(spotmaps ? (pointmaps ? LEGACY_LOCAL_SHADOWS : LEGACY_SPOT_SHADOWS) : LEGACY_POINT_SHADOWS, pointmaps || spotmaps);
 
-    if(inoq)
-    {
-        glBindFramebuffer_(GL_FRAMEBUFFER, shadowatlasfbo);
-        glDepthMask(GL_TRUE);
-    }
+    bindshadowdepth(atlasbound);
+    if(inoq) glDepthMask(GL_TRUE);
 
     float polyfactor = smpolyfactor, polyoffset = smpolyoffset;
     if(smfilter > 2) { polyfactor = smpolyfactor2; polyoffset = smpolyoffset2; }
@@ -2222,6 +2201,7 @@ void rendershadowmaps(int offset = 0)
     if(inoq)
     {
         glBindFramebuffer_(GL_FRAMEBUFFER, msaasamples ? msfbo : gfbo);
+        atlasbound = false;
         glViewport(0, 0, vieww, viewh);
 
         {
@@ -2231,7 +2211,7 @@ void rendershadowmaps(int offset = 0)
     }
 }
 
-void filtershadowcolors()
+static void filtershadowcolors(bool atlasbound)
 {
     lightdebug::scope lighttimer(lightdebug::SHADOWFILTER);
     if(shadowfilterfbo)
@@ -2239,7 +2219,11 @@ void filtershadowcolors()
         glBindFramebuffer_(GL_FRAMEBUFFER, shadowfilterfbo);
         glViewport(0, 0, shadowatlaspacker.w/2, shadowatlaspacker.h/2);
     }
-    else glViewport(0, 0, shadowatlaspacker.w, shadowatlaspacker.h);
+    else
+    {
+        if(!atlasbound) glBindFramebuffer_(GL_FRAMEBUFFER, shadowatlasfbo);
+        glViewport(0, 0, shadowatlaspacker.w, shadowatlaspacker.h);
+    }
 
     glDepthMask(GL_FALSE);
 
@@ -2310,7 +2294,7 @@ void filtershadowcolors()
     glDepthMask(GL_TRUE);
 }
 
-void rendershadowatlas()
+void rendershadowatlas(SunShadowDemand sunlight, bool deferlocals)
 {
     renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_SHADOW);
     lightdebug::scope lighttimer(lightdebug::SHADOWATLAS);
@@ -2318,11 +2302,10 @@ void rendershadowatlas()
     const bool shared = renderer::profiling::recordingframe && profiletimer.share(renderer::profiling::SHADOWS, "shadow map");
     renderer::profiling::Timer smtimer("shadow map", renderer::profiling::SHADOWS, true, shared);
 
-    glBindFramebuffer_(GL_FRAMEBUFFER, shadowatlasfbo);
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-
+    bool atlasbound = false;
     if(debugshadowatlas)
     {
+        bindshadowdepth(atlasbound);
         glClearDepth(0);
         if(shadowcolortex)
         {
@@ -2338,7 +2321,7 @@ void rendershadowatlas()
     // sun light
     {
         lightdebug::scope atlastimer(lightdebug::ATLAS_SUN);
-        rendercsmshadowmaps();
+        rendercsmshadowmaps(sunlight, atlasbound);
     }
 
     // The occlusion-query pass already handled existing allocations. Only newly
@@ -2347,13 +2330,13 @@ void rendershadowatlas()
 
     {
         lightdebug::scope atlastimer(lightdebug::ATLAS_PACK);
-        packlights();
+        packlights(deferlocals);
     }
 
     // point lights
     {
         lightdebug::scope atlastimer(lightdebug::ATLAS_LOCAL);
-        rendershadowmaps(smoffset);
+        rendershadowmaps(smoffset, atlasbound);
     }
 
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -2361,7 +2344,7 @@ void rendershadowatlas()
     if(shadowcolorclears.length() || shadowcolorblurs.length())
     {
         lightdebug::scope atlastimer(lightdebug::ATLAS_FILTER);
-        filtershadowcolors();
+        filtershadowcolors(atlasbound);
     }
 
     {
@@ -2380,7 +2363,7 @@ void beginshadowqueries()
     csmdeferred = false;
 }
 
-void renderqueryshadows()
+void renderqueryshadows(SunShadowDemand sunlight)
 {
     if(shouldworkinoq())
     {
@@ -2391,8 +2374,9 @@ void renderqueryshadows()
             renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_EARLY_SHADOW);
             const bool shared = renderer::profiling::recordingframe && profiletimer.share(renderer::profiling::SHADOWS);
             renderer::profiling::Scope gputimer(renderer::profiling::SHADOWS, !shared);
-            if(csminoq) rendercsmshadowmaps();
-            if(sminoq) rendershadowmaps();
+            bool atlasbound = false;
+            if(csminoq) rendercsmshadowmaps(sunlight, atlasbound);
+            if(sminoq) rendershadowmaps(0, atlasbound);
         }
         if(rhinoq) renderradiancehints();
 

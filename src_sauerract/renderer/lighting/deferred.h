@@ -5,8 +5,8 @@
 
 // Client frame and shadow integration during the lighting extraction.
 void resetlights();
-void collectlights();
-void packlights();
+void collectlights(bool deferlocals);
+void packlights(bool deferlocals);
 void marklightbatchalphashadow(ushort batch);
 void batchlights();
 void calctilesize();

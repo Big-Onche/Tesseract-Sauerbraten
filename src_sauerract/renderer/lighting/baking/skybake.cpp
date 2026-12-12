@@ -637,14 +637,14 @@ namespace renderer::lighting::baking
                 conoutf("Load or save a named map before baking.");
                 return false;
             }
-            if(!physical() && !getvar("lighting"))
+            if(!physical() && !raytracedlighting)
             {
                 if(!enablelighting)
                 {
-                    conoutf("Set lighting 1 before baking.");
+                    conoutf("Set raytracedlighting 1 before baking.");
                     return false;
                 }
-                setvar("lighting", 1);
+                setvar("raytracedlighting", 1);
             }
             if(!getvar("lightmaps")) setvar("lightmaps", 1);
             return true;

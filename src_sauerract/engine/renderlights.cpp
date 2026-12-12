@@ -1776,7 +1776,7 @@ void setuplights()
 {
     GLERROR;
     setupgbuffer();
-    if(!renderer::lighting::lighting) renderer::skylight::setup();
+    if(!renderer::lighting::raytracedlighting) renderer::skylight::setup();
     if(ao && (aow < 0 || aoh < 0)) setupao(gw, gh);
     setupshadowresources();
     preparedeferredlightshaders();

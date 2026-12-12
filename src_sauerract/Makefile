@@ -141,7 +141,7 @@ CLIENT_OBJS= \
 	renderer/lighting/probes/probes.o \
 	renderer/lighting/temporal.o \
 	renderer/lighting/sampling.o \
-	renderer/lighting/shadows.o \
+	renderer/raytracing/visibility.o \
 	renderer/lighting/sun.o \
 	renderer/lighting/point.o \
 	renderer/lighting/spot.o \
@@ -585,7 +585,8 @@ engine/main.o engine/octarender.o engine/world.o engine/rendergl.o engine/render
 $(filter renderer/raytracing/% renderer/particles/%,$(CLIENT_OBJS)): renderer/raytracing/raytracing.h
 engine/main.o engine/rendergl.o engine/renderlights.o engine/shader.o engine/world.o renderer/lighting/dynlights.o engine/light.o \
 renderer/lighting/lighting.o renderer/lighting/lights.o renderer/lighting/direct.o renderer/lighting/sampling.o \
-renderer/lighting/shadows.o renderer/lighting/sun.o renderer/lighting/point.o renderer/lighting/spot.o renderer/lighting/area.o: renderer/lighting/lighting.h
+renderer/raytracing/visibility.o renderer/lighting/sun.o renderer/lighting/point.o renderer/lighting/spot.o renderer/lighting/area.o: \
+    renderer/lighting/lighting.h
 renderer/lighting/sky.o: renderer/lighting/lighting.h renderer/profiler.h
 renderer/lighting/lighting.o: renderer/hdr.h
 renderer/lighting/direct.o: renderer/profiler.h renderer/raytracing/raytracing.h renderer/renderer.h renderer/lighting/gi/gi.h
@@ -605,7 +606,7 @@ renderer/lighting/probes/probes.o: renderer/lighting/baking/lightmapinternal.h r
     renderer/lighting/lighting.h renderer/lighting/gi/gi.h renderer/raytracing/internal.h renderer/profiler.h renderer/renderer.h engine/engine.h
 renderer/lighting/temporal.o: renderer/lighting/lighting.h renderer/profiler.h renderer/renderer.h
 engine/rendersky.o game/client.o game/entities.o game/game.o renderer/raytracing/raytracing.o: renderer/lighting/lighting.h
-renderer/lighting/sampling.o renderer/lighting/shadows.o: renderer/raytracing/raytracing.h
+renderer/lighting/sampling.o renderer/raytracing/visibility.o: renderer/raytracing/raytracing.h
 renderer/lighting/lights.o: renderer/profiler.h renderer/skylight.h
 $(filter renderer/raytracing/%,$(CLIENT_OBJS)): renderer/raytracing/internal.h
 renderer/raytracing/bvh.o: $(wildcard ../tinybvh/tiny_bvh*.h thirdparty/tinybvh/tiny_bvh*.h)
@@ -633,7 +634,9 @@ renderer/lighting/sun.o renderer/shadows/shadows.o: renderer/lighting/deferred.h
 renderer/lighting/deferred.o: renderer/profiler.h renderer/cortao.h renderer/particles/particles.h renderer/raytracing/raytracing.h \
     renderer/renderer.h renderer/skylight.h renderer/volumetrics.h renderer/lighting/lighting.h
 renderer/lighting/lightculling.o: renderer/particles/particles.h renderer/lighting/lighting.h
-renderer/renderer.o: renderer/hdr.h renderer/renderer.h renderer/volumetrics.h renderer/profiler.h renderer/raytracing/raytracing.h
+renderer/renderer.o: renderer/hdr.h renderer/renderer.h renderer/volumetrics.h renderer/profiler.h renderer/raytracing/raytracing.h \
+    renderer/lighting/lighting.h renderer/lighting/lights.h renderer/particles/particles.h
+engine/rendergl.o renderer/raytracing/reflections.o: renderer/renderer.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h
 shared/cube.h.gch: shared/command.h shared/glexts.h shared/glemu.h

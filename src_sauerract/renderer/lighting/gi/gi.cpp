@@ -778,7 +778,7 @@ namespace renderer
 
             namespace { void cleanuprealtime(); }
 
-            VARFP(ptgi, 0, 0, 1, { if(!ptgi) cleanuprealtime(); request(lighting != 0); });
+            VARFP(ptgi, 0, 0, 1, { if(!ptgi) cleanuprealtime(); request(raytracedlighting != 0); });
             VARP(ptgibounces, 1, 4, 16);
             VARP(ptgisamples, 1, 1, 64);
             FVARP(ptgiresolution, 0.25f, 0.25f, 1.0f);
@@ -875,11 +875,16 @@ namespace renderer
                 }
             }
 
-            void cleanup()
+            void deactivate()
             {
                 request(false);
                 cleanuprealtime();
                 worlddebug.cleanup();
+            }
+
+            void cleanup()
+            {
+                deactivate();
                 bakeimportance.cleanup();
                 shaderaliases = bakealiases = false;
             }
@@ -887,7 +892,7 @@ namespace renderer
             void worlddebugchanged()
             {
                 if(!baking::giworlddebug) worlddebug.cleanup();
-                request(lighting != 0);
+                request(raytracedlighting != 0);
             }
 
             bool preparelightmapbakeshaders()
@@ -1727,7 +1732,7 @@ namespace renderer
                                        history[0].bytes() + history[1].bytes() + diagnostic.bytes() + upsampled.bytes() +
                                        composed.bytes() + variance.bytes() + importance.capacity + importance.skybuild.bytes() +
                                        (spatial.fbo[0] ? uint64_t(spatialwidth)*spatialheight*(spatialguided ? 40 : 32) : 0);
-                const char *reportstatus = !ptgi ? "disabled" : !lighting ? "requires lighting 1" :
+                const char *reportstatus = !ptgi ? "disabled" : !raytracedlighting ? "requires raytracedlighting 1" :
                                            !physical() ? "waiting for Physical lighting in the main view" : status;
                 conoutf("PTGI %s, logical %d x %d, trace %d x %d, depth limit %d, nominal spp %u, %" PRIu64 " bytes",
                         reportstatus, resultvalid ? previous.width : 0, resultvalid ? previous.height : 0,

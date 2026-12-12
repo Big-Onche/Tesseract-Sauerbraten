@@ -495,7 +495,7 @@ namespace renderer
         {
             glActiveTexture_(GL_TEXTURE0 + unit);
             // Physical opaque lighting never binds this texture. Build it on demand for remaining users.
-            if(lighting::lighting || !visibilitytexture) setup();
+            if(lighting::raytracedlighting || !visibilitytexture) setup();
             glBindTexture(GL_TEXTURE_3D, visibilitytexture);
         }
 

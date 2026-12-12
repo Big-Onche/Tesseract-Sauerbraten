@@ -20,7 +20,7 @@ namespace renderer
         static uint revision, staticrevision, requested = 1, submitted;
         static uint geometryrevision, surfacerevision, modelrevision, mapmodelrevision;
         static int editmillis, retrymillis;
-        static bool uploadfailed;
+        static bool uploadfailed, refreshonresume;
         static std::unique_ptr<Update> published, pending;
         static TopLevel toplevel;
         static std::vector<Instance> residentinstances;
@@ -151,7 +151,11 @@ namespace renderer
         void require(Consumer consumer, bool enabled)
         {
             if(enabled) consumers |= consumer;
-            else consumers &= ~consumer;
+            else if(consumers & consumer)
+            {
+                consumers &= ~consumer;
+                if(!consumers) refreshonresume = world.bytes != 0;
+            }
         }
 
         static void invalidate()
@@ -212,6 +216,7 @@ namespace renderer
             toplevel = {};
             retrymillis = 0;
             uploadfailed = false;
+            refreshonresume = false;
             releasematerials();
             releasedebug();
             resetreflections();
@@ -369,19 +374,22 @@ namespace renderer
                     pending.reset();
                     profilepending(0);
                 }
-                else if(totalmillis >= retrymillis && publish(*pending, true))
+                else if(consumers && !mainmenu && totalmillis >= retrymillis && publish(*pending, true))
                 {
                     submitted = pending->generation;
+                    refreshonresume = false;
                     pending->previous.clear();
                     pending->dirty.clear();
                     published = std::move(pending);
                 }
             }
 
-            if(!worldvalid || mainmenu || !supported()) return;
-            if(published && (consumers || world.bytes) && (!uploadfailed || (!pending && totalmillis >= retrymillis)) &&
+            if((!consumers && comparisonrays.empty()) || !worldvalid || mainmenu || !supported()) return;
+            if(consumers && published && (!uploadfailed || (!pending && totalmillis >= retrymillis)) &&
                published->mapmodelrevision == mapmodelrevision && published->modelrevision == modelrevision)
-                publish(*published, false);
+            {
+                if(publish(*published, false) && submitted == requested) refreshonresume = false;
+            }
             if(job || pending) return;
             if(!comparisonrays.empty())
             {
@@ -422,7 +430,7 @@ namespace renderer
                 return;
             }
 
-            if((!consumers && !published) || (submitted == requested && published && !instancesneedbuild(*published)) ||
+            if(!consumers || (submitted == requested && published && !instancesneedbuild(*published)) ||
                (published && submitted != requested && totalmillis - editmillis < 35) || totalmillis < retrymillis) return;
 
             auto start = std::chrono::steady_clock::now();
@@ -457,14 +465,13 @@ namespace renderer
 
         void update()
         {
-            require(REFLECTIONS, !mainmenu && reflectionsupported());
             service();
             pollbenchmark();
         }
 
         bool prepare()
         {
-            return consumers && ready();
+            return consumers && !refreshonresume && ready();
         }
 
         bool refreshintersectionflags()
@@ -502,7 +509,7 @@ namespace renderer
 
         bool scenepending()
         {
-            return worldvalid && !uploadfailed && submitted != requested && supported();
+            return worldvalid && !uploadfailed && (refreshonresume || submitted != requested) && supported();
         }
 
         bool reflectionwideblases()

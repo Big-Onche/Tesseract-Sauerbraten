@@ -838,7 +838,7 @@ void shademodelpreview(int x, int y, int w, int h, bool background, bool scissor
 
 void preparedeferredlightshaders()
 {
-    if(!renderer::lighting::lighting && !deferredlightshader) loaddeferredlightshaders();
+    if(!renderer::lighting::raytracedlighting && !deferredlightshader) loaddeferredlightshaders();
     if(drawtex == DRAWTEX_MINIMAP && !deferredminimapshader) deferredminimapshader = loaddeferredlightshader(msaalight ? "mM" : "m");
 }
 

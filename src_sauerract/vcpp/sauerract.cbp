@@ -266,7 +266,7 @@
 		<Unit filename="../renderer/lighting/baking/lightmapinternal.h" />
 		<Unit filename="../renderer/lighting/temporal.cpp" />
 		<Unit filename="../renderer/lighting/sampling.cpp" />
-		<Unit filename="../renderer/lighting/shadows.cpp" />
+		<Unit filename="../renderer/raytracing/visibility.cpp" />
 		<Unit filename="../renderer/lighting/sun.cpp" />
 		<Unit filename="../renderer/lighting/point.cpp" />
 		<Unit filename="../renderer/lighting/spot.cpp" />

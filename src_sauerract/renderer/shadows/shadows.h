@@ -17,11 +17,13 @@ extern matrix4 shadowmatrix;
 extern void clearshadowcache();
 extern GLuint shadowatlastex;
 extern GLenum shadowatlastarget;
-extern uint bindreflectionlighting(int shadowunit, int &cascades, bool direct);
+extern uint bindreflectioncsm(int shadowunit, int &cascades);
 extern int csmshadowmap, csmsplits;
 extern void bindvolumetriclighting(int shadowunit, int rhunit, int skyunit, int &csmcount, int &rhcount);
 
-extern void rendershadowatlas();
+enum class SunShadowDemand { None, Deferred, Required };
+
+extern void rendershadowatlas(SunShadowDemand sunlight = SunShadowDemand::Required, bool deferlocals = false);
 extern void setupshadowresources();
 extern void cleanupshadowatlas();
 extern void cleanupradiancehints();
@@ -31,7 +33,7 @@ extern void viewrh();
 extern int debugshadowatlas, debugrsm, debugrh;
 
 extern void beginshadowqueries();
-extern void renderqueryshadows();
+extern void renderqueryshadows(SunShadowDemand sunlight);
 extern void renderrsmgeom(bool dyntex = false);
 extern bool useradiancehints();
 extern void renderradiancehints();

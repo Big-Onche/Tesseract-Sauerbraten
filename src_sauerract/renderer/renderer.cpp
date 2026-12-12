@@ -1,11 +1,69 @@
 #include "hdr.h"
 #include "volumetrics.h"
 #include "lighting/deferred.h"
+#include "lighting/lighting.h"
+#include "lighting/lights.h"
+#include "particles/particles.h"
 #include "profiler.h"
 #include "raytracing/raytracing.h"
 
+extern int volumetric;
+extern GlobalShaderParamState *getglobalparam(const char *name);
+
 namespace renderer
 {
+    static SunShadowDemand sunshadowdemand(bool early)
+    {
+        if(!csmshadowmap || getdirectionallightcolor().iszero()) return SunShadowDemand::None;
+        if(!lighting::physical() || debugshadowatlas || useradiancehints()) return SunShadowDemand::Required;
+        if(::volumetric || (particles::gpuparticles && particles::initialized() &&
+                            particles::gpuparticleslighting && particles::gpuparticleslightingquality) ||
+           raytracing::opaquereflectionsneedcsm())
+            return SunShadowDemand::Required;
+
+        if(early) return SunShadowDemand::Deferred;
+        const bool transparent = (transmdlsx1 < transmdlsx2 && transmdlsy1 < transmdlsy2) || findalphavas() || findmaterials();
+        return transparent ? SunShadowDemand::Required : SunShadowDemand::None;
+    }
+
+    static bool deferlocalshadowmaps()
+    {
+        return lighting::physical() && !debugshadowatlas;
+    }
+
+    void renderscenedirectshadows()
+    {
+        rendershadowatlas(sunshadowdemand(false), deferlocalshadowmaps());
+    }
+
+    bool reflectionshadowatlasrect()
+    {
+        return shadowatlastarget == GL_TEXTURE_RECTANGLE;
+    }
+
+    unsigned int bindreflectionshadowinputs(int shadowunit, int &cascades, bool direct)
+    {
+        setambientlightglobals();
+        if(direct) setdirectionallightglobals();
+        cascades = 0;
+        return direct ? bindreflectioncsm(shadowunit, cascades) : 0;
+    }
+
+    void uploadreflectionshadowuniforms(const ReflectionShadowUniforms &uniforms, int cascades)
+    {
+        glUniformMatrix3fv_(uniforms.matrix, 1, GL_FALSE, getglobalparam("csmmatrix")->fval);
+        glUniform4fv_(uniforms.transform, cascades, getglobalparam("csmtc")->fval);
+        glUniform3fv_(uniforms.offset, cascades, getglobalparam("csmoffset")->fval);
+        glUniform2fv_(uniforms.depth, 1, getglobalparam("csmz")->fval);
+        glUniform2fv_(uniforms.atlasscale, 1, getglobalparam("shadowatlasscale")->fval);
+    }
+
+    void updatetracedscene()
+    {
+        raytracing::require(raytracing::REFLECTIONS, !mainmenu && raytracing::reflectionsneedscene());
+        raytracing::update();
+    }
+
     VARP(bloom, 0, 1, 1);
     FVARR(bloomstrength, 0.0f, 2.0f, 8.0f);
     FVARP(bloomthreshold, 0.0f, 1.0f, 64.0f);
@@ -81,7 +139,7 @@ void shadegbuffer()
 void workinoq()
 {
     beginshadowqueries();
-    collectlights();
+    collectlights(renderer::deferlocalshadowmaps());
 
     if(drawtex) return;
 
@@ -89,5 +147,5 @@ void workinoq()
     game::rendergame();
     renderer::raytracing::endinstances();
 
-    renderqueryshadows();
+    renderqueryshadows(renderer::sunshadowdemand(true));
 }

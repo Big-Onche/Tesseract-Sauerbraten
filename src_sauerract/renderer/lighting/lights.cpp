@@ -470,7 +470,7 @@ namespace renderer
 
         void mapspotchanged(extentity *light)
         {
-            if(lighting && !rescan && light && light->type == ET_LIGHT) maplightchanged(entities::getents().find(light));
+            if(raytracedlighting && !rescan && light && light->type == ET_LIGHT) maplightchanged(entities::getents().find(light));
         }
 
         static void lightingstats()

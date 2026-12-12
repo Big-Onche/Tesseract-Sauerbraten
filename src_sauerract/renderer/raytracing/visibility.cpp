@@ -1,6 +1,6 @@
 #include "../../engine/engine.h"
-#include "../raytracing/raytracing.h"
-#include "lighting.h"
+#include "raytracing.h"
+#include "../lighting/lighting.h"
 
 namespace renderer
 {
@@ -59,6 +59,11 @@ namespace renderer
         }
 
         VARF(lightingvisibilitydebug, 0, 0, 7, releasecounters());
+
+        bool visibilitydiagnosticsrequested()
+        {
+            return lightingvisibilitydebug || lightingsundebug || lightingpointdebug || lightingspotdebug || lightingareadebug;
+        }
 
         void updatevisibility(bool enabled)
         {

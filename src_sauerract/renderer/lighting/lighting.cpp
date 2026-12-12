@@ -28,7 +28,7 @@ namespace renderer
             LightingStatistics statistics;
             Uint64 initializationstart;
 
-            bool needsvisibility()
+            bool needsvisibility(bool &mappedlocals)
             {
                 if(editmode && fullbright) return false;
                 GPULight sun;
@@ -42,6 +42,7 @@ namespace renderer
                     if(!(lightingpoint && mappoint(light)) && !(lightingspot && mapspot(light)) && !(lightingarea && maparea(light))) continue;
                     if(light.attr1 <= 0 || !(light.attr2 || light.attr3 || light.attr4 || light.secondary.radius > 0))
                         continue;
+                    mappedlocals = true;
                     if(light.shadow.enabled > 0 || (light.shadow.enabled < 0 && !(light.attr5 & L_NOSHADOW))) return true;
                 }
                 return false;
@@ -56,11 +57,12 @@ namespace renderer
                 reseteyeadaptation();
             }
 
-            void resetphysical()
+            void resetphysical(bool releasebakeresources = false)
             {
                 selectphysical(false);
                 cleanupvisibility();
-                gi::cleanup();
+                if(releasebakeresources) gi::cleanup();
+                else gi::deactivate();
                 cleanupsky();
                 cleanupsignals();
                 cleanuptemporal();
@@ -78,7 +80,14 @@ namespace renderer
             }
         }
 
-        VARFP(lighting, 0, 0, 1, { if(!lighting) { requested = false; resetphysical(); } });
+        VARFP(raytracedlighting, 0, 0, 1, { if(!raytracedlighting) { requested = false; resetphysical(); } });
+        // Older configs still issue "lighting 0" or "lighting 1".
+        ICOMMAND(lighting, "iN", (int *mode, int *numargs),
+        {
+            if(*numargs > 0) setvar("raytracedlighting", *mode);
+            if(!*numargs) conoutf("raytracedlighting = %d", raytracedlighting);
+            intret(raytracedlighting);
+        });
         VAR(lightingdebug, 0, 0, 3);
 
         void maploaded()
@@ -92,7 +101,7 @@ namespace renderer
         {
             mapready = false;
             requested = false;
-            resetphysical();
+            resetphysical(true);
             baking::clearworldreceiver();
             baking::unloadlightmaps();
             clearmaplights();
@@ -100,7 +109,7 @@ namespace renderer
 
         void beginview(int samples, bool preserve, bool hmmreceiver)
         {
-            if(!lighting || !mapready)
+            if(!raytracedlighting || !mapready)
             {
                 if(requested)
                 {
@@ -111,7 +120,6 @@ namespace renderer
             }
 
             probes::beginview();
-            gi::request(true);
             const DirectLayout current = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
                                            gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0,
                                            probes::active() && samples ? 2 : int(gi::enabled() || baking::lightmapbakesignalmode() != 0) };
@@ -128,7 +136,6 @@ namespace renderer
             requested = true;
             samplecount = samples;
             directshader = baseshader;
-            updatevisibility(directshader != nullptr);
             visibilityshader = {};
             diagnosticshader = {};
             temporalshader = signaldisplay = varianceshader = spatialshader = spatialdisplay = nullptr;
@@ -136,14 +143,23 @@ namespace renderer
             variancedisplay = false;
             temporalsignals = scaledsignals = 0;
             statistics = {};
+            gi::request(directshader != nullptr);
             if(!directshader)
             {
+                updatevisibility(false);
                 selectphysical(false);
                 return;
             }
-            const bool shadows = needsvisibility();
-            const bool skyvisibility = skyvisibilityrequested() && (raytracing::ready() || raytracing::scenepending());
-            visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
+            bool mappedlocals = false;
+            const bool shadows = needsvisibility(mappedlocals);
+            const bool sky = skyvisibilityrequested();
+            // Mapped local emitters also use the HMM receiver normal in the visibility permutation.
+            const bool hmmvisibility = hmmreceiver && mappedlocals;
+            const bool skydebug = !lightingdebug && !probes::active() && skytracedebug();
+            const bool diagnostics = !lightingdebug && visibilitydiagnosticsrequested();
+            updatevisibility(shadows || sky || hmmvisibility || skydebug || diagnostics);
+            const bool skyvisibility = sky && (raytracing::ready() || raytracing::scenepending());
+            if(shadows || sky || hmmvisibility) visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
             // Choose the backend before G-buffer and atlas work. Legacy keeps its shadows while RT is queued.
             if(((shadows || skyvisibility) && !visibilityshader.shader) || visibilityshader.pending)
             {
@@ -151,9 +167,7 @@ namespace renderer
                 return;
             }
 
-            if(!lightingdebug)
-                diagnosticshader = !probes::active() && skytracedebug() ? preparevisibilityshader(layout, hmmreceiver, false, true) :
-                                   preparevisibilityshader(layout, hmmreceiver, true);
+            if(skydebug || diagnostics) diagnosticshader = preparevisibilityshader(layout, hmmreceiver, !skydebug, skydebug);
             selectphysical(true);
         }
 
@@ -227,7 +241,8 @@ namespace renderer
                     }
                     if(captureshader)
                     {
-                        VisibilityShader visibility = preparevisibilityshader(capturelayout, viewhmmreceiver, false);
+                        VisibilityShader visibility;
+                        if(visibilityshader.shader) visibility = preparevisibilityshader(capturelayout, viewhmmreceiver, false);
                         if(!visibility.pending && (visibility.shader || !visibilityshader.shader))
                         {
                             if(compositor == temporalcompose && activescaled && !(reconstructionrequests & ~activescaled))
@@ -324,7 +339,7 @@ namespace renderer
             directshader = NULL;
             requested = false;
             baking::unloadlightmaps();
-            resetphysical();
+            resetphysical(true);
         }
     }
 }

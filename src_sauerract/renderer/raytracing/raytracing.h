@@ -97,6 +97,8 @@ namespace renderer
         bool debugview();
         const char *profilesummary();
         bool reflectionsupported();
+        bool reflectionsneedscene();
+        bool opaquereflectionsneedcsm();
         enum ReflectionSurface { REFLECTION_OPAQUE, REFLECTION_WATER, REFLECTION_GLASS, REFLECTION_SURFACES };
         constexpr unsigned int reflectionreceiverunit = 22;
         bool preparereflections(ReflectionSurface surface = REFLECTION_OPAQUE);

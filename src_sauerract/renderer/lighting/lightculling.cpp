@@ -216,7 +216,7 @@ void resetlights()
     calctilesize();
 }
 
-void collectlights()
+void collectlights(bool deferlocals)
 {
     lightdebug::scope lighttimer(lightdebug::COLLECT);
     if(lights.length()) return;
@@ -314,7 +314,7 @@ void collectlights()
     }
 
 
-    reservecachedlightshadows();
+    reservecachedlightshadows(deferlocals);
     endtimer(collecttimer);
 }
 
@@ -458,14 +458,13 @@ void batchlights()
     lightbatchesused = lightbatches.length();
 }
 
-void packlights()
+void packlights(bool deferlocals)
 {
     lightdebug::scope lighttimer(lightdebug::PACK);
     lightsvisible = lightsoccluded = 0;
     lightpassesused = 0;
     batchrects.setsize(0);
 
-    const bool deferlocals = renderer::lighting::physical() && !debugshadowatlas && !smnoshadow;
     // Opaque model lists and particle submissions are complete by the time the atlas is packed.
     bool checkedconsumers = false, particles = false;
     float sx1 = 1, sy1 = 1, sx2 = -1, sy2 = -1;

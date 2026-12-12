@@ -2663,7 +2663,7 @@ void gl_drawview()
     renderradiancehints();
     GLERROR;
 
-    rendershadowatlas();
+    renderer::renderscenedirectshadows();
     GLERROR;
 
     if(reflections)
@@ -3105,7 +3105,7 @@ void gl_drawframe()
     synctimers();
     if(renderer::profiling::renderprofiler) renderer::profiling::beginframe(!mainmenu);
     else if(renderer::profiling::sessionactive) renderer::profiling::cleanup();
-    renderer::raytracing::update();
+    renderer::updatetracedscene();
     // Advance once per displayed frame so every lighting pass shares the same bounded PCSS seed.
     static uint shadowframe = 0;
     GLOBALPARAMF(localpcssframe, float(shadowframe++ & 4095));

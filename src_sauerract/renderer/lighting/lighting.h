@@ -146,6 +146,7 @@ namespace renderer
             int unit, texture = 0, sampler = 0;
         };
         void updatevisibility(bool enabled);
+        bool visibilitydiagnosticsrequested();
         void cleanupvisibility();
         extern int lightingskydebug;
         bool skyvisibilityrequested();
@@ -235,7 +236,7 @@ namespace renderer
             int directdemand, refinedgridbase;
         };
 
-        extern int lighting, lightingsundebug, lightingpoint, lightingpointdebug;
+        extern int raytracedlighting, lightingsundebug, lightingpoint, lightingpointdebug;
         extern int lightingspot, lightingspotdebug;
         extern int lightingarea, lightingareadebug;
         bool maparea(const extentity &light);

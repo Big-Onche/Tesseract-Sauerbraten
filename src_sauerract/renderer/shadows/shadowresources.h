@@ -83,7 +83,7 @@ extern int lightshadowmeshused, lightshadowfaces;
 
 void rebuildshadowcache();
 void resetshadowatlas();
-void reservecachedlightshadows();
+void reservecachedlightshadows(bool deferlocals);
 void allocatelightshadow(lightinfo &l, int idx);
 // Uses the existing rendered state, including the value for colored directional shadows.
 int renderedcsmstate();
