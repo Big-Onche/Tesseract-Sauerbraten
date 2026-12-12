@@ -41,7 +41,7 @@ namespace renderer::lighting::baking
     VAR(lightmapbakeraw, 0, 0, 1);
     VAR(gibakedebug, 0, 0, 11);
     VARP(lightmapbakehud, 0, 1, 1);
-    VARP(lightmapbakepreview, 0, 0, 1);
+    VARP(lightmapbakepreview, 0, 1, 1);
     VAR(gibakeondemand, 0, 0, 1);
     VAR(lightmapvisibilitydebug, 0, 0, 6);
     VAR(lightmapvisibilityatlas, 0, 0, 1);
@@ -365,12 +365,13 @@ namespace renderer::lighting::baking
             void sparsebatch(Shader &trace);
             void pollvisible();
             void publishvisible();
-            void publish();
+            void publish(bool preview);
             void denoise();
             void updateatlas();
         };
         Bake sky = { SKY_BAKE }, gi = { INDIRECT_BAKE };
         uint64_t publicationrevision = 0, compatibleprobes = 0, previousdisplayprobes = 0, retainedsource = 0;
+        int lastpreviewupdate = 0;
         enum class FullBake { Idle, Sky, Lightmaps, Probes, Saving };
         FullBake fullstage = FullBake::Idle;
         const char *fullstatus = nullptr;
@@ -1852,6 +1853,7 @@ namespace renderer::lighting::baking
                         return;
                     }
                     probe = sparse = false;
+                    filterpending |= denoiseiterations() != 0;
                     stop(COMPLETE);
                     conoutf("%s", indirect() ? "GI bake complete." : "Sky bake complete. Saving HDR atlas.");
                     return;
@@ -1884,8 +1886,17 @@ namespace renderer::lighting::baking
             Page &page = pages[currentpage];
             Placement &placement = placements[currentpage];
             const uint valid = uint(layout.pages[currentpage].valid);
-            const uint count = min(uint(min(indirect() ? gibakebatchsize : skybakebatchsize, maxbatch)), valid - firsttexel);
             if(!sweepsamples) sweepsamples = indirect() ? gibakesamplesperpass : skybakesamplesperpass;
+            int limit = min(indirect() ? gibakebatchsize : skybakebatchsize, maxbatch);
+            if(indirect())
+            {
+                // Bound the first-bounce light scan per dispatch when a map has many analytic lights.
+                constexpr int lightchecksperbatch = 16*maxbatch;
+                const int64_t checkspertexel = max(int64_t(1), int64_t(lightstorage().staticcount)*sweepsamples);
+                const int lightlimit = max(1, int(lightchecksperbatch/checkspertexel));
+                limit = min(limit, lightlimit);
+            }
+            const uint count = min(uint(limit), valid - firsttexel);
             if(!pending)
             {
                 const uint zero[completionwords] = {};
@@ -2008,10 +2019,10 @@ namespace renderer::lighting::baking
             }
         }
 
-        void Bake::publish()
+        void Bake::publish(bool preview)
         {
-            // Both sides of a tile boundary must display the same completed sweep.
-            if(publicationfailed || !swept) return;
+            // The live view can show partial sweeps. Final publication still requires confirmed completion.
+            if(publicationfailed || (!swept && !preview)) return;
             const GLuint program = updateprograms[PUBLISH];
             if(!program) return;
             swept = false;
@@ -2076,11 +2087,14 @@ namespace renderer::lighting::baking
         {
             if(dirty || sealed) return;
             // Publish accumulated changes and any ready filter results together.
-            const int lastupdate = max(lastpublish, lastfilter);
+            const bool preview = lightmapbakepreview && (fullbakeactive() || bakestate == RUNNING || bakestate == COMPLETE);
+            const int lastupdate = max(max(lastpublish, lastfilter), preview ? lastpreviewupdate : 0);
             if(lastupdate && totalmillis - lastupdate < 1000) return;
-            publish();
+            const uint64_t before = publication;
+            publish(preview && bakestate == RUNNING);
             publishvisible();
             denoise();
+            if(preview && publication != before) lastpreviewupdate = max(1, totalmillis);
             if(!fullbakeactive() && !previousdisplay.empty() && !retainedlightmapmapping().atlas.size && publicationready()) releasepreviousdisplay();
         }
 
@@ -2111,7 +2125,7 @@ namespace renderer::lighting::baking
             if(filterfailed || !lastpublish || (!filterpending && iterations == filteriterations) || !preparefilterprogram()) return;
 
             const LightmapLayout &layout = lightmaplayout();
-            const bool all = sparse || iterations != filteriterations;
+            const bool all = sparse || bakestate == COMPLETE || iterations != filteriterations;
             if(pages.size() != layout.pages.size()) return;
             if(!sparse) for(uint i = 0; i < pages.size(); ++i) if(layout.pages[i].valid && !pages[i].published) return;
 
@@ -2525,6 +2539,7 @@ namespace renderer::lighting::baking
         resetlightmapvisibility(unload);
         if(unload)
         {
+            lastpreviewupdate = 0;
             *savedmap = *persistedpath = 0;
             savedmapcrc = 0;
             retainedsource = 0;
@@ -2552,6 +2567,16 @@ namespace renderer::lighting::baking
         releaseplacement();
     }
 
+    bool lightmaplivepreview()
+    {
+        const auto published = [](const Bake &job)
+        {
+            return job.lastpublish && !job.publicationfailed && !job.dirty && !job.restored && !job.sealed;
+        };
+        const auto baking = [](const Bake &job) { return job.bakestate == RUNNING || job.bakestate == PAUSED; };
+        return lightmapbakepreview && (fullbakeactive() || baking(sky) || baking(gi)) && (published(sky) || published(gi));
+    }
+
     bool lightmapbakepreviewactive()
     {
         // Published atlases remain usable after the bake stops scheduling work.
@@ -2560,7 +2585,7 @@ namespace renderer::lighting::baking
             return !job.previousdisplay.empty() || (!fullbakeactive() && job.lastpublish && !job.publicationfailed &&
                    (lightmapbakepreview || job.restored || job.bakestate == COMPLETE));
         };
-        return available(sky) || available(gi);
+        return lightmaplivepreview() || available(sky) || available(gi);
     }
 
     uint64_t lightmapprobesource()
@@ -2620,9 +2645,9 @@ namespace renderer::lighting::baking
         return bakedtexture(signal, page);
     }
 
-    float lightmapskydisplayintensity()
+    float lightmapskydisplayintensity(bool preview)
     {
-        const float intensity = sky.previousdisplay.empty() ? sky.skyintensity : sky.previousskyintensity;
+        const float intensity = preview || sky.previousdisplay.empty() ? sky.skyintensity : sky.previousskyintensity;
         return intensity >= 0 ? intensity : gibakeskyintensity();
     }
 
@@ -2641,6 +2666,13 @@ namespace renderer::lighting::baking
     GLuint displaybakedtexture(BakeSignal signal, uint page, bool raw)
     {
         return bake(signal).displaytexture(page, raw || lightmapbakeraw);
+    }
+
+    GLuint previewbakedtexture(BakeSignal signal, uint page, bool raw)
+    {
+        const Bake &job = bake(signal);
+        if(job.dirty || job.publicationfailed || page >= job.pages.size() || !job.pages[page].published) return 0;
+        return raw || lightmapbakeraw ? bakedtexture(signal, page) : probebakedtexture(signal, page);
     }
 
     GLuint bakestatstexture(BakeSignal signal, uint page)

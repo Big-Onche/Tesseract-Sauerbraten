@@ -13,8 +13,8 @@ namespace renderer::lighting::baking
     VARF(lightmapsignaldebug, 0, 0, 22, cleanuplightmapdebug());
     VARF(lightmapraydebugsky, 0, 0, 1, invalidatelightmapraydebug());
     VAR(lightmapnearest, 0, 0, 1);
-    FVAR(skybakeintensity, 0.0f, 8.0f, 16.0f);
-    FVAR(gibakeintensity, 0.0f, 16.0f, 16.0f);
+    FVARR(skygiintensity, 0.0f, 8.0f, 16.0f);
+    FVARR(giintensity, 0.0f, 8.0f, 16.0f);
 
     namespace
     {
@@ -73,6 +73,7 @@ namespace renderer::lighting::baking
         };
 
         GLuint bakedvao, bakedvbo;
+        const LightmapLayout *bakedmeshlayout = nullptr;
         size_t bakedvertexbytes;
         std::vector<BakedBatch> bakedbatches;
         std::vector<BakedRegion> bakedregions;
@@ -217,7 +218,7 @@ namespace renderer::lighting::baking
             const LightmapLayout &layout;
             bool baked;
             int display, diagnostic;
-            bool collect, fillmissing;
+            bool collect, fillmissing, livepreview;
             uint page = ~0u;
             uint first = 0, end = 0, last = ~0u;
             uint elementfirst = 0, elementend = 0;
@@ -235,11 +236,15 @@ namespace renderer::lighting::baking
             bool bindpage(uint nextpage, bool streaming = false)
             {
                 if(page == nextpage) return true;
-                const bool working = lightmapworldprobefallback() && &layout == &lightmaplayout();
-                const GLuint sky = display == 2 || display == 3 ?
-                                   (working ? probebakedtexture(SKY_BAKE, nextpage) : displaybakedtexture(SKY_BAKE, nextpage)) : 0;
-                const GLuint gi = display != 2 ?
-                                  (working ? bakedtexture(INDIRECT_BAKE, nextpage) : displaybakedtexture(INDIRECT_BAKE, nextpage, true)) : 0;
+                const bool working = !livepreview && lightmapworldprobefallback() && &layout == &lightmaplayout();
+                const auto texture = [&](BakeSignal signal, bool raw)
+                {
+                    if(livepreview) return previewbakedtexture(signal, nextpage, raw);
+                    if(working) return raw ? bakedtexture(signal, nextpage) : probebakedtexture(signal, nextpage);
+                    return displaybakedtexture(signal, nextpage, raw);
+                };
+                const GLuint sky = display == 2 || display == 3 ? texture(SKY_BAKE, false) : 0;
+                const GLuint gi = display != 2 ? texture(INDIRECT_BAKE, false) : 0;
                 if(!sky && !gi && !diagnostic && !collect) return false;
                 if(streaming) flushpage();
                 const bool synthetic = diagnostic != 0 && diagnostic != 6 && diagnostic != 8 && diagnostic != 13 &&
@@ -250,7 +255,7 @@ namespace renderer::lighting::baking
                 glBindTexture(GL_TEXTURE_2D, gi);
                 if(fillmissing)
                 {
-                    const GLuint rawsky = sky ? (working ? bakedtexture(SKY_BAKE, nextpage) : displaybakedtexture(SKY_BAKE, nextpage, true)) : 0;
+                    const GLuint rawsky = sky ? texture(SKY_BAKE, true) : 0;
                     glActiveTexture_(GL_TEXTURE6);
                     glBindTexture(GL_TEXTURE_2D, rawsky != sky ? rawsky : 0);
                     LOCALPARAMI(bakeRawAvailable, rawsky != sky && rawsky != 0, 0);
@@ -478,9 +483,11 @@ namespace renderer::lighting::baking
 
         void setupbakedmesh(const LightmapLayout &layout)
         {
+            if(bakedmeshlayout && bakedmeshlayout != &layout) cleanuplightmapgeometry();
             if(bakedvao || !bakedregions.empty() || !glGenVertexArrays_) return;
+            bakedmeshlayout = &layout;
             std::vector<BakedVertex> vertices;
-            WorldDebug mesh = { layout, true, 3, 0, false, false };
+            WorldDebug mesh = { layout, true, 3, 0, false, false, false };
             mesh.cache = &vertices;
             while(mesh.first < layout.triangles.size())
             {
@@ -532,11 +539,11 @@ namespace renderer::lighting::baking
             }
         }
 
-        void drawbakedmesh(const LightmapLayout &layout, int display, bool collect, bool fillmissing)
+        void drawbakedmesh(const LightmapLayout &layout, int display, bool collect, bool fillmissing, bool livepreview)
         {
             GLint vao;
             glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
-            WorldDebug draw = { layout, true, display, 0, collect, fillmissing };
+            WorldDebug draw = { layout, true, display, 0, collect, fillmissing, livepreview };
             bool streaming = false;
             BakedBatch pending = {};
             const auto submit = [&]()
@@ -595,7 +602,7 @@ namespace renderer::lighting::baking
         }
 
         void drawworldcharts(const LightmapLayout &layout, bool baked, int display, int diagnostic = 0, bool collect = false,
-                             bool fillmissing = false)
+                             bool fillmissing = false, bool livepreview = false)
         {
             gle::defvertex();
             gle::deftexcoord0(4);
@@ -606,7 +613,7 @@ namespace renderer::lighting::baking
                 gle::defnormal(4);
             }
             gle::begin(GL_TRIANGLES);
-            WorldDebug debug = { layout, baked, display, diagnostic, collect, fillmissing };
+            WorldDebug debug = { layout, baked, display, diagnostic, collect, fillmissing, livepreview };
             while(debug.first < layout.triangles.size())
             {
                 const vtxarray *array = layout.triangles[debug.first].array;
@@ -739,6 +746,7 @@ namespace renderer::lighting::baking
         if(bakedvao) glDeleteVertexArrays_(1, &bakedvao);
         if(bakedvbo) glDeleteBuffers_(1, &bakedvbo);
         bakedvao = bakedvbo = 0;
+        bakedmeshlayout = nullptr;
         bakedvertexbytes = 0;
         bakedregions.clear();
         bakedbatches.clear();
@@ -821,18 +829,22 @@ namespace renderer::lighting::baking
         const bool collect = lightmapvisibilityactive();
         const bool visibilitydebug = collect && lightmapvisibilitydebug != 0;
         const bool fillmissing = lightmapautomaticdisplay() && !lightmapsignaldebug && !visibilitydebug;
-        const bool models = probes::active() && !lightmapworldprobefallback() && !multisampled && inputs.shadowoffset &&
-                            !lightmapsignaldebug && !visibilitydebug && display == 3;
         const bool coverage = lightmapsignaldebug == coverageview;
         const bool working = lightmapbakesignaldebugmode() || collect;
-        const LightmapLayout &layout = working ? lightmaplayout() : displaylightmaplayout();
-        if(!working && lightmapworldprobefallback() && !hasremappedlightmapreceivers()) return 0;
+        const bool livepreview = !working && lightmaplivepreview();
+        const bool models = probes::active() && (livepreview || !lightmapworldprobefallback()) && !multisampled && inputs.shadowoffset &&
+                            !lightmapsignaldebug && !visibilitydebug && display == 3;
+        const LightmapLayout &layout = working || livepreview ? lightmaplayout() : displaylightmaplayout();
+        if(!working && !livepreview && lightmapworldprobefallback() && !hasremappedlightmapreceivers()) return 0;
         if(!depth || (layout.charts.empty() && (!coverage || layout.triangles.empty()))) return 0;
+        const auto texture = [&](BakeSignal signal, uint page, bool raw)
+        {
+            if(livepreview) return previewbakedtexture(signal, page, raw);
+            return working ? bakedtexture(signal, page) : displaybakedtexture(signal, page, raw);
+        };
         bool available = lightmapsignaldebug != 0 || collect;
         for(uint i = 0; i < layout.pages.size() && !available; ++i)
-            available = ((display == 2 || display == 3) &&
-                         (working ? bakedtexture(SKY_BAKE, i) : displaybakedtexture(SKY_BAKE, i))) ||
-                        (display != 2 && (working ? bakedtexture(INDIRECT_BAKE, i) : displaybakedtexture(INDIRECT_BAKE, i, true)));
+            available = ((display == 2 || display == 3) && texture(SKY_BAKE, i, false)) || (display != 2 && texture(INDIRECT_BAKE, i, false));
         if(!available) return 0;
 
         const bool debug = visibilitydebug || lightmapbakesignaldebugmode() != 0;
@@ -925,7 +937,7 @@ namespace renderer::lighting::baking
         glClearColor(clear[0], clear[1], clear[2], clear[3]);
         shader->set();
         LOCALPARAMI(giBakeWorld, display, layout.size, lightmapsignaldebug, lightmapnearest);
-        LOCALPARAMF(giBakeIntensity, lightmapskydisplayintensity()*skybakeintensity, display == 10 ? 1.0f : gibakeintensity);
+        LOCALPARAMF(giBakeIntensity, lightmapskydisplayintensity(livepreview)*skygiintensity, display == 10 ? 1.0f : giintensity);
         LOCALPARAMF(bakeWorldScale, 1.0f/max(worldsize, 1));
         if(multisampled)
         {
@@ -936,8 +948,8 @@ namespace renderer::lighting::baking
             const profiling::Pass pass = collect ? profiling::LIGHTMAP_VISIBLE :
                                          debug ? profiling::LIGHTMAP_DEBUG_GPU : profiling::LIGHTMAP_ATLAS_DRAW;
             profiling::Scope gpu(pass);
-            if(shaded && bakedvao) drawbakedmesh(layout, display, collect, fillmissing);
-            else drawworldcharts(layout, true, display, lightmapsignaldebug, collect, fillmissing);
+            if(shaded && bakedvao) drawbakedmesh(layout, display, collect, fillmissing, livepreview);
+            else drawworldcharts(layout, true, display, lightmapsignaldebug, collect, fillmissing, livepreview);
         }
         if(collect) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
         if(framebufferreport) reportframe(layout, framebufferreport, display);

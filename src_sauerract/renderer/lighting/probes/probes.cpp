@@ -595,7 +595,7 @@ namespace renderer::lighting::probes
     VARP(giprobebatchsize, 1, 65536, batchwidth*batchheight);
     VARP(giprobebakemode, 0, 0, 1);
     VARP(giprobesvisibility, 0, 1, 1);
-    FVARP(giprobesintensity, 0.0f, 1.0f, 16.0f);
+    FVARR(giprobesintensity, 0.0f, 2.0f, 16.0f);
     VAR(giprobesdebug, 0, 0, 9);
 
     namespace
@@ -1204,7 +1204,7 @@ namespace renderer::lighting::probes
         shader->set();
         LOCALPARAMI(probeSettings, retained ? previous.mask : gridmask, retained ? previous.spacing : spacing, giprobesvisibility,
                     giprobesdebug <= 7 ? giprobesdebug : 0);
-        LOCALPARAMF(probeIntensity, giprobesintensity*baking::skybakeintensity, giprobesintensity*baking::gibakeintensity);
+        LOCALPARAMF(probeIntensity, giprobesintensity*baking::giintensity, giprobesintensity*baking::giintensity);
         LOCALPARAM(probeAvatar, avatar);
         LOCALPARAMI(probeReceivers, inputs.shadowoffset != 0, world, atlas);
         const profiling::Scope timer(profiling::PROBE_LOOKUP);
@@ -1235,7 +1235,7 @@ namespace renderer::lighting::probes
             shader->set();
             LOCALPARAMF(probeGlyph, min(4.0f, spacing*0.1f), 5.0f*spacing);
             LOCALPARAMI(probeGlyphSignal, giprobesdebug - 8);
-            LOCALPARAMF(probeGlyphIntensity, giprobesintensity*(giprobesdebug == 8 ? baking::skybakeintensity : baking::gibakeintensity));
+            LOCALPARAMF(probeGlyphIntensity, giprobesintensity*(giprobesdebug == 8 ? baking::giintensity : baking::giintensity));
             glDrawArraysInstanced_(GL_TRIANGLES, 0, 8*4*6, GLsizei(positions.size()));
             if(cull) glEnable(GL_CULL_FACE);
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previous);

@@ -82,15 +82,17 @@ namespace renderer::lighting::baking
 
     extern int skybakedebug, skybakesamples, skybakeadaptive;
     extern int gibakedebug, gibakesamples, gibakeadaptive;
-    extern float skybakeintensity, gibakeintensity;
+    extern float skygiintensity, giintensity;
     void resetlightmapbakes(bool unload);
     bool hassavedlightmaps();
     bool loadsavedlightmaps();
     void pairedbakeoutput();
     GLuint bakedtexture(BakeSignal signal, uint page);
     GLuint probebakedtexture(BakeSignal signal, uint page);
-    float lightmapskydisplayintensity();
+    bool lightmaplivepreview();
+    float lightmapskydisplayintensity(bool preview = false);
     GLuint displaybakedtexture(BakeSignal signal, uint page, bool raw = false);
+    GLuint previewbakedtexture(BakeSignal signal, uint page, bool raw = false);
     GLuint bakestatstexture(BakeSignal signal, uint page);
     GLuint &lightmapbaketexture(BakeSignal signal, uint page);
 }
