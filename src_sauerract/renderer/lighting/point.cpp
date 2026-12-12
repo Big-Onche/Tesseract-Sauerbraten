@@ -11,7 +11,6 @@ namespace renderer
         VARFP(lightingpoint, 0, 1, 1, invalidatelightinghistory(TEMPORAL_DIRECT));
         FVARFP(lightingpointemissionradius, 0, 0, 4096, maplightschanged());
         VAR(lightingpointdebug, 0, 0, 9);
-        VAR(lightinglocaldepth, 0, 1, 1);
         extern int lightingsamples;
 
         bool mappoint(const extentity &light)
@@ -252,7 +251,7 @@ namespace renderer
             if(!gridbuffer) glGenBuffers_(1, &gridbuffer);
             if(!gridbuffer) return false;
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, gridbuffer);
-            const size_t refine = lightinglocaldepth && glDispatchCompute_ && glMemoryBarrier_ && !bounds.empty() &&
+            const size_t refine = glDispatchCompute_ && glMemoryBarrier_ && !bounds.empty() &&
                                   !(editmode && fullbright) ? end : 0;
             if(samplewidth && sampleheight && glMemoryBarrier_)
             {
@@ -307,7 +306,7 @@ namespace renderer
 
         bool refinelocalgrid(const LightStorage &storage, int samples)
         {
-            if(!storage.refinedgridbase || !lightinglocaldepth) return false;
+            if(!storage.refinedgridbase) return false;
             const GLuint program = localdepthprogram(samples != 0);
             if(!program) return false;
 

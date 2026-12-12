@@ -15,9 +15,7 @@ namespace renderer
 {
     namespace lighting
     {
-        VAR(lightinghistorytiles, 0, 1, 1);
         VAR(lightinghistoryprofile, 0, 0, 1);
-        VAR(lightingfiltertraffic, 0, 1, 2);
 
         namespace
         {
@@ -38,14 +36,15 @@ namespace renderer
                 glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             }
 
-            struct ScopedFilterTexture
+            struct FilterGuideBinding
             {
-                int unit;
+                static constexpr int unit = 13;
+                const bool bound;
                 GLint texture = 0, sampler = 0;
 
-                ScopedFilterTexture(int unit, GLuint name) : unit(name ? unit : -1)
+                explicit FilterGuideBinding(GLuint name) : bound(name != 0)
                 {
-                    if(!name) return;
+                    if(!bound) return;
                     glActiveTexture_(GL_TEXTURE0 + unit);
                     glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &texture);
                     glGetIntegeri_v_(GL_SAMPLER_BINDING, unit, &sampler);
@@ -54,9 +53,9 @@ namespace renderer
                     glActiveTexture_(GL_TEXTURE0);
                 }
 
-                ~ScopedFilterTexture()
+                ~FilterGuideBinding()
                 {
-                    if(unit < 0) return;
+                    if(!bound) return;
                     glActiveTexture_(GL_TEXTURE0 + unit);
                     glBindTexture(GL_TEXTURE_RECTANGLE, texture);
                     glBindSampler_(unit, sampler);
@@ -66,14 +65,13 @@ namespace renderer
 
             struct FilterGuide
             {
-                GLuint texture = 0, fbo = 0, threshold = 0;
-                bool failed = false, thresholdfailed = false;
+                GLuint texture = 0, fbo = 0;
+                bool failed = false;
 
                 void cleanup()
                 {
                     if(fbo) glDeleteFramebuffers_(1, &fbo);
                     if(texture) glDeleteTextures(1, &texture);
-                    if(threshold) glDeleteTextures(1, &threshold);
                     *this = {};
                 }
 
@@ -102,42 +100,7 @@ namespace renderer
                     }
                     return ready;
                 }
-
-                bool attachthreshold(int width, int height)
-                {
-                    if(thresholdfailed) return false;
-                    if(!threshold)
-                    {
-                        GLint previous = 0;
-                        glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &previous);
-                        glGenTextures(1, &threshold);
-                        allocaterectangle(threshold, GL_R32F, GL_RED, width, height);
-                        glBindTexture(GL_TEXTURE_RECTANGLE, GLuint(previous));
-                    }
-                    glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_RECTANGLE, threshold, 0);
-                    glDrawBuffers_(3, attachments);
-                    if(threshold && glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return true;
-                    detachthreshold();
-                    thresholdfailed = true;
-                    return false;
-                }
-
-                void detachthreshold()
-                {
-                    glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_RECTANGLE, 0, 0);
-                    glDrawBuffers_(2, attachments);
-                }
-
-                void releasethreshold()
-                {
-                    if(threshold) glDeleteTextures(1, &threshold);
-                    threshold = 0;
-                    thresholdfailed = false;
-                }
             };
-
-            GLuint spatialtileprogram;
-            bool spatialtileattempted;
 
             bool fullfilterviewport(int width, int height)
             {
@@ -157,49 +120,6 @@ namespace renderer
                 return shader != nullshader ? shader : nullptr;
             }
 
-            GLuint loadspatialtileprogram()
-            {
-                if(spatialtileattempted) return spatialtileprogram;
-                spatialtileattempted = true;
-                char *source = executestr("physicallightspatialtilesource");
-                if(source && *source)
-                {
-                    const char *sources[] = { "#version 430\n", source };
-                    spatialtileprogram = compilecomputeprogram("Physical spatial stride 2", sources, 2);
-                }
-                delete[] source;
-                return spatialtileprogram;
-            }
-
-            bool filterspatialtile(GLuint program, GLuint threshold, GLuint radiance, GLuint variance, int width, int height,
-                                   const matrix4 &projection, float time)
-            {
-                const ScopedFilterTexture thresholdbinding(14, threshold);
-                constexpr GLenum imageparams[] = { GL_IMAGE_BINDING_NAME, GL_IMAGE_BINDING_LEVEL, GL_IMAGE_BINDING_LAYERED,
-                                                   GL_IMAGE_BINDING_LAYER, GL_IMAGE_BINDING_ACCESS, GL_IMAGE_BINDING_FORMAT };
-                GLint previous = 0, images[2][6];
-                glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
-                loopi(2) loopj(6) glGetIntegeri_v_(imageparams[j], i, &images[i][j]);
-                glBindImageTexture_(0, radiance, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32F);
-                glBindImageTexture_(1, variance, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
-                glUseProgram_(program);
-                glUniform1f_(glGetUniformLocation_(program, "physicalSpatialTime"), time);
-                glUniform2f_(glGetUniformLocation_(program, "physicalVarianceClip"), nearplane, float(farplane));
-                glUniform4f_(glGetUniformLocation_(program, "physicalVarianceProjection"), projection.c.z, projection.d.z,
-                             projection.c.w, projection.d.w);
-                const bool ready = glGetError() == GL_NO_ERROR;
-                if(ready) glDispatchCompute_((width + 7)/8, (height + 7)/8, 1);
-                const bool dispatched = ready && glGetError() == GL_NO_ERROR;
-                if(dispatched) glMemoryBarrier_(GL_TEXTURE_FETCH_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-                loopi(2)
-                {
-                    const GLint *image = images[i];
-                    if(image[0]) glBindImageTexture_(i, image[0], image[1], image[2], image[3], image[4], image[5]);
-                    else glBindImageTexture_(i, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
-                }
-                glUseProgram_(GLuint(previous));
-                return dispatched;
-            }
             struct TemporalView
             {
                 matrix4 projection, unjittered, rotation, viewprojection, world;
@@ -316,7 +236,7 @@ namespace renderer
 
             void appendshadowtiles(ChangePacket &packet)
             {
-                if(!lightinghistorytiles || !packet.direct || packet.sunend == int(packet.regions.size())) return;
+                if(!packet.direct) return;
                 const LightStorage storage = lightstorage();
                 const int columns = storage.gridwidth, rows = (viewh + LOCAL_LIGHT_TILE_SIZE - 1)/LOCAL_LIGHT_TILE_SIZE;
                 if(columns <= 0 || rows <= 0) return;
@@ -418,7 +338,7 @@ namespace renderer
                 bool bind(const std::vector<vec4> &changes, int sunend, bool direct, bool delta)
                 {
                     if(changes.empty()) return true;
-                    direct = direct && lightinghistorytiles && sunend < int(changes.size());
+                    direct = direct && sunend < int(changes.size());
                     delta = direct && delta;
                     const size_t bytes = changes.size()*sizeof(vec4);
                     glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &generic);
@@ -768,7 +688,7 @@ namespace renderer
                     }
                 };
 
-                void filterspatial(Shader &program, Shader *prepared, Shader *threshold, GLuint tile, GLuint geometry, int statistics,
+                void filterspatial(Shader &program, Shader *prepared, GLuint geometry, int statistics,
                                    int signal, int iterations, SpatialOutput &output)
                 {
                     const SpatialBuffers &buffers = spatialbuffers[signal];
@@ -784,7 +704,6 @@ namespace renderer
                     const float time = totalmillis*0.001f;
                     const Shader *bound = nullptr;
                     int source = 0;
-                    bool thresholdready = false;
                     loopi(iterations)
                     {
                         const int target = source ^ 1;
@@ -796,15 +715,7 @@ namespace renderer
                         glActiveTexture_(GL_TEXTURE0);
                         const auto pass = signal == 0 ? profiling::PHYSICAL_DIRECT_SPATIAL_1 : profiling::PHYSICAL_SKY_SPATIAL_1;
                         profiling::Scope timer(profiling::Pass(pass + i));
-                        if(i == 1 && thresholdready &&
-                           filterspatialtile(tile, filterguide.threshold, buffers.radiance[target], buffers.variance[target],
-                                             width, height, currentview.projection, time))
-                        {
-                            source = target;
-                            continue;
-                        }
-                        if(!i && iterations > 1 && threshold && tile) thresholdready = filterguide.attachthreshold(width, height);
-                        Shader &active = !i && thresholdready ? *threshold : i < 2 && prepared ? *prepared : program;
+                        Shader &active = i < 2 && prepared ? *prepared : program;
                         if(bound != &active)
                         {
                             active.set();
@@ -815,7 +726,6 @@ namespace renderer
                         }
                         LOCALPARAMI(physicalSpatialStep, 1 << i, !i && signal == 1 && statistics == TEMPORAL_ALL ? 1 : 0);
                         screenquad();
-                        if(!i && thresholdready) filterguide.detachthreshold();
                         source = target;
                     }
                     loopi(3)
@@ -912,15 +822,9 @@ namespace renderer
             previousstaticcasters.clear();
         }
 
-        void cleanuptemporal(bool releaseprogram)
+        void cleanuptemporal()
         {
             for(TemporalBuffers &buffers : histories) buffers.cleanup();
-            if(releaseprogram)
-            {
-                if(spatialtileprogram) glDeleteProgram_(spatialtileprogram);
-                spatialtileprogram = 0;
-                spatialtileattempted = false;
-            }
             for(ChangePacket &packet : changepackets) if(packet.buffer) glDeleteBuffers_(1, &packet.buffer);
             changepackets.clear();
             changewords.clear();
@@ -1060,13 +964,13 @@ namespace renderer
             return (lightingspatial ? TEMPORAL_DIRECT : 0) | (skylightingspatial && lightingsky && skyactive() ? TEMPORAL_SKY : 0);
         }
 
-        Shader *loadspatialshader(const DirectLayout &layout, bool prepared, bool threshold)
+        Shader *loadspatialshader(const DirectLayout &layout, bool prepared)
         {
             const int multisample = layout.mode != SINGLE;
-            defformatstring(name, "physicallighting_spatial_%d_%d_%d", multisample, int(prepared), int(threshold));
+            defformatstring(name, "physicallighting_spatial_%d_%d", multisample, int(prepared));
             const char *command = "exec sauerract/config/glsl/lighting/variance.cfg; exec sauerract/config/glsl/lighting/spatial.cfg; "
-                                  "physicallightspatialshader %s %d %d %d";
-            Shader *shader = generateshader(name, command, name, multisample, int(prepared), int(threshold));
+                                  "physicallightspatialshader %s %d %d";
+            Shader *shader = generateshader(name, command, name, multisample, int(prepared));
             return shader != nullshader ? shader : nullptr;
         }
 
@@ -1387,9 +1291,9 @@ namespace renderer
                 }
             }
 
-            GLuint preparedguide = 0, tileprogram = 0;
-            Shader *preparedspatial = nullptr, *thresholdspatial = nullptr;
-            if(!seeds || !lightingfiltertraffic) filterguide.cleanup();
+            GLuint preparedguide = 0;
+            Shader *preparedspatial = nullptr;
+            if(!seeds) filterguide.cleanup();
             else if(hwtexunits >= 14 && fullfilterviewport(width, height))
             {
                 const DirectLayout filterlayout = { samples ? RESOLVE : SINGLE, gdepthformat, usepacknorm() };
@@ -1409,19 +1313,10 @@ namespace renderer
                     glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, variancefbo);
                     preparedguide = filterguide.texture;
                     variance = guidevariance;
-                    const bool secondstep = ((seeds & TEMPORAL_DIRECT) && lightingspatialiterations > 1) ||
-                                            ((seeds & TEMPORAL_SKY) && skylightingspatialiterations > 1);
-                    if(lightingfiltertraffic >= 2 && secondstep && hwtexunits >= 15 && glDispatchCompute_ && glBindImageTexture_ &&
-                       glMemoryBarrier_)
-                    {
-                        thresholdspatial = loadspatialshader(filterlayout, true, true);
-                        if(thresholdspatial) tileprogram = loadspatialtileprogram();
-                    }
                 }
                 else preparedspatial = nullptr;
             }
-            if(!tileprogram) filterguide.releasethreshold();
-            const ScopedFilterTexture guidebinding(13, preparedguide);
+            const FilterGuideBinding guidebinding(preparedguide);
 
             if(variancesignals)
             {
@@ -1441,11 +1336,9 @@ namespace renderer
 
             filtered.inputstatistics = variancesignals;
             if(seeds & TEMPORAL_DIRECT)
-                filterspatial(*spatial, preparedspatial, thresholdspatial, tileprogram, history[GEOMETRY_HISTORY][side], variancesignals,
-                              0, lightingspatialiterations, filtered);
+                filterspatial(*spatial, preparedspatial, history[GEOMETRY_HISTORY][side], variancesignals, 0, lightingspatialiterations, filtered);
             if(seeds & TEMPORAL_SKY)
-                filterspatial(*spatial, preparedspatial, thresholdspatial, tileprogram, history[GEOMETRY_HISTORY][side], variancesignals,
-                              1, skylightingspatialiterations, filtered);
+                filterspatial(*spatial, preparedspatial, history[GEOMETRY_HISTORY][side], variancesignals, 1, skylightingspatialiterations, filtered);
             glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, previousfbo);
             const TemporalOutput output =
             {

@@ -254,7 +254,7 @@ namespace renderer
                 }
             }
             else cleanupsignals();
-            if(!temporalshader) cleanuptemporal(false);
+            if(!temporalshader) cleanuptemporal();
 
             if(initializationstart)
             {
