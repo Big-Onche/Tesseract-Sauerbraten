@@ -87,10 +87,10 @@ namespace renderer::lighting::probes
             }
         };
 
-        enum State { IDLE, RUNNING, PAUSED, FINALIZING, COMPLETE };
+        enum State { IDLE, RUNNING, PAUSED, FINALIZING, READY, COMPLETE };
         State state = IDLE;
         uint64_t source = 0;
-        bool frameactive = false, savepending = false;
+        bool frameactive = false, savepending = false, stagedbake = false, dirty = false;
         vec avatar(0);
         std::vector<Probe> debugpositions;
         int bounces = 0, roulette = 0, bakemode = 0;
@@ -98,14 +98,16 @@ namespace renderer::lighting::probes
         size_t atlasbytes = 0, trianglebytes = 0, chartbytes = 0;
         GLuint grid = 0, volume = 0, history = 0, triangles = 0, charts = 0, atlases = 0, framebuffer = 0, raster = 0;
         GLuint samplesignal = 0, sampleframebuffer = 0;
-        GLsync completion = nullptr;
+        GLsync completion = nullptr, sweepprogress = nullptr;
         PFNGLFENCESYNCPROC fencesync = nullptr;
         PFNGLCLIENTWAITSYNCPROC pollsync = nullptr;
         PFNGLDELETESYNCPROC deletesync = nullptr;
         int signalwidth = 0, signalheight = 0, signalcount = 0;
         constexpr uint cacheversion = 2;
         constexpr size_t cacheheadersize = 40, cacherecordsize = 172, cachefootersize = 8;
-        int testedcells = 0;
+        int testedcells = 0, started = 0, confirmed = 0, confirmingsweep = 0;
+        uint validprobes = 0;
+        const char *failure = nullptr;
         const char *status = "idle";
         std::vector<Cell> cells;
         std::vector<Probe> positions;
@@ -181,7 +183,8 @@ namespace renderer::lighting::probes
             GLuint grid = 0, volume = 0;
             ProbeTextures textures;
             int mask = 0, spacing = 0, target = 0, mode = 0, testedcells = 0;
-            bool savepending = false;
+            bool savepending = false, dirty = false;
+            uint valid = 0;
             std::vector<Cell> cells;
             std::vector<Probe> positions;
 
@@ -210,7 +213,9 @@ namespace renderer::lighting::probes
         {
             releasebake();
             if(completion) deletesync(completion);
+            if(sweepprogress) deletesync(sweepprogress);
             completion = nullptr;
+            sweepprogress = nullptr;
             const GLuint buffers[] = { grid, volume };
             if(grid || volume) glDeleteBuffers_(2, buffers);
             displaytextures.cleanup();
@@ -223,8 +228,11 @@ namespace renderer::lighting::probes
             samplesignal = sampleframebuffer = 0;
             signalwidth = signalheight = signalcount = 0;
             frameactive = savepending = false;
+            dirty = false;
+            validprobes = 0;
             source = 0;
             testedcells = offset = samples = gridmask = 0;
+            confirmed = confirmingsweep = 0;
         }
 
         void requestscene()
@@ -254,6 +262,8 @@ namespace renderer::lighting::probes
             previous.mode = bakemode;
             previous.testedcells = testedcells;
             previous.savepending = savepending;
+            previous.dirty = dirty;
+            previous.valid = validprobes;
             previous.cells.swap(cells);
             previous.positions.swap(positions);
             grid = volume = 0;
@@ -261,6 +271,9 @@ namespace renderer::lighting::probes
 
         void abandonbake(const char *reason)
         {
+            const bool wasactive = frameactive;
+            failure = reason;
+            stagedbake = false;
             releasevolume();
             if(previous.volume && previous.source == baking::lightmapdisplayprobesource())
             {
@@ -275,9 +288,12 @@ namespace renderer::lighting::probes
                 bakemode = previous.mode;
                 testedcells = previous.testedcells;
                 savepending = previous.savepending;
+                dirty = previous.dirty;
+                validprobes = previous.valid;
                 cells.swap(previous.cells);
                 positions.swap(previous.positions);
                 previous.grid = previous.volume = 0;
+                frameactive = wasactive;
             }
             previous.cleanup();
             transition(volume ? COMPLETE : IDLE, reason);
@@ -574,9 +590,9 @@ namespace renderer::lighting::probes
     }
 
     VARFP(giprobes, 0, 1, 1, { if(!giprobes) frameactive = false; });
-    VARP(giprobesspacing, 8, 64, 256);
+    VARP(giprobesspacing, 8, 32, 256);
     VARP(giprobesamples, 16, 256, 4096);
-    VARP(giprobebatchsize, 1, 128, batchwidth*batchheight);
+    VARP(giprobebatchsize, 1, 65536, batchwidth*batchheight);
     VARP(giprobebakemode, 0, 0, 1);
     VARP(giprobesvisibility, 0, 1, 1);
     FVARP(giprobesintensity, 0.0f, 1.0f, 16.0f);
@@ -604,7 +620,7 @@ namespace renderer::lighting::probes
 
         bool readprobes(std::vector<Probe> &probes)
         {
-            if(state != COMPLETE || !volume || !glGetBufferSubData_) return false;
+            if((state != COMPLETE && state != READY) || !volume || !glGetBufferSubData_) return false;
             GLint previous;
             glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previous);
             glBindBuffer_(GL_COPY_READ_BUFFER, volume);
@@ -636,6 +652,24 @@ namespace renderer::lighting::probes
             return hash;
         }
 
+        bool writecache(stream &file, uint64_t key, const std::vector<Probe> &records)
+        {
+            bool ok = file.write("SAPROBES", 8) == 8 && file.putlil(cacheversion) && file.putlil(baking::lightmapsidecarcrc()) &&
+                      file.putlil(uint(key)) && file.putlil(uint(key >> 32)) && file.putlil(uint(spacing)) &&
+                      file.putlil(uint(target)) && file.putlil(uint(bakemode)) && file.putlil(uint(records.size()));
+            for(size_t i = 0; i < records.size() && ok; ++i)
+            {
+                const Cell &cell = cells[i];
+                const Probe &probe = records[i];
+                ok = file.putlil(cell.x) && file.putlil(cell.y) && file.putlil(cell.z);
+                for(float value : probe.position.v) ok = ok && file.putlil(value);
+                for(uint value : probe.coefficients) ok = ok && file.putlil(value);
+                for(uint value : probe.visibility) ok = ok && file.putlil(value);
+            }
+            const uint64_t checksum = probecachechecksum(cells, records);
+            return ok && file.putlil(uint(checksum)) && file.putlil(uint(checksum >> 32));
+        }
+
         bool savecache()
         {
             string name, temporary;
@@ -646,20 +680,7 @@ namespace renderer::lighting::probes
             formatstring(temporary, "%s.%llu.tmp", name, (unsigned long long)SDL_GetPerformanceCounter());
             std::unique_ptr<stream> file(openfile(temporary, "wb"));
             if(!file) return false;
-            bool ok = file->write("SAPROBES", 8) == 8 && file->putlil(cacheversion) && file->putlil(baking::lightmapsidecarcrc()) &&
-                      file->putlil(uint(key)) && file->putlil(uint(key >> 32)) && file->putlil(uint(spacing)) &&
-                      file->putlil(uint(target)) && file->putlil(uint(bakemode)) && file->putlil(uint(records.size()));
-            for(size_t i = 0; i < records.size() && ok; ++i)
-            {
-                const Cell &cell = cells[i];
-                const Probe &probe = records[i];
-                ok = file->putlil(cell.x) && file->putlil(cell.y) && file->putlil(cell.z);
-                for(float value : probe.position.v) ok = ok && file->putlil(value);
-                for(uint value : probe.coefficients) ok = ok && file->putlil(value);
-                for(uint value : probe.visibility) ok = ok && file->putlil(value);
-            }
-            const uint64_t checksum = probecachechecksum(cells, records);
-            ok = ok && file->putlil(uint(checksum)) && file->putlil(uint(checksum >> 32)) && file->flush();
+            bool ok = writecache(*file, key, records) && file->flush();
             file.reset();
             string src, dst;
             copystring(src, findfile(temporary, "wb"));
@@ -676,14 +697,10 @@ namespace renderer::lighting::probes
             return ok;
         }
 
-        bool loadcache()
+        bool readcache(stream *file, stream::offset bytes)
         {
             const uint64_t current = baking::lightmapdisplayprobesource();
-            string name;
-            if(!current || !baking::bakedlightmapsupported() ||
-               !baking::lightmapsidecarpath(name, "probes")) return false;
-            std::unique_ptr<stream> file(openfile(name, "rb"));
-            if(!file) return false;
+            if(!current || !baking::bakedlightmapsupported()) return false;
             char magic[8];
             if(file->read(magic, sizeof(magic)) != sizeof(magic) || memcmp(magic, "SAPROBES", 8) ||
                file->getlil<uint>() != cacheversion || !file->getlil<uint>()) return false;
@@ -692,13 +709,13 @@ namespace renderer::lighting::probes
             const uint count = file->getlil<uint>();
             if(!count || count > maxprobes || cachedspacing < 8 || cachedspacing > 256 || mode > 1 ||
                cachedsamples < 16 || cachedsamples > 4096 ||
-               file->size() != stream::offset(cacheheadersize + count*cacherecordsize + cachefootersize) ||
+               bytes != stream::offset(cacheheadersize + count*cacherecordsize + cachefootersize) ||
                (low | (high << 32)) == 0 || (low | (high << 32)) != baking::lightmapcachekey()) return false;
 
             std::vector<Cell> loadedcells(count);
             std::vector<Probe> loadedprobes(count);
             std::unordered_set<Cell, CellHash, CellEqual> unique;
-            bool anyvalid = false;
+            uint valid = 0;
             loopi(count)
             {
                 Cell &cell = loadedcells[i];
@@ -712,7 +729,7 @@ namespace renderer::lighting::probes
                 }
                 for(uint &value : probe.coefficients) value = file->getlil<uint>();
                 for(uint &value : probe.visibility) value = file->getlil<uint>();
-                anyvalid |= probe.position.w > 0;
+                valid += probe.position.w > 0;
                 const vec position(probe.position.x, probe.position.y, probe.position.z);
                 if(!insideworld(position) || (probe.position.w != 1 && probe.position.w != -1) ||
                    !same(cell, { int(position.x/cachedspacing), int(position.y/cachedspacing), int(position.z/cachedspacing), 0 }) ||
@@ -720,7 +737,7 @@ namespace renderer::lighting::probes
             }
 
             const uint64_t checksumlo = file->getlil<uint>(), checksumhi = file->getlil<uint>();
-            if(!anyvalid || (checksumlo | (checksumhi << 32)) != probecachechecksum(loadedcells, loadedprobes)) return false;
+            if(!valid || (checksumlo | (checksumhi << 32)) != probecachechecksum(loadedcells, loadedprobes)) return false;
             GLuint newgrid = 0, newvolume = 0;
             int newmask;
             if(!uploadvolume(loadedcells, loadedprobes, newgrid, newvolume, newmask, false))
@@ -750,8 +767,18 @@ namespace renderer::lighting::probes
             samples = target = cachedsamples;
             testedcells = count;
             source = current;
+            validprobes = valid;
+            dirty = baking::lightmapdisplaydirty();
             transition(COMPLETE, "loaded");
             return true;
+        }
+
+        bool loadcache()
+        {
+            string name;
+            if(!baking::lightmapsidecarpath(name, "probes")) return false;
+            std::unique_ptr<stream> file(openfile(name, "rb"));
+            return file && readcache(file.get(), file->size());
         }
 
         const ProbeTextures &probeframeviews()
@@ -774,12 +801,106 @@ namespace renderer::lighting::probes
     {
         previous.cleanup();
         releasevolume();
+        failure = nullptr;
+        stagedbake = false;
         transition(IDLE, "idle");
     }
 
     void layoutchanged()
     {
-        if(state != COMPLETE && state != IDLE) abandonbake("scene changed");
+        if(bakerunning()) abandonbake("scene changed");
+    }
+
+    void markdirty()
+    {
+        dirty |= state == COMPLETE && volume;
+        previous.dirty |= previous.volume != 0;
+    }
+
+    bool bakerunning()
+    {
+        return state == RUNNING || state == PAUSED || state == FINALIZING || state == READY;
+    }
+
+    void startbake(bool staged)
+    {
+        if(bakerunning()) return;
+        const bool wasactive = frameactive;
+        retainpublished();
+        releasevolume();
+        frameactive = wasactive && previous.volume;
+        failure = nullptr;
+        stagedbake = staged;
+        started = totalmillis;
+        transition(RUNNING, "running");
+    }
+
+    bool bakeready()
+    {
+        return state == READY;
+    }
+
+    const char *bakeerror()
+    {
+        return failure;
+    }
+
+    void cancelbake()
+    {
+        if(bakerunning()) abandonbake("cancelled");
+    }
+
+    void publishbake()
+    {
+        if(state != READY) return;
+        previous.cleanup();
+        stagedbake = false;
+        transition(COMPLETE, "complete");
+        beginview();
+    }
+
+    bool canwritebake(unsigned long long revision)
+    {
+        return (state == COMPLETE || state == READY) && volume && source == revision;
+    }
+
+    unsigned int writebake(stream &file, unsigned long long revision, unsigned long long key)
+    {
+        std::vector<Probe> records;
+        if(!canwritebake(revision) || !readprobes(records) || !writecache(file, key, records)) return 0;
+        return uint(cacheheadersize + records.size()*cacherecordsize + cachefootersize);
+    }
+
+    bool loadembeddedbake(stream &file, unsigned int bytes)
+    {
+        if(!readcache(&file, bytes)) return false;
+        conoutf("Loaded %u baked probes from the paired lighting file.", uint(positions.size()));
+        return true;
+    }
+
+    const char *hudstatus(char *line, int length, bool waiting)
+    {
+        const uint64_t display = baking::lightmapdisplayprobesource();
+        const bool current = state == COMPLETE && volume && source == display;
+        const bool retained = previous.volume && previous.source == display;
+        const char *usingprevious = current || retained ? " (using previous bake)" : "";
+        if(waiting) nformatstring(line, length, "Probes  |  Waiting%s", usingprevious);
+        else if(state == READY)
+            nformatstring(line, length, "Probes  |  Ready to save (%u/%u usable)%s", validprobes, uint(positions.size()), usingprevious);
+        else if(state == FINALIZING)
+            nformatstring(line, length, "Probes  |  Finishing GPU work  |  %u probes%s", uint(positions.size()), usingprevious);
+        else if(state == RUNNING || state == PAUSED)
+        {
+            if(positions.empty()) nformatstring(line, length, "Probes  |  %s%s", state == PAUSED ? "Paused" : "Waiting", usingprevious);
+            else nformatstring(line, length, "Probes  |  %s  |  %u pending  |  %d/%d samples confirmed per probe  |  %ds%s",
+                               state == PAUSED ? "Paused" : "Baking", uint(positions.size()), confirmed, target,
+                               max(0, totalmillis - started)/1000, usingprevious);
+        }
+        else if(current)
+            nformatstring(line, length, "Probes  |  %s (%u/%u usable)%s", dirty ? "Dirty" : "Baked", validprobes, uint(positions.size()),
+                          dirty ? " (using previous bake)" : "");
+        else copystring(line, "Probes  |  Not baked", length);
+        return !waiting && (state == RUNNING || state == PAUSED) && strcmp(status, "running") ? status : nullptr;
     }
 
     bool active()
@@ -794,6 +915,7 @@ namespace renderer::lighting::probes
 
     bool loadsavedprobes()
     {
+        if(state == COMPLETE && volume && source == baking::lightmapdisplayprobesource()) return true;
         if(!loadcache()) return false;
         conoutf("Loaded %u baked probes from the map sidecar.", uint(positions.size()));
         return true;
@@ -818,7 +940,7 @@ namespace renderer::lighting::probes
         return state == RUNNING && baking::lightmapprobesource() && baking::lightmapprobeinputsready();
     }
 
-    void update(bool lightsready)
+    void update(bool lightsready, bool requestedlights)
     {
         if(state == IDLE || drawtex) return;
         const uint64_t current = state == COMPLETE ? baking::lightmapdisplayprobesource() : baking::lightmapprobesource();
@@ -826,8 +948,22 @@ namespace renderer::lighting::probes
         if(state == COMPLETE && savepending && baking::lightmapcachekey())
         {
             savepending = false;
-            if(savecache()) conoutf("Saved baked probes beside the map's GI lightmaps.");
+            if(savecache())
+            {
+                if(!dirty) baking::refreshpairedprobeoutput();
+                conoutf("Saved baked probes beside the map's GI lightmaps.");
+            }
             else conoutf(CON_ERROR, "Could not save baked probes. Use saveprobes to retry.");
+        }
+        if(sweepprogress)
+        {
+            const GLenum ready = pollsync(sweepprogress, 0, 0);
+            if(ready != GL_TIMEOUT_EXPIRED)
+            {
+                if(ready != GL_WAIT_FAILED) confirmed = confirmingsweep;
+                deletesync(sweepprogress);
+                sweepprogress = nullptr;
+            }
         }
         if(state == FINALIZING)
         {
@@ -835,6 +971,8 @@ namespace renderer::lighting::probes
             if(ready == GL_TIMEOUT_EXPIRED) return;
             deletesync(completion);
             completion = nullptr;
+            if(sweepprogress) deletesync(sweepprogress);
+            sweepprogress = nullptr;
             releasebake();
             uint valid = 0;
             if(ready != GL_WAIT_FAILED)
@@ -852,26 +990,36 @@ namespace renderer::lighting::probes
                 return;
             }
             displaytextures.attach(grid, volume, gridmask + 1, int(positions.size()));
-            previous.cleanup();
-            transition(COMPLETE, "complete");
-            savepending = true;
+            if(!displaytextures.names[0] && !probessbosupported())
+            {
+                abandonbake("could not allocate the probe sampling textures");
+                return;
+            }
+            validprobes = valid;
+            transition(READY, "complete");
+            if(!stagedbake)
+            {
+                publishbake();
+                savepending = true;
+            }
             conoutf("Baked %u probes at %d samples per probe (%u valid).", uint(positions.size()), target, valid);
             return;
         }
         if(state != RUNNING) return;
         if(!current || (!source && !baking::lightmapprobeinputsready()))
         {
-            status = "waiting for completed bakegi and bakesky lightmaps";
+            status = "waiting for completed sky and GI lightmaps";
             return;
         }
         if(glslversion < 430 || maxdrawbufs < 5 || !hasAFBO || !hasTF || !glGetBufferSubData_)
         {
-            transition(PAUSED, "requires OpenGL 4.3 and the receiver G-buffer");
+            abandonbake("requires OpenGL 4.3 and the receiver G-buffer");
             return;
         }
         if(!lightsready)
         {
-            status = "waiting for bake light storage";
+            if(stagedbake && requestedlights) abandonbake("could not prepare bake light storage");
+            else status = "waiting for bake light storage";
             return;
         }
         if(!source)
@@ -883,7 +1031,12 @@ namespace renderer::lighting::probes
                 return;
             }
         }
-        if(const char *reason = gi::renderprobebaketrace(bakemode == 0, lightstorage())) status = reason;
+        bool pending;
+        if(const char *reason = gi::renderprobebaketrace(bakemode == 0, lightstorage(), pending))
+        {
+            if(stagedbake && !pending) abandonbake(reason);
+            else status = reason;
+        }
         else if(state == RUNNING) status = "running";
     }
 
@@ -926,10 +1079,19 @@ namespace renderer::lighting::probes
         if(offset < int(positions.size())) return;
         offset = 0;
         samples += perprobe;
-        if(samples < target) return;
+        if(samples < target)
+        {
+            if(!sweepprogress)
+            {
+                sweepprogress = fencesync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                confirmingsweep = samples;
+            }
+            return;
+        }
         glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
         completion = fencesync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        transition(completion ? FINALIZING : IDLE, completion ? "finishing GPU work" : "could not confirm the finished bake");
+        if(completion) transition(FINALIZING, "finishing GPU work");
+        else abandonbake("could not confirm the finished bake");
     }
 
     unsigned int rendersignal(const OpaqueInputs &inputs, int samples, bool world, GLuint atlas)
@@ -1131,14 +1293,13 @@ namespace renderer::lighting::probes
 
     ICOMMAND(bakeprobes, "", (),
     {
-        retainpublished();
-        releasevolume();
-        transition(RUNNING, "running");
+        if(baking::fullbakeactive() || bakerunning()) conoutf("A lighting bake is already in progress.");
+        else startbake(false);
     });
     ICOMMAND(pauseprobebake, "", (), { if(state == RUNNING) transition(PAUSED, "paused"); });
     ICOMMAND(resumeprobebake, "", (), { if(state == PAUSED) transition(RUNNING, "running"); });
-    ICOMMAND(cancelprobebake, "", (), { if(state == RUNNING || state == PAUSED || state == FINALIZING) abandonbake("cancelled"); });
-    ICOMMAND(clearprobes, "", (), cleanup());
+    ICOMMAND(cancelprobebake, "", (), cancelbake());
+    ICOMMAND(clearprobes, "", (), { if(!baking::fullbakeactive()) cleanup(); });
     ICOMMAND(saveprobes, "", (),
     {
         if(!baking::lightmapsidecarcrc()) conoutf("Save the map before writing its probe sidecar.");
@@ -1149,7 +1310,11 @@ namespace renderer::lighting::probes
             if(!baking::lightmapcachekey()) conoutf("Probe save queued until the paired lightmaps are saved.");
         }
     });
-    ICOMMAND(loadprobes, "", (), conoutf(loadcache() ? "Loaded baked probes." : "No compatible probe cache for the current lightmaps."));
+    ICOMMAND(loadprobes, "", (),
+    {
+        if(!baking::fullbakeactive() && !bakerunning())
+            conoutf(loadcache() ? "Loaded baked probes." : "No compatible probe cache for the current lightmaps.");
+    });
     ICOMMAND(probebakestatus, "", (),
     {
         conoutf("Probes %s: %u allocated, %d octree cells considered, spacing %d, %d/%d samples per sweep, %d probes in current sweep",

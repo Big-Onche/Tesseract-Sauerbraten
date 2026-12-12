@@ -376,9 +376,8 @@ namespace renderer::lighting::baking
         loadqueued = true;
     }
 
-    void updatelightmaps()
+    void loadqueuedmaplighting()
     {
-        if(mainmenu || !worldroot || hwtexsize < 64) return;
         const bool restore = loadqueued && hassavedlightmaps();
         loadqueued = false;
         if(restore)
@@ -386,13 +385,22 @@ namespace renderer::lighting::baking
             if(!loadsavedlightmaps()) conoutf(CON_WARN, "Map lighting sidecar is incompatible or unreadable.");
             else if(!probes::loadsavedprobes()) conoutf(CON_WARN, "No compatible baked probe sidecar for these lightmaps.");
         }
+    }
+
+    void updatelightmaps()
+    {
+        if(mainmenu || !worldroot || hwtexsize < 64) return;
+        loadqueuedmaplighting();
         const bool retained = retainedmapping.atlas.size != 0;
         const bool working = report || lightmapvisibilitydebug || lightmapbakerunning(SKY_BAKE) || lightmapbakerunning(INDIRECT_BAKE) ||
                              (!retained && (lightmaps || gibakeondemand));
         if((!layout.size || pending) && working)
         {
             // Level-zero bilinear filtering needs a one-texel guard, including the diagonal tap.
-            LightmapLayout prepared = buildlightmaplayout(min(lightmapatlassize, hwtexsize), max(1, lightmappadding), lightmapdensity);
+            int size = min(lightmapatlassize, hwtexsize), padding = max(1, lightmappadding);
+            float density = lightmapdensity;
+            fullbakelayout(size, padding, density);
+            LightmapLayout prepared = buildlightmaplayout(size, padding, density);
             rasterlightmaps(prepared);
             adoptlightmaplayout(std::move(prepared));
             if(report) lightmapstats();

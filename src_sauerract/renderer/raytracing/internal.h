@@ -235,6 +235,7 @@ namespace renderer
         unsigned int materialgeneration();
         bool materialemissioncandidate(uint material);
         const Update *publishedgeometry();
+        bool sceneuploadfailed();
         const std::vector<std::array<uint, 2>> &materialintersectionflags();
         bool preparereflectionmaterials(bool resident = false);
         unsigned int tracedmaterialcontentgeneration();

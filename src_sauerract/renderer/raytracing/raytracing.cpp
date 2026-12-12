@@ -289,6 +289,11 @@ namespace renderer
             return ready() && !uploadfailed ? published.get() : nullptr;
         }
 
+        bool sceneuploadfailed()
+        {
+            return uploadfailed;
+        }
+
         void visitstaticcasters(StaticCasterVisitor visit, void *context)
         {
             if(!published || !published->staticworld) return;

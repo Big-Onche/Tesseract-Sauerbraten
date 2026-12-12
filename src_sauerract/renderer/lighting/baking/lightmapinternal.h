@@ -25,6 +25,11 @@ namespace renderer::lighting::baking
     LightmapLayout buildlightmaplayout(int size, int padding, float density);
     void adoptlightmaplayout(LightmapLayout &&layout);
     void applylightmapbakeconfiguration();
+    void loadqueuedmaplighting();
+    bool fullbakeactive();
+    void fullbakelayout(int &size, int &padding, float &density);
+    bool lightmapdisplaydirty();
+    void refreshpairedprobeoutput();
     LightmapMapping capturelightmapmapping(const LightmapLayout &layout);
     bool matcheslightmapmapping(const LightmapLayout &layout, const LightmapMapping &mapping);
     const LightmapMapping &retainedlightmapmapping();

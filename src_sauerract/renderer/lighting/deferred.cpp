@@ -95,7 +95,7 @@ Shader *loaddeferredlightshader(const char *type = NULL, int baked = 0)
     if(!minimap)
     {
         if(avatar && ao) sun[sunlen++] = 'a';
-        if(!baked && lighttilebatch && (!usecsm || batchsunlight > (userh ? 1 : 0))) sun[sunlen++] = 'b';
+        if(lighttilebatch && (!usecsm || batchsunlight > (userh ? 1 : 0))) sun[sunlen++] = 'b';
     }
     sun[sunlen] = '\0';
 
@@ -772,9 +772,7 @@ static void renderrasterlights(float bsx1, float bsy1, float bsx2, float bsy2, c
 
     if(hasDBT && depthtestlights > 1) glEnable(GL_DEPTH_BOUNDS_TEST_EXT);
 
-    // HDR composition of baked radiance is nonlinear. Keep local lights out of the base pass on every tile.
-    bool sunpass = bakedmode || !lighttilebatch || drawtex == DRAWTEX_MINIMAP ||
-                   (renderedcsmstate() && batchsunlight <= (gi && giscale && gidist ? 1 : 0));
+    bool sunpass = !lighttilebatch || drawtex == DRAWTEX_MINIMAP || (renderedcsmstate() && batchsunlight <= (gi && giscale && gidist ? 1 : 0));
     if(sunpass)
     {
         if(depthtestlights && depth) { glDisable(GL_DEPTH_TEST); depth = false; }

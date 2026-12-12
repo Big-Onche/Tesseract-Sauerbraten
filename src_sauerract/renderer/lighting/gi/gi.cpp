@@ -617,7 +617,7 @@ namespace renderer
                 const int baseblocks = indirect ? 6 : 5;
                 if(blocks < baseblocks || bindings <= raytracing::MATERIAL_BINDING || combined <= SKY_UNIT + 2)
                 {
-                    lightmapbakewaiting(signal, "exceeds the GPU's shader storage or texture binding limits");
+                    lightmapbakewaiting(signal, "exceeds the GPU's shader storage or texture binding limits", true);
                     return;
                 }
 
@@ -630,7 +630,7 @@ namespace renderer
                                       raytracing::preparebindlessmaterials();
                 if(!bindless && (coverage < 0 || hwtexunits < slots + 2 || (indirect && raytracing::preparereflectionbatches() != 1)))
                 {
-                    lightmapbakewaiting(signal, "requires bindless texture access for this material set");
+                    lightmapbakewaiting(signal, "requires bindless texture access for this material set", true);
                     return;
                 }
 
@@ -640,7 +640,7 @@ namespace renderer
                 const bool distribution = (atmosphere || emitters) && bindings > STATS_BINDING && blocks >= baseblocks + 1 + int(bindless);
                 if(!loadbakealiases())
                 {
-                    lightmapbakewaiting(signal, "could not load its shader definitions");
+                    lightmapbakewaiting(signal, "could not load its shader definitions", true);
                     return;
                 }
                 const uint stack = max(64u, raytracing::traversalstackwords());
@@ -654,7 +654,7 @@ namespace renderer
                                            name, materialmode, stack, distribution, indirect, stats, raydiagnostics, sparse);
                 if(!trace || trace == nullshader)
                 {
-                    lightmapbakewaiting(signal, pending ? "is preparing the trace shader" : "could not compile the trace shader");
+                    lightmapbakewaiting(signal, pending ? "is preparing the trace shader" : "could not compile the trace shader", !pending);
                     return;
                 }
 
@@ -668,7 +668,7 @@ namespace renderer
                     if(emitters) bakeimportance.refresh(0, key.geometry, key.materials, true, profiling::GIBAKE_EMITTER_CANDIDATES);
                     if(!bakeimportance.bind(emitters))
                     {
-                        lightmapbakewaiting(signal, "could not allocate proposal storage");
+                        lightmapbakewaiting(signal, "could not allocate proposal storage", true);
                         return;
                     }
                     if(emitters && bakeimportance.leaves)
@@ -713,10 +713,14 @@ namespace renderer
                 lightmapbakebatch(signal, *trace, sparse);
             }
 
-            const char *renderprobebaketrace(bool assisted, const LightStorage &storage)
+            const char *renderprobebaketrace(bool assisted, const LightStorage &storage, bool &pending)
             {
+                pending = false;
                 if(!raytracing::prepare() || raytracing::scenepending() || !raytracing::preparereflectionmaterials())
+                {
+                    pending = true;
                     return "waiting for the static scene and materials";
+                }
                 if(!loadaliases()) return "could not load shared GI shader definitions";
                 GLint blocks, bindings, combined;
                 glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
@@ -735,7 +739,6 @@ namespace renderer
                 const uint stack = max(64u, raytracing::traversalstackwords());
                 const int materialmode = bindless ? -1 : slots;
                 defformatstring(name, "probe_bake_%d_%u_%d", materialmode + 1, stack, assisted);
-                bool pending = false;
                 Shader *trace = queueshader(name, pending, "exec sauerract/config/glsl/lighting/probes/sample.cfg; "
                                             "exec sauerract/config/glsl/raytracing/baking/probes.cfg; probebakeshader %s %d %u %d",
                                             name, materialmode, stack, assisted);

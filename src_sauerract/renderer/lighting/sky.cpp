@@ -580,7 +580,7 @@ namespace renderer
             LOCALPARAMI(physicalSkySettings, unit < 0 ? 0 : bake ? 1 : lightingskysamples, sampler, bake ? 0 : lightingskydebug,
                         lightingskyvisibility ? lightingskymask : 0);
             if(unit < 0) return;
-            const float rotation = getskyboxrotation();
+            const float rotation = bake ? baking::lightmapbakerotation() : getskyboxrotation();
             LOCALPARAMF(physicalSkyRotation, cosf(rotation), sinf(rotation));
             LOCALPARAMF(physicalSkyEmission, sky.tint.x, sky.tint.y, sky.tint.z, bake && !bakeintensity ? 1.0f : sky.intensity);
             LOCALPARAMF(physicalSkySolar, sky.solar.x, sky.solar.y, sky.solar.z, sky.solarcos);

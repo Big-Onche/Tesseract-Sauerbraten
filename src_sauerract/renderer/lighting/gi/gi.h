@@ -22,7 +22,7 @@ namespace renderer
             bool preparelightmapbakeshaders();
             void renderlightmapbaketrace(baking::BakeSignal signal, const baking::BakeEnvironment &key, const LightStorage &storage,
                                         bool sparse = false);
-            const char *renderprobebaketrace(bool assisted, const LightStorage &storage);
+            const char *renderprobebaketrace(bool assisted, const LightStorage &storage, bool &pending);
             void releaselightmapbakeproposals();
             unsigned long long lightmapbakeproposalbytes();
             void drawworlddebug(int width, int height);

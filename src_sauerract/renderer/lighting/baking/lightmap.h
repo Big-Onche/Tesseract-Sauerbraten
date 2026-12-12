@@ -162,7 +162,8 @@ namespace renderer
             uint64_t lightmapprobesource();
             uint64_t lightmapdisplayprobesource();
             bool lightmapprobeinputsready();
-            void lightmapbakewaiting(BakeSignal signal, const char *reason);
+            void lightmapbakewaiting(BakeSignal signal, const char *reason, bool failed = false);
+            float lightmapbakerotation();
             void lightmapbakebatch(BakeSignal signal, Shader &trace, bool sparse);
             void renderlightmapbakes(bool lightsready);
         }

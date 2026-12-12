@@ -286,9 +286,10 @@ namespace renderer
         {
             if(!mapready || drawtex) return;
             const bool direct = physical();
+            const bool probebake = probes::bakingactive();
             const bool bake = baking::lightmapbakerunning(baking::SKY_BAKE) || baking::lightmapbakerunning(baking::INDIRECT_BAKE) ||
                               baking::lightmapbakeautomatic(baking::SKY_BAKE) || baking::lightmapbakeautomatic(baking::INDIRECT_BAKE) ||
-                              probes::bakingactive();
+                              probebake;
             bool lightsready = false;
             if(direct || (bake && bakelightstoragesupported()))
             {
@@ -315,7 +316,7 @@ namespace renderer
                 }
             }
             baking::renderlightmapbakes(lightsready);
-            probes::update(lightsready);
+            probes::update(lightsready, probebake);
         }
 
         void shadeopaque(const OpaqueInputs &inputs)
