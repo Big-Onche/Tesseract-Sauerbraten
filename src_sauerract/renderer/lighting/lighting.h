@@ -267,7 +267,7 @@ namespace renderer
         int collectlightstorage(bool direct);
         bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard, bool direct);
         bool directcapturesize(int &width, int &height);
-        void releaselightstorage();
+        void releaselightstorage(bool releasebakeresources);
         void clearmaplights();
         void maplightschanged();
         void maplightchanged(int entity, bool identitychanged = false);

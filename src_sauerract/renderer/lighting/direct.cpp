@@ -455,14 +455,14 @@ namespace renderer
             const int pass = layout.traceshaderpass();
             defformatstring(name, "physicallighting_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal), pass,
                             int(layout.bluenoise), layout.indirect == 2 ? "_probes" : layout.indirect ? "_baked" : "");
-            if(Shader *shader = lookupshaderbyname(name)) return shader;
-
             if(glslversion < 430 || !lightstoragesupported() || !glBindBufferRange_ || !glGetIntegeri_v_ || !glGetInteger64i_v_ ||
                !glBindSampler_ || !glDrawBuffers_)
             {
                 conoutf(CON_WARN, "Physical lighting requires OpenGL 4.3 shader storage. Using Legacy lighting.");
                 return NULL;
             }
+            if(Shader *shader = lookupshaderbyname(name)) return shader;
+
             GLint blocks, units;
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
             glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);

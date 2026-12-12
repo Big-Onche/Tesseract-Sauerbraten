@@ -54,7 +54,7 @@ namespace renderer
 
                 bool pending() const
                 {
-                    return !name || !dirty.empty();
+                    return !name || !capacity || !dirty.empty();
                 }
 
                 void release()
@@ -296,6 +296,11 @@ namespace renderer
                     glBufferData_(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(capacity*sizeof(GPULight)), NULL, GL_DYNAMIC_DRAW);
                     if(glGetError() != GL_NO_ERROR) return false;
                     if(count) glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, GLsizeiptr(count*sizeof(GPULight)), buffer.records.data());
+                    if(glGetError() != GL_NO_ERROR)
+                    {
+                        buffer.capacity = 0;
+                        return false;
+                    }
                     buffer.capacity = capacity;
                     submitted = count*sizeof(GPULight);
                 }
@@ -312,8 +317,8 @@ namespace renderer
                         submitted += bytes;
                     }
                 }
-                buffer.dirty.clear();
                 if(glGetError() != GL_NO_ERROR) return false;
+                buffer.dirty.clear();
                 buffer.submitted += submitted;
                 stats.uploaded += submitted;
                 return true;
@@ -401,10 +406,16 @@ namespace renderer
 
         bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard, bool direct)
         {
+            if(!(direct ? lightstoragesupported() : bakelightstoragesupported())) return false;
             if(staticlights.records.size() > blockcapacity || (direct && dynamiclights.records.size() > blockcapacity))
             {
-                conoutf(CON_WARN, direct ? "Physical light storage exceeds the GPU shader storage block limit. Using Legacy lighting." :
-                                            "Bake light storage exceeds the GPU shader storage block limit.");
+                if(direct)
+                    conoutf(CON_WARN, "Physical light storage exceeds the GPU shader storage block limit (%" PRIu64 " static, %" PRIu64
+                            " dynamic, %" PRIu64 " per block). Using Legacy lighting.", uint64_t(staticlights.records.size()),
+                            uint64_t(dynamiclights.records.size()), uint64_t(blockcapacity));
+                else
+                    conoutf(CON_WARN, "Bake light storage exceeds the GPU shader storage block limit (%" PRIu64 " static, %" PRIu64 " per block).",
+                            uint64_t(staticlights.records.size()), uint64_t(blockcapacity));
                 return false;
             }
             const Uint64 start = SDL_GetPerformanceCounter();
@@ -457,16 +468,22 @@ namespace renderer
                                   dynamiclights.records.data(), int(dynamiclights.records.size()));
         }
 
-        void releaselightstorage()
+        void releaselightstorage(bool releasebakeresources)
         {
-            staticlights.release();
             dynamiclights.release();
             releaselocalgrid();
             storage = {};
-            blockcapacity = 0;
             stats = {};
-            directstoragecapability = 0;
+            dynamiccount = 0;
             rescan = true;
+            if(releasebakeresources)
+            {
+                staticlights.release();
+                staticlocals = blockcapacity = 0;
+                sunslot = -1;
+                sunactive = false;
+                directstoragecapability = 0;
+            }
         }
 
         void clearmaplights()

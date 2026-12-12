@@ -15,7 +15,7 @@ namespace renderer
     {
         namespace
         {
-            bool mapready, requested, active, viewhmmreceiver;
+            bool mapready, requested, active, viewhmmreceiver, backendsetting;
             DirectLayout layout, shadinglayout, capturelayout;
             VisibilityShader visibilityshader, diagnosticshader;
             Shader *baseshader, *captureshader, *directshader, *signaldisplay, *temporalshader;
@@ -61,15 +61,19 @@ namespace renderer
             {
                 selectphysical(false);
                 cleanupvisibility();
-                if(releasebakeresources) gi::cleanup();
+                if(releasebakeresources)
+                {
+                    gi::cleanup();
+                    cleanupsky();
+                }
                 else gi::deactivate();
-                cleanupsky();
                 cleanupsignals();
                 cleanuptemporal();
-                releaselightstorage();
+                releaselightstorage(releasebakeresources);
                 visibilityshader = {};
                 diagnosticshader = {};
-                baseshader = captureshader = nullptr;
+                shadinglayout = capturelayout = {};
+                baseshader = captureshader = directshader = nullptr;
                 temporalcompose = temporalreconstruction = temporaldiagnostic = nullptr;
                 temporalvariant = -1;
                 signaldisplay = nullptr;
@@ -77,10 +81,21 @@ namespace renderer
                 reducedcompose = nullptr;
                 statistics = {};
                 variancedisplay = false;
+                temporalhasmoments = viewhmmreceiver = false;
+                samplecount = temporalsignals = scaledsignals = 0;
+                initializationstart = 0;
             }
         }
 
-        VARFP(raytracedlighting, 0, 0, 1, { if(!raytracedlighting) { requested = false; resetphysical(); } });
+        VARFP(raytracedlighting, 0, 0, 1,
+        {
+            if(backendsetting != bool(raytracedlighting))
+            {
+                backendsetting = raytracedlighting != 0;
+                requested = false;
+                resetphysical();
+            }
+        });
         // Older configs still issue "lighting 0" or "lighting 1".
         ICOMMAND(lighting, "iN", (int *mode, int *numargs),
         {
@@ -306,7 +321,6 @@ namespace renderer
                 lightsready = synclightstorage(width, height, checkerboard, direct);
                 if(direct && !lightsready)
                 {
-                    directshader = nullptr;
                     resetphysical();
                     if(bake && bakelightstoragesupported())
                     {
@@ -352,7 +366,6 @@ namespace renderer
         void cleanup()
         {
             // Standard shader programs are destroyed by the renderer's shader manager.
-            directshader = NULL;
             requested = false;
             resetphysical(true);
         }
