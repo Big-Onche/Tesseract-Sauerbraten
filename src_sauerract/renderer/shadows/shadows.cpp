@@ -623,7 +623,7 @@ VAR(smborder, 0, 3, 16);
 VAR(smborder2, 0, 4, 16);
 VAR(smminradius, 0, 16, 10000);
 VAR(smminsize, 1, 96, 1024);
-VAR(smmaxsize, 1, 384, 1024);
+VARP(smmaxsize, 1, 384, 1024);
 //VAR(smmaxsize, 1, 4096, 4096);
 VAR(smused, 1, 0, 0);
 VAR(smquery, 0, 1, 1);
@@ -671,8 +671,8 @@ static shadowmapinfo *addshadowmap(ushort x, ushort y, int size, int &idx, int l
 
 #define CSM_MAXSPLITS 8
 
-VARF(csmmaxsize, 256, 768, 2048, clearshadowcache());
-VARF(csmsplits, 1, 3, CSM_MAXSPLITS, { cleardeferredlightshaders(); clearshadowcache(); });
+VARFP(csmmaxsize, 256, 768, 2048, clearshadowcache());
+VARFP(csmsplits, 1, 3, CSM_MAXSPLITS, { cleardeferredlightshaders(); clearshadowcache(); });
 FVAR(csmsplitweight, 0.20f, 0.75f, 0.95f);
 VARF(csmshadowmap, 0, 1, 1, { cleardeferredlightshaders(); clearshadowcache(); });
 
@@ -711,7 +711,7 @@ struct cascadedshadowmap
     splitinfo splits[CSM_MAXSPLITS]; // per-split parameters
     vec lightview;                  // view vector for light
     int rendered;
-    void setup();                   // insert shadowmaps for each split frustum if there is sunlight
+    bool setup();                   // insert shadowmaps for each split frustum if there is sunlight
     void updatesplitdist();         // compute split frustum distances
     void getmodelmatrix();          // compute the shared model matrix
     void getprojmatrix();           // compute each cropped projection matrix
@@ -719,19 +719,52 @@ struct cascadedshadowmap
     void bindparams();              // bind any shader params necessary for lighting
 };
 
-void cascadedshadowmap::setup()
+bool cascadedshadowmap::setup()
 {
-    int size = ((csmmaxsize * shadowatlaspacker.w) / SHADOWATLAS_SIZE + smalign)&~smalign;
-    loopi(csmsplits)
+    bool localshadows = false;
+    if(!smnoshadow) loopv(lightorder)
     {
-        ushort smx = USHRT_MAX, smy = USHRT_MAX;
-        splits[i].idx = -1;
-        if(shadowatlaspacker.insert(smx, smy, size, size))
-            addshadowmap(smx, smy, size, splits[i].idx);
+        if(lights[lightorder[i]].noshadow()) continue;
+        localshadows = true;
+        break;
     }
+
+    // Fit the requested splits into a grid, leaving a continuous band for local cube maps.
+    const int height = localshadows ? shadowatlaspacker.h/2 : shadowatlaspacker.h;
+    int capacity = 0;
+    for(int rows = 1; rows <= csmsplits; ++rows)
+    {
+        const int columns = (csmsplits + rows - 1)/rows;
+        capacity = max(capacity, min(shadowatlaspacker.w/columns, height/rows));
+    }
+    const int requested = (csmmaxsize*shadowatlaspacker.w/SHADOWATLAS_SIZE + smalign)&~smalign;
+    const int size = min(requested, capacity&~smalign);
+    const int border = smfilter > 2 ? smborder2 : smborder;
+    const int minsize = max(2*border + 2, min(size, 64));
+    int allocated = 0;
+    // Cached local maps can fragment the atlas. Preserve long-range coverage first.
+    for(int i = csmsplits - 1; i >= 0; --i)
+    {
+        int &index = splits[i].idx;
+        index = -1;
+        for(int tilesize = size; tilesize >= minsize; tilesize = max(minsize, (tilesize/2)&~smalign))
+        {
+            ushort x = USHRT_MAX, y = USHRT_MAX;
+            if(shadowatlaspacker.insert(x, y, tilesize, tilesize))
+            {
+                addshadowmap(x, y, tilesize, index);
+                ++allocated;
+                break;
+            }
+            if(tilesize == minsize) break;
+        }
+    }
+    if(allocated < csmsplits && smcache) shadowcachefull = true;
+    if(!allocated) return false;
     getmodelmatrix();
     getprojmatrix();
     gencullplanes();
+    return true;
 }
 
 VAR(csmnearplane, 1, 1, 16);
@@ -837,10 +870,17 @@ void cascadedshadowmap::bindparams()
     static GlobalShaderParam csmtc("csmtc"), csmoffset("csmoffset");
     vec4 *csmtcv = csmtc.reserve<vec4>(csmsplits);
     vec *csmoffsetv = csmoffset.reserve<vec>(csmsplits);
+    const splitinfo *depthsplit = NULL;
     loopi(csmsplits)
     {
-        cascadedshadowmap::splitinfo &split = splits[i];
-        if(split.idx < 0) continue;
+        const splitinfo &split = splits[i];
+        if(split.idx < 0)
+        {
+            csmtcv[i] = vec4(0, 0, 0, -1);
+            csmoffsetv[i] = vec(0, 0, 0);
+            continue;
+        }
+        if(!depthsplit) depthsplit = &split;
         const shadowmapinfo &sm = shadowmaps[split.idx];
 
         csmtcv[i] = vec4(vec2(split.center).mul(-split.scale.x), split.scale.x, split.bounds.x*split.scale.x);
@@ -849,7 +889,8 @@ void cascadedshadowmap::bindparams()
                            (splits[0].farplane - splits[0].nearplane);
         csmoffsetv[i] = vec(sm.x, sm.y, 0.5f + bias).add2(0.5f*sm.size);
     }
-    GLOBALPARAMF(csmz, splits[0].center.z*-splits[0].scale.z, splits[0].scale.z);
+    if(!depthsplit) return;
+    GLOBALPARAMF(csmz, depthsplit->center.z*-depthsplit->scale.z, depthsplit->scale.z);
     if(usecsmpcss())
     {
         const float radius = renderer::lighting::lightingsunangularradius*RAD;
@@ -857,7 +898,7 @@ void cascadedshadowmap::bindparams()
         GLOBALPARAMF(csmpcssangular, 2.0f*halfsine*halfsine);
         const float angularslope = csmpcsssoftness > 0 ? sinf(radius)/max(cosf(radius), 1e-4f) : 0;
         GLOBALPARAMF(csmpcssparams, angularslope, csmpcssminradius,
-                     csmpcssmaxradius, 1.0f/max(fabsf(splits[0].scale.z), 1e-12f));
+                     csmpcssmaxradius, 1.0f/max(fabsf(depthsplit->scale.z), 1e-12f));
         GLOBALPARAMF(csmpcssdistance, csmpcssdist, 1.0f/max(csmpcssdist*csmpcssfade, 1e-4f), csmpcsscascadescale);
         GLOBALPARAMF(csmpcsscounts, csmpcssblockers, csmpcsssamples);
         vec4 moondisk;
@@ -893,6 +934,7 @@ int calcbbcsmsplits(const ivec &bbmin, const ivec &bbmax)
     loopi(csmsplits)
     {
         const cascadedshadowmap::splitinfo &split = csm.splits[i];
+        if(split.idx < 0) { mask &= ~(1<<i); continue; }
         int k;
         for(k = 0; k < 4; k++)
         {
@@ -925,6 +967,7 @@ int calcspherecsmsplits(const vec &center, float radius)
     loopi(csmsplits)
     {
         const cascadedshadowmap::splitinfo &split = csm.splits[i];
+        if(split.idx < 0) { mask &= ~(1<<i); continue; }
         int k;
         for(k = 0; k < 4; k++)
         {
@@ -1914,12 +1957,11 @@ static void rendercsmshadowmaps(SunShadowDemand demand, bool &atlasbound)
     }
 
     renderer::profiling::Scope csmtimer(renderer::profiling::LEGACY_CSM);
+    if(!csm.setup()) return;
     csm.rendered = 1;
 
     bindshadowdepth(atlasbound);
     if(inoq) glDepthMask(GL_TRUE);
-
-    csm.setup();
 
     shadowmapping = SM_CASCADE;
     shadoworigin = vec(0, 0, 0);
