@@ -78,7 +78,6 @@ namespace renderer
     {
         raytracing::require(raytracing::REFLECTIONS, !mainmenu && raytracing::reflectionsneedscene());
         raytracing::update();
-        advanceshadowframe();
     }
 
     void initworldlighting()

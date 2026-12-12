@@ -646,13 +646,6 @@ int shadowmapping = 0;
 
 vector<shadowmapinfo> shadowmaps;
 
-void advanceshadowframe()
-{
-    // Every lighting pass in this frame uses the same bounded PCSS seed.
-    static uint shadowframe = 0;
-    GLOBALPARAMF(localpcssframe, float(shadowframe++ & 4095));
-}
-
 void clearshadowcache()
 {
     shadowmaps.setsize(0);
@@ -861,8 +854,9 @@ void cascadedshadowmap::bindparams()
     {
         const float radius = renderer::lighting::lightingsunangularradius*RAD;
         const float halfsine = sinf(0.5f*radius);
-        GLOBALPARAMF(csmpcssangular, 2.0f*halfsine*halfsine, csmpcsssoftness);
-        GLOBALPARAMF(csmpcssparams, sinf(radius)/max(cosf(radius), 1e-4f)*csmpcsssoftness, min(csmpcssminradius, csmpcssmaxradius),
+        GLOBALPARAMF(csmpcssangular, 2.0f*halfsine*halfsine);
+        const float angularslope = csmpcsssoftness > 0 ? sinf(radius)/max(cosf(radius), 1e-4f) : 0;
+        GLOBALPARAMF(csmpcssparams, angularslope, csmpcssminradius,
                      csmpcssmaxradius, 1.0f/max(fabsf(splits[0].scale.z), 1e-12f));
         GLOBALPARAMF(csmpcssdistance, csmpcssdist, 1.0f/max(csmpcssdist*csmpcssfade, 1e-4f), csmpcsscascadescale);
         GLOBALPARAMF(csmpcsscounts, csmpcssblockers, csmpcsssamples);
@@ -2012,7 +2006,7 @@ static void rendercsmshadowmaps(SunShadowDemand demand, bool &atlasbound)
 
 int calcshadowinfo(const extentity &e, vec &origin, float &radius, vec &spotloc, int &spotangle, float &bias)
 {
-    if(e.attr5&L_NOSHADOW || e.attr1 <= smminradius) return SM_NONE;
+    if(authoredlightflags(e)&L_NOSHADOW || e.attr1 <= smminradius) return SM_NONE;
 
     origin = e.o;
     radius = e.attr1;
@@ -2107,7 +2101,8 @@ static void rendershadowmaps(int offset, bool &atlasbound)
         if(!l.spot && localshapes && l.ent >= 0)
         {
             const lightshaderparams &p = getlightparams(l);
-            bool shaped = p.emitter.y > 0 || (p.emitter.x >= LIGHT_CAPSULE && (p.emitter.z > 0 || p.emitter.w > 0));
+            const vec4 &shape = p.shadowshape;
+            bool shaped = shape.x == LIGHT_RECTANGLE ? shape.z > 0 && shape.w > 0 : shape.y > 0;
             // Only active wide filters need off-frustum faces for seam-crossing taps.
             // Normal, disabled and distant shaped lights retain ordinary face culling.
             if(shaped && ((p.pcss.x > 0 && p.pcss.y >= 0.5f) || (p.soft.x > 0 && p.soft.y >= 0.5f))) sidemask = 0x3F;

@@ -161,10 +161,7 @@ namespace renderer
                     case LIGHT_CAPSULE: type = CAPSULE; break;
                 }
 
-                int flags = e.attr5;
-                if(e.shadow.enabled == 0) flags |= L_NOSHADOW;
-                else if(e.shadow.enabled > 0) flags &= ~L_NOSHADOW;
-                uint32_t properties = legacyflags(flags);
+                uint32_t properties = legacyflags(authoredlightflags(e));
                 if(moving) properties |= DYNAMIC;
                 if(!(e.flags & EF_NOVIS)) properties |= VISIBLE;
                 const float range = max(float(e.attr1), 0.0f);

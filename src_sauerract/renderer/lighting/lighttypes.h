@@ -41,7 +41,7 @@ struct lightinfo
         calcscissor();
     }
     lightinfo(int i, const extentity &e)
-      : ent(i), shadowmap(-1), flags(e.attr5), batched(~0),
+      : ent(i), shadowmap(-1), flags(authoredlightflags(e)), batched(~0),
         o(e.o), color(0, 0, 0), secondarycolor(0, 0, 0), secondaryradius(clamp(e.secondary.radius, 0.0f, float(max(int(e.attr1), 0)))),
         attenuation(e.attenuation), radius(e.attr1), dist(0),
         dir(0, 0, 0), spot(0), query(NULL)

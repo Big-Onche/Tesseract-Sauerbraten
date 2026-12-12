@@ -47,7 +47,7 @@ static inline void calclocalshadowfilter(const lightinfo &l, lightshaderparams &
     float softlod = softdistance > 0 ? clamp((softdistance-max(l.dist-l.radius, 0.0f))*p.softdistance.y, 0.0f, 1.0f) : 1;
     if(softminpixels > 0) softlod *= clamp((pixels-softminpixels)/max(softminpixels, 1.0f), 0.0f, 1.0f);
     if(!localshapes || !localsoftshadow || drawtex == DRAWTEX_MINIMAP || l.shadowmap < 0) softlod = 0;
-    p.soft = vec4(mode == LIGHT_SHADOW_SOFT ? softness*softlod : -1,
+    p.soft = vec4(mode == LIGHT_SHADOW_SOFT ? (softness > 0 ? softlod : 0) : -1,
                           shadow.softradius < 0 ? localsoftshadowmaxradius : shadow.softradius,
                           shadow.softsamples < 0 ? localsoftshadowsamples : shadow.softsamples, 0);
 }
