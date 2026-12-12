@@ -717,21 +717,12 @@ namespace renderer::lighting::baking
             raytracing::require(raytracing::SKY_BAKE, sky.bakestate == RUNNING || gi.bakestate == RUNNING);
         }
 
-        bool preparestart(bool enablelighting = false, bool resume = false)
+        bool preparestart(bool resume = false)
         {
             if(mainmenu || !worldroot || !*game::getclientmap())
             {
                 conoutf("Load or save a named map before baking.");
                 return false;
-            }
-            if(!physical() && !raytracedlighting)
-            {
-                if(!enablelighting)
-                {
-                    conoutf("Set raytracedlighting 1 before baking.");
-                    return false;
-                }
-                setvar("raytracedlighting", 1);
             }
             if(!getvar("lightmaps")) setvar("lightmaps", 1);
             if(!resume) applylightmapbakeconfiguration();
@@ -761,7 +752,7 @@ namespace renderer::lighting::baking
 
         void startbake(Bake &job, bool resume = false)
         {
-            if(preparestart(false, resume)) job.start();
+            if(preparestart(resume)) job.start();
         }
 
         bool prepareupdates(bool sparse = false)
@@ -1447,7 +1438,7 @@ namespace renderer::lighting::baking
         ICOMMAND(skybaketexel, "iii", (int *page, int *x, int *y), inspectbaketexel(sky, *page, *x, *y));
         ICOMMAND(bakelightmaps, "", (),
         {
-            if(!preparestart(true)) return;
+            if(!preparestart()) return;
             sky.start();
             gi.start();
         });
@@ -2287,7 +2278,7 @@ namespace renderer::lighting::baking
             }
             if(job->bakestate == IDLE || (!editmode && stale && job->bakestate == CANCELLED)) continue;
             job->hudstatus(lines[rows++], valid);
-            const char *detail = job->bakestate == RUNNING && !physical() ? "Waiting for Physical lighting" : job->waiting;
+            const char *detail = job->waiting;
             if(job->bakestate != COMPLETE && *detail) copystring(lines[rows++], detail);
         }
         if(!rows) return 0;
@@ -2663,7 +2654,7 @@ namespace renderer::lighting::baking
     bool hassavedlightmaps()
     {
         string name;
-        if(glslversion < 430 || maxdrawbufs < 5 || !hasAFBO || !hasTF || !lightmapsidecarcrc()) return false;
+        if(!bakedlightmapsupported() || !lightmapsidecarcrc()) return false;
         for(const char *extension : pairedextensions)
             if(lightmapsidecarpath(name, extension) && fileexists(findfile(name, "rb"), "rb")) return true;
         return false;
@@ -2872,7 +2863,7 @@ namespace renderer::lighting::baking
         else conoutf(CON_ERROR, "Could not save Sky Lighting atlas to %s. Use saveskybake to retry.", output.path);
     }
 
-    void renderlightmapbakes()
+    void renderlightmapbakes(bool lightsready)
     {
         if(drawtex) return;
         beginlightmapvisibility();
@@ -2891,9 +2882,9 @@ namespace renderer::lighting::baking
         if(!watchsky && !indirect) return;
 
         const char *reason = nullptr;
-        if(!physical()) reason = "waits for Physical lighting";
-        else if(tracing && (glslversion < 430 || !hasCompute || !glGetBufferSubData_ || !glGetInteger64v_ || !glBindSampler_))
+        if(tracing && (glslversion < 430 || !hasCompute || !glGetBufferSubData_ || !glGetInteger64v_ || !glBindSampler_))
             reason = "requires OpenGL 4.3 GPU baking support";
+        else if(tracing && !lightsready) reason = "waits for bake light storage";
         else if(tracing && (!raytracing::prepare() || raytracing::scenepending())) reason = "waits for the traced scene";
         else if(tracing && !raytracing::preparereflectionmaterials()) reason = "waits for the traced materials";
         if(reason)

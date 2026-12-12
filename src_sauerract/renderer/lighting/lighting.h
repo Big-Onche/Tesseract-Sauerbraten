@@ -260,8 +260,9 @@ namespace renderer
         LightStorage lightstorage();
         void lightstoragerevisions(unsigned int &statics, unsigned int &dynamics);
         bool lightstoragesupported();
-        int collectlightstorage();
-        bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard);
+        bool bakelightstoragesupported();
+        int collectlightstorage(bool direct);
+        bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard, bool direct);
         bool directcapturesize(int &width, int &height);
         void releaselightstorage();
         void clearmaplights();

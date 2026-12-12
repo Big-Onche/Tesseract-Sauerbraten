@@ -552,27 +552,14 @@ namespace renderer
                 if(inputs.packedstencil) glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, target, 0, 0);
             }
 
-            GLuint bakedtexture = 0;
-            int bakemode = 0;
-            GLuint models = 0;
+            baking::BakedLightSignal baked;
             if(!diagnostic && layout.capture != DEBUG_CAPTURE)
             {
-                const int baked = baking::lightmapbakesignalmode();
-                const bool collect = baking::lightmapvisibilityactive();
-                if(baked && layout.indirect && (!fullbrightview || baking::lightmapsignaldebug || collect))
-                {
-                    const int mode = baking::lightmapsignaldebug || (collect && baking::lightmapvisibilitydebug) || baked == 10 ? -2 : -1;
-                    const GLuint texture = baking::renderlightmapbakesignal(inputs, samplecount != 0, baked);
-                    if(!fullbrightview || mode == -2)
-                    {
-                        bakedtexture = texture;
-                        bakemode = mode;
-                    }
-                    if(!fullbrightview && layout.indirect == 2 && baked == 3 && mode == -1)
-                        models = probes::rendersignal(inputs, samplecount, baking::lightmapworldprobefallback(), bakedtexture);
-                }
+                if(layout.indirect) baked = baking::preparebakedsignal(inputs, samplecount);
                 gi::renderworlddebug(storage);
             }
+            const GLuint bakedtexture = baked.atlas, models = baked.probes;
+            const int bakemode = baked.mode;
             const ScopedSignalTextures probebinding(target, probes::SIGNAL_UNIT, models ? 1 : 0, &models);
             const ScopedSignalTextures bakedbinding(GL_TEXTURE_RECTANGLE, BAKED_UNIT, bakedtexture ? 1 : 0, &bakedtexture);
             const bool legacyambient = !diagnostic && layout.capture != DEBUG_CAPTURE && !fullbrightview;

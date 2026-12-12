@@ -783,12 +783,36 @@ namespace renderer::lighting::baking
         return lightmapsignaldebug ? 3 : 0;
     }
 
+    bool bakedlightmapsupported()
+    {
+        return glslversion >= 330 && hasAFBO && hasTF && glBindSampler_;
+    }
+
     int lightmapbakesignalmode()
     {
-        if(drawtex) return 0;
+        if(drawtex || !bakedlightmapsupported()) return 0;
         if(const int debugmode = lightmapbakesignaldebugmode()) return debugmode;
         return lightmapvisibilityactive() || lightmapautomaticdisplay() || probes::active() ||
                lightmapbakepreviewactive() ? 3 : 0;
+    }
+
+    BakedLightSignal preparebakedsignal(const OpaqueInputs &inputs, int samples)
+    {
+        const int display = lightmapbakesignalmode();
+        const bool collect = lightmapvisibilityactive();
+        const bool diagnostic = lightmapsignaldebug || (collect && lightmapvisibilitydebug) || display == 10;
+        const bool fullbrightview = editmode && fullbright;
+        if(!display || (fullbrightview && !diagnostic && !collect)) return {};
+
+        BakedLightSignal result;
+        const GLuint atlas = renderlightmapbakesignal(inputs, samples != 0, display);
+        if(fullbrightview && !diagnostic) return result;
+        result.atlas = atlas;
+        result.mode = diagnostic ? -2 : -1;
+        const bool worldprobes = lightmapworldprobefallback() || !inputs.shadowoffset;
+        if(!fullbrightview && !diagnostic && display == 3 && (samples || worldprobes || !atlas))
+            result.probes = probes::rendersignal(inputs, samples, worldprobes, atlas);
+        return result;
     }
 
     GLuint renderlightmapbakesignal(const OpaqueInputs &inputs, bool multisampled, int display)

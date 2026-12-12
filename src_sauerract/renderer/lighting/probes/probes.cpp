@@ -66,9 +66,11 @@ namespace renderer::lighting::probes
             GLuint index;
             GLint name, generic;
             GLint64 offset, size;
+            bool enabled;
 
-            BufferBinding(GLuint index, GLuint buffer) : index(index)
+            BufferBinding(GLuint index, GLuint buffer, bool enabled = true) : index(index), enabled(enabled)
             {
+                if(!enabled) return;
                 glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &generic);
                 glGetIntegeri_v_(GL_SHADER_STORAGE_BUFFER_BINDING, index, &name);
                 glGetInteger64i_v_(GL_SHADER_STORAGE_BUFFER_START, index, &offset);
@@ -78,6 +80,7 @@ namespace renderer::lighting::probes
 
             ~BufferBinding()
             {
+                if(!enabled) return;
                 if(name && size) glBindBufferRange_(GL_SHADER_STORAGE_BUFFER, index, name, GLintptr(offset), GLsizeiptr(size));
                 else glBindBufferBase_(GL_SHADER_STORAGE_BUFFER, index, name);
                 glBindBuffer_(GL_SHADER_STORAGE_BUFFER, generic);
@@ -107,10 +110,76 @@ namespace renderer::lighting::probes
         std::vector<Cell> cells;
         std::vector<Probe> positions;
 
+        struct ProbeTextures
+        {
+            GLuint names[2] = {};
+
+            void cleanup()
+            {
+                if(names[0] || names[1]) glDeleteTextures(2, names);
+                names[0] = names[1] = 0;
+            }
+
+            void attach(GLuint grid, GLuint volume, int gridtexels, int probes)
+            {
+                const auto texbuffer = reinterpret_cast<PFNGLTEXBUFFERPROC>(SDL_GL_GetProcAddress("glTexBuffer"));
+                if(!texbuffer) return;
+                GLint limit = 0, bound = 0;
+                glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &limit);
+                constexpr int texelsperprobe = sizeof(Probe)/(4*sizeof(uint));
+                if(gridtexels > limit || (probes + 1)*texelsperprobe > limit) return;
+                glGetIntegerv(GL_TEXTURE_BINDING_BUFFER, &bound);
+                glGenTextures(2, names);
+                if(names[0] && names[1])
+                {
+                    glBindTexture(GL_TEXTURE_BUFFER, names[0]);
+                    texbuffer(GL_TEXTURE_BUFFER, GL_RGBA32I, grid);
+                    glBindTexture(GL_TEXTURE_BUFFER, names[1]);
+                    texbuffer(GL_TEXTURE_BUFFER, GL_RGBA32UI, volume);
+                }
+                else cleanup();
+                glBindTexture(GL_TEXTURE_BUFFER, GLuint(bound));
+            }
+        } displaytextures;
+
+        struct ProbeTextureBinding
+        {
+            GLint previous[2];
+            bool enabled;
+
+            explicit ProbeTextureBinding(const ProbeTextures &textures) : enabled(textures.names[0] != 0)
+            {
+                if(!enabled) return;
+                loopi(2)
+                {
+                    glActiveTexture_(GL_TEXTURE6 + i);
+                    glGetIntegerv(GL_TEXTURE_BINDING_BUFFER, &previous[i]);
+                    glBindTexture(GL_TEXTURE_BUFFER, textures.names[i]);
+                }
+            }
+
+            ~ProbeTextureBinding()
+            {
+                if(!enabled) return;
+                loopi(2)
+                {
+                    glActiveTexture_(GL_TEXTURE6 + i);
+                    glBindTexture(GL_TEXTURE_BUFFER, GLuint(previous[i]));
+                }
+                glActiveTexture_(GL_TEXTURE0);
+            }
+        };
+
+        bool probessbosupported()
+        {
+            return glslversion >= 430 && hasSSBO && glBindBufferRange_ && glGetInteger64i_v_;
+        }
+
         struct PublishedProbes
         {
             uint64_t source = 0;
             GLuint grid = 0, volume = 0;
+            ProbeTextures textures;
             int mask = 0, spacing = 0, target = 0, mode = 0, testedcells = 0;
             bool savepending = false;
             std::vector<Cell> cells;
@@ -120,6 +189,7 @@ namespace renderer::lighting::probes
             {
                 const GLuint buffers[] = { grid, volume };
                 if(grid || volume) glDeleteBuffers_(2, buffers);
+                textures.cleanup();
                 *this = {};
             }
         } previous;
@@ -143,6 +213,7 @@ namespace renderer::lighting::probes
             completion = nullptr;
             const GLuint buffers[] = { grid, volume };
             if(grid || volume) glDeleteBuffers_(2, buffers);
+            displaytextures.cleanup();
             grid = volume = 0;
             std::vector<Cell>().swap(cells);
             std::vector<Probe>().swap(positions);
@@ -175,6 +246,8 @@ namespace renderer::lighting::probes
             previous.source = source;
             previous.grid = grid;
             previous.volume = volume;
+            previous.textures = displaytextures;
+            displaytextures = {};
             previous.mask = gridmask;
             previous.spacing = spacing;
             previous.target = target;
@@ -194,6 +267,8 @@ namespace renderer::lighting::probes
                 source = previous.source;
                 grid = previous.grid;
                 volume = previous.volume;
+                displaytextures = previous.textures;
+                previous.textures = {};
                 gridmask = previous.mask;
                 spacing = previous.spacing;
                 samples = target = previous.target;
@@ -230,6 +305,20 @@ namespace renderer::lighting::probes
             if(bufferparameter) bufferparameter(GL_SHADER_STORAGE_BUFFER, GL_BUFFER_SIZE, &actual);
             glBindBuffer_(GL_SHADER_STORAGE_BUFFER, previous);
             return actual == GLint64(bytes);
+        }
+
+        bool uploaddisplaybuffer(GLuint &buffer, size_t bytes, const void *data)
+        {
+            const auto bufferparameter = reinterpret_cast<PFNGLGETBUFFERPARAMETERIVPROC>(SDL_GL_GetProcAddress("glGetBufferParameteriv"));
+            if(!bufferparameter || !bytes || bytes > size_t(INT_MAX)) return false;
+            GLint previous = 0, actual = 0;
+            glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &previous);
+            if(!buffer) glGenBuffers_(1, &buffer);
+            glBindBuffer_(GL_ARRAY_BUFFER, buffer);
+            glBufferData_(GL_ARRAY_BUFFER, GLsizeiptr(bytes), data, GL_STATIC_DRAW);
+            bufferparameter(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &actual);
+            glBindBuffer_(GL_ARRAY_BUFFER, GLuint(previous));
+            return actual == GLint(bytes);
         }
 
         Cell cellat(const vec &position)
@@ -349,7 +438,8 @@ namespace renderer::lighting::probes
             }
         }
 
-        bool uploadvolume(const std::vector<Cell> &cells, const std::vector<Probe> &positions, GLuint &grid, GLuint &volume, int &gridmask)
+        bool uploadvolume(const std::vector<Cell> &cells, const std::vector<Probe> &positions, GLuint &grid, GLuint &volume,
+                          int &gridmask, bool bake)
         {
             std::vector<Cell> table(tablesize(cells.size()));
             gridmask = int(table.size() - 1);
@@ -365,8 +455,11 @@ namespace renderer::lighting::probes
             Probe counter = {};
             counter.position = vec4(0, 0, 0, 0);
             records.push_back(counter);
-            return upload(grid, table.size()*sizeof(Cell), table.data(), GL_STATIC_DRAW) &&
-                   upload(volume, records.size()*sizeof(Probe), records.data(), GL_STATIC_DRAW);
+            if(bake)
+                return upload(grid, table.size()*sizeof(Cell), table.data(), GL_STATIC_DRAW) &&
+                       upload(volume, records.size()*sizeof(Probe), records.data(), GL_STATIC_DRAW);
+            return uploaddisplaybuffer(grid, table.size()*sizeof(Cell), table.data()) &&
+                   uploaddisplaybuffer(volume, records.size()*sizeof(Probe), records.data());
         }
 
         bool buildlookup(const baking::LightmapLayout &layout)
@@ -504,18 +597,18 @@ namespace renderer::lighting::probes
             roulette = baking::gibakerussianroulette;
             bakemode = giprobebakemode;
             place(layout);
-            if(positions.empty() || !uploadvolume(cells, positions, grid, volume, gridmask) ||
+            if(positions.empty() || !uploadvolume(cells, positions, grid, volume, gridmask, true) ||
                !upload(history, positions.size()*accumulationbytes, nullptr, GL_DYNAMIC_COPY) || !setupraster()) return false;
             return bakemode || (buildlookup(layout) && copyatlases(layout));
         }
 
         bool readprobes(std::vector<Probe> &probes)
         {
-            if(state != COMPLETE || !volume) return false;
+            if(state != COMPLETE || !volume || !glGetBufferSubData_) return false;
             GLint previous;
             glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previous);
             glBindBuffer_(GL_COPY_READ_BUFFER, volume);
-            glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
+            if(glMemoryBarrier_) glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
             probes.resize(positions.size());
             glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, probes.size()*sizeof(Probe), probes.data());
             glBindBuffer_(GL_COPY_READ_BUFFER, previous);
@@ -587,7 +680,7 @@ namespace renderer::lighting::probes
         {
             const uint64_t current = baking::lightmapdisplayprobesource();
             string name;
-            if(!current || glslversion < 430 || maxdrawbufs < 5 || !hasAFBO || !hasTF ||
+            if(!current || !baking::bakedlightmapsupported() ||
                !baking::lightmapsidecarpath(name, "probes")) return false;
             std::unique_ptr<stream> file(openfile(name, "rb"));
             if(!file) return false;
@@ -630,7 +723,15 @@ namespace renderer::lighting::probes
             if(!anyvalid || (checksumlo | (checksumhi << 32)) != probecachechecksum(loadedcells, loadedprobes)) return false;
             GLuint newgrid = 0, newvolume = 0;
             int newmask;
-            if(!uploadvolume(loadedcells, loadedprobes, newgrid, newvolume, newmask))
+            if(!uploadvolume(loadedcells, loadedprobes, newgrid, newvolume, newmask, false))
+            {
+                const GLuint buffers[] = { newgrid, newvolume };
+                glDeleteBuffers_(2, buffers);
+                return false;
+            }
+            ProbeTextures newtextures;
+            newtextures.attach(newgrid, newvolume, newmask + 1, int(loadedprobes.size()));
+            if(!newtextures.names[0] && !probessbosupported())
             {
                 const GLuint buffers[] = { newgrid, newvolume };
                 glDeleteBuffers_(2, buffers);
@@ -638,6 +739,7 @@ namespace renderer::lighting::probes
             }
             releasevolume();
             previous.cleanup();
+            displaytextures = newtextures;
             cells.swap(loadedcells);
             positions.swap(loadedprobes);
             grid = newgrid;
@@ -652,10 +754,19 @@ namespace renderer::lighting::probes
             return true;
         }
 
+        const ProbeTextures &probeframeviews()
+        {
+            return state == COMPLETE ? displaytextures : previous.textures;
+        }
+
         Shader *sampleshader(bool multisampled)
         {
-            defformatstring(name, "baked_probe_signal_%d_%d", multisampled, gdepthformat);
-            return generateshader(name, "exec sauerract/config/glsl/lighting/probes/sample.cfg; probesignalshader %s %d", name, multisampled);
+            if(multisampled && !hasMSS) return nullptr;
+            const int textured = probeframeviews().names[0] != 0;
+            if(!textured && !probessbosupported()) return nullptr;
+            defformatstring(name, "baked_probe_signal_%d_%d_%d", multisampled, gdepthformat, textured);
+            return generateshader(name, "exec sauerract/config/glsl/lighting/probes/sample.cfg; probesignalshader %s %d %d",
+                                  name, multisampled, textured);
         }
     }
 
@@ -697,12 +808,17 @@ namespace renderer::lighting::probes
         Shader *shader = sampleshader(msaasamples != 0);
         if(!shader || shader == nullshader) return;
         GLint combined = 0;
-        const bool separate = msaasamples || baking::lightmapworldprobefallback();
+        const bool separate = msaasamples || baking::lightmapworldprobefallback() || maxdrawbufs < 5;
         if(separate) glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
         frameactive = !separate || combined > SIGNAL_UNIT;
     }
 
-    void update()
+    bool bakingactive()
+    {
+        return state == RUNNING && baking::lightmapprobesource() && baking::lightmapprobeinputsready();
+    }
+
+    void update(bool lightsready)
     {
         if(state == IDLE || drawtex) return;
         const uint64_t current = state == COMPLETE ? baking::lightmapdisplayprobesource() : baking::lightmapprobesource();
@@ -735,6 +851,7 @@ namespace renderer::lighting::probes
                 abandonbake(ready == GL_WAIT_FAILED ? "could not confirm the finished bake" : "no usable probes");
                 return;
             }
+            displaytextures.attach(grid, volume, gridmask + 1, int(positions.size()));
             previous.cleanup();
             transition(COMPLETE, "complete");
             savepending = true;
@@ -750,6 +867,11 @@ namespace renderer::lighting::probes
         if(glslversion < 430 || maxdrawbufs < 5 || !hasAFBO || !hasTF || !glGetBufferSubData_)
         {
             transition(PAUSED, "requires OpenGL 4.3 and the receiver G-buffer");
+            return;
+        }
+        if(!lightsready)
+        {
+            status = "waiting for bake light storage";
             return;
         }
         if(!source)
@@ -911,7 +1033,10 @@ namespace renderer::lighting::probes
         Shader *shader = sampleshader(samples != 0);
         if(!shader || shader == nullshader) return;
         const bool retained = state != COMPLETE;
-        const BufferBinding cellbinding(3, retained ? previous.grid : grid), probebinding(4, retained ? previous.volume : volume);
+        const ProbeTextures &views = probeframeviews();
+        const bool ssbo = !views.names[0];
+        const ProbeTextureBinding texturebinding(views);
+        const BufferBinding cellbinding(3, retained ? previous.grid : grid, ssbo), probebinding(4, retained ? previous.volume : volume, ssbo);
         glActiveTexture_(GL_TEXTURE4);
         glBindTexture(samples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, inputs.shadowoffset);
         shader->set();
@@ -935,7 +1060,7 @@ namespace renderer::lighting::probes
         if(drawtex || !giprobesdebug || positions.empty()) return;
         if(giprobesdebug >= 8)
         {
-            if(state != COMPLETE || !glDrawArraysInstanced_) return;
+            if(state != COMPLETE || !probessbosupported() || !glDrawArraysInstanced_) return;
             Shader *shader = generateshader("baked_probe_glyph", "exec sauerract/config/glsl/lighting/probes/sample.cfg; "
                                             "exec sauerract/config/glsl/lighting/probes/debug.cfg; probedebugshader baked_probe_glyph");
             if(!shader || shader == nullshader) return;
@@ -1037,7 +1162,7 @@ namespace renderer::lighting::probes
                 (unsigned long long)gpu, (unsigned long long)screen,
                 (unsigned long long)(cells.capacity()*sizeof(Cell) + (positions.capacity() + debugpositions.capacity())*sizeof(Probe)),
                 (unsigned long long)cache);
-        if(physical() && giprobes)
+        if(giprobes)
         {
             const bool worldbaked = baking::lightmapbakepreviewactive() || baking::lightmapautomaticdisplay();
             conoutf(active() ? "Baked model probes active" : worldbaked ? "Baked world lighting active" : "Legacy ambient lighting selected");

@@ -13,7 +13,8 @@ namespace renderer::lighting
         bool active();
         bool loadsavedprobes();
         void resavesidecar();
-        void update();
+        bool bakingactive();
+        void update(bool lightsready);
         void cleanup();
         void layoutchanged();
         constexpr int SIGNAL_UNIT = 28;

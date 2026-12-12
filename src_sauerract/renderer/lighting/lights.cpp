@@ -86,6 +86,7 @@ namespace renderer
             FrameStats stats;
             std::vector<MapLight> maplights;
             std::vector<int> edited, animated;
+            int directstoragecapability;
             size_t blockcapacity, staticlocals, dynamiccount;
             int sunslot = -1;
             bool sunactive;
@@ -325,21 +326,31 @@ namespace renderer
             return light;
         }
 
-        bool lightstoragesupported()
+        bool bakelightstoragesupported()
         {
             if(blockcapacity) return true;
-            if(glcomputeversion < 430 || !hasSSBO || !glGetInteger64v_ || !glBindBufferBase_ || !glBufferSubData_ ||
+            if(glslversion < 430 || !hasSSBO || !glGetInteger64v_ || !glBindBufferBase_ || !glBufferSubData_ ||
                !glBindBuffer_ || !glGenBuffers_ || !glDeleteBuffers_ || !glBufferData_) return false;
-            GLint bindings = 0, fragment = 0, compute = 0;
+            GLint bindings = 0;
             glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
-            glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &fragment);
-            glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &compute);
-            if(bindings <= LOCAL_LIGHT_GRID_BINDING || fragment < 3 || compute < 2) return false;
+            if(bindings <= STATIC_LIGHT_BINDING) return false;
             GLint64 bytes = 0;
             glGetInteger64v_(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &bytes);
             if(bytes < GLint64(sizeof(GPULight))) return false;
             blockcapacity = size_t(min(bytes, GLint64(std::numeric_limits<GLsizeiptr>::max())))/sizeof(GPULight);
             return true;
+        }
+
+        bool lightstoragesupported()
+        {
+            if(directstoragecapability) return directstoragecapability > 0;
+            if(glcomputeversion < 430 || !bakelightstoragesupported()) return false;
+            GLint bindings = 0, fragment = 0, compute = 0;
+            glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &bindings);
+            glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &fragment);
+            glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &compute);
+            directstoragecapability = bindings > LOCAL_LIGHT_GRID_BINDING && fragment >= 3 && compute >= 2 ? 1 : -1;
+            return directstoragecapability > 0;
         }
 
         void adddynamiclight(uint32_t id, const vec &position, float range, const vec &color, const vec &direction, int spot, int flags)
@@ -352,7 +363,7 @@ namespace renderer
             dynamiclights.write(dynamiccount++, light);
         }
 
-        int collectlightstorage()
+        int collectlightstorage(bool direct)
         {
             stats = {};
             const Uint64 start = SDL_GetPerformanceCounter();
@@ -360,28 +371,32 @@ namespace renderer
             updatemaplights(entities);
             updatesceneemitters();
             dynamiccount = 0;
-            for(int index : animated)
+            if(direct)
             {
-                const MapLight &entry = maplights[index];
-                writemaplight(dynamiclights, dynamiccount, *entities[index], entry.id, true);
-                dynamiccount += entry.count;
+                for(int index : animated)
+                {
+                    const MapLight &entry = maplights[index];
+                    writemaplight(dynamiclights, dynamiccount, *entities[index], entry.id, true);
+                    dynamiccount += entry.count;
+                }
+                collectdynamiclights();
+                dynamiclights.trim(dynamiccount);
             }
-            collectdynamiclights();
-            dynamiclights.trim(dynamiccount);
             storage = { staticlights.name, dynamiclights.name, skytexture(), 0, int(staticlights.records.size()),
-                        int(dynamiclights.records.size()), sunslot, 0, sunactive, false, false, false, 0, 0, 0, 0, 0, 0 };
-            collectlocalbounds(staticlights.records.data(), dynamiclights.records.data(), storage);
+                        dynamiccount, sunslot, 0, sunactive, false, false, false, 0, 0, 0, 0, 0, 0 };
+            if(direct) collectlocalbounds(staticlights.records.data(), dynamiclights.records.data(), storage);
             const Uint64 collected = SDL_GetPerformanceCounter();
             stats.collection = elapsedmillis(start, collected);
             profiling::record(profiling::track(profiling::LIGHT_COLLECTION_CPU), profiling::LIGHT_COLLECTION_CPU, stats.collection);
             return storage.directdemand;
         }
 
-        bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard)
+        bool synclightstorage(int samplewidth, int sampleheight, bool checkerboard, bool direct)
         {
-            if(staticlights.records.size() > blockcapacity || dynamiclights.records.size() > blockcapacity)
+            if(staticlights.records.size() > blockcapacity || (direct && dynamiclights.records.size() > blockcapacity))
             {
-                conoutf(CON_WARN, "Physical light storage exceeds the GPU shader storage block limit. Using Legacy lighting.");
+                conoutf(CON_WARN, direct ? "Physical light storage exceeds the GPU shader storage block limit. Using Legacy lighting." :
+                                            "Bake light storage exceeds the GPU shader storage block limit.");
                 return false;
             }
             const Uint64 start = SDL_GetPerformanceCounter();
@@ -391,20 +406,24 @@ namespace renderer
                 for(GLenum error; (error = glGetError()) != GL_NO_ERROR;) if(glerr) glerror(__FILE__, __LINE__, error);
                 GLint previous = 0;
                 glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING, &previous);
-                uploaded = upload(staticlights) && upload(dynamiclights);
+                uploaded = upload(staticlights) && (!direct || upload(dynamiclights));
                 if(uploaded)
                 {
                     storage.staticbuffer = staticlights.name;
-                    storage.dynamicbuffer = dynamiclights.name;
-                    const uint32_t sunflags = storage.sunactive ? staticlights.records[storage.sunslot].metadata[2] : 0;
-                    uploaded = buildlocalgrid(storage, sunflags, samplewidth, sampleheight, checkerboard);
+                    if(direct)
+                    {
+                        storage.dynamicbuffer = dynamiclights.name;
+                        const uint32_t sunflags = storage.sunactive ? staticlights.records[storage.sunslot].metadata[2] : 0;
+                        uploaded = buildlocalgrid(storage, sunflags, samplewidth, sampleheight, checkerboard);
+                    }
                 }
                 glBindBuffer_(GL_SHADER_STORAGE_BUFFER, GLuint(previous));
             }
             stats.sync = elapsedmillis(start, SDL_GetPerformanceCounter());
             profiling::record(profiling::track(profiling::LIGHT_UPLOAD_CPU), profiling::LIGHT_UPLOAD_CPU, stats.sync);
             if(uploaded) return true;
-            conoutf(CON_WARN, "Could not upload Physical light storage. Using Legacy lighting.");
+            conoutf(CON_WARN, direct ? "Could not upload Physical light storage. Using Legacy lighting." :
+                                        "Could not upload bake light storage.");
             return false;
         }
 
@@ -438,6 +457,7 @@ namespace renderer
             storage = {};
             blockcapacity = 0;
             stats = {};
+            directstoragecapability = 0;
             rescan = true;
         }
 

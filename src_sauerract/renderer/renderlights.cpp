@@ -88,7 +88,7 @@ static bool usehmmshadowoffset()
 static bool recordhmmshadowoffset()
 {
     const bool physical = renderer::lighting::physical();
-    return ((hmm && (!hmmshadowmaps || physical)) || (physical && renderer::lighting::probes::active())) &&
+    return ((hmm && (!hmmshadowmaps || physical)) || renderer::lighting::probes::active()) &&
            maxdrawbufs >= 5 && hasAFBO && hasTF;
 }
 GLuint deferredshadowoffset(bool multisampled, bool physical)

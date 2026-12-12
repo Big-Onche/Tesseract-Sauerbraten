@@ -1,6 +1,7 @@
 #include "deferred.h"
 #include "lighttypes.h"
 #include "lightprofile.h"
+#include "baking/lightmap.h"
 #include "../shadows/sampling.h"
 #include "../profiler.h"
 #include "../cortao.h"
@@ -18,6 +19,7 @@ VAR(lightparamreuses, 1, 0, 0);
 VAR(forcespotlights, 1, 0, 0);
 
 static Shader *deferredlightshader = NULL, *deferredminimapshader = NULL, *deferredmsaapixelshader = NULL, *deferredmsaasampleshader = NULL;
+static Shader *deferredbakedshaders[2][3], *deferredbakededge[2];
 
 void cleardeferredlightshaders()
 {
@@ -25,9 +27,11 @@ void cleardeferredlightshaders()
     deferredminimapshader = NULL;
     deferredmsaapixelshader = NULL;
     deferredmsaasampleshader = NULL;
+    memset(deferredbakedshaders, 0, sizeof(deferredbakedshaders));
+    memset(deferredbakededge, 0, sizeof(deferredbakededge));
 }
 
-Shader *loaddeferredlightshader(const char *type = NULL)
+Shader *loaddeferredlightshader(const char *type = NULL, int baked = 0)
 {
     string common, shadow, sun;
     int commonlen = 0, shadowlen = 0, sunlen = 0;
@@ -45,6 +49,8 @@ Shader *loaddeferredlightshader(const char *type = NULL)
     {
         if(!multisample || msaalight) common[commonlen++] = 't';
         if(renderer::raytracing::reflectionsupported()) common[commonlen++] = 'j';
+        if(baked) common[commonlen++] = 'i';
+        if(baked == 2) common[commonlen++] = 'I';
         if(avatar && useavatarmask()) common[commonlen++] = 'd';
         if(lighttilebatch)
         {
@@ -98,14 +104,33 @@ Shader *loaddeferredlightshader(const char *type = NULL)
                           !minimap ? lighttilebatch : 0);
 }
 
+static void deferredsampleoptions(string &opts)
+{
+    if(msaalight > 2) copystring(opts, "MS");
+    else if(msaalight==2) copystring(opts, ghasstencil || !msaaedgedetect ? "MO" : "MOT");
+    else formatstring(opts, ghasstencil || !msaaedgedetect ? "MR%d" : "MRT%d", msaasamples);
+}
+
+static Shader *loadbakeddeferredshader(int baked, int msaapass)
+{
+    Shader *&shader = deferredbakedshaders[baked - 1][clamp(msaapass, 0, 2)];
+    if(!shader)
+    {
+        string opts;
+        if(msaapass > 1) deferredsampleoptions(opts);
+        else copystring(opts, msaapass ? "M" : "");
+        shader = loaddeferredlightshader(opts, baked);
+        if(!shader) shader = nullshader;
+    }
+    return shader != nullshader ? shader : nullptr;
+}
+
 void loaddeferredlightshaders()
 {
     if(msaasamples)
     {
         string opts;
-        if(msaalight > 2) copystring(opts, "MS");
-        else if(msaalight==2) copystring(opts, ghasstencil || !msaaedgedetect ? "MO" : "MOT");
-        else formatstring(opts, ghasstencil || !msaaedgedetect ? "MR%d" : "MRT%d", msaasamples);
+        deferredsampleoptions(opts);
         deferredmsaasampleshader = loaddeferredlightshader(opts);
         deferredmsaapixelshader = loaddeferredlightshader("M");
         deferredlightshader = msaalight ? deferredmsaapixelshader : loaddeferredlightshader("D");
@@ -642,13 +667,23 @@ static void renderlightbatches(Shader *s, int stencilref, bool transparent, floa
     }
 }
 
-void renderlights(float bsx1, float bsy1, float bsx2, float bsy2, const uint *tilemask,
-                  int stencilmask, int msaapass, bool transparent)
+static void renderrasterlights(float bsx1, float bsy1, float bsx2, float bsy2, const uint *tilemask,
+                               int stencilmask, int msaapass, bool transparent, const renderer::lighting::baking::BakedLightSignal &baked)
 {
     lightdebug::scope lighttimer(lightdebug::LIGHTS);
     if(drawtex != DRAWTEX_MINIMAP && !deferredlightshader) loaddeferredlightshaders();
     Shader *s = drawtex == DRAWTEX_MINIMAP ? deferredminimapshader :
                 (msaapass <= 0 ? deferredlightshader : (msaapass > 1 ? deferredmsaasampleshader : deferredmsaapixelshader));
+    int bakedmode = baked.probes ? 2 : baked.atlas ? 1 : 0;
+    while(bakedmode)
+    {
+        if(Shader *variant = loadbakeddeferredshader(bakedmode, msaapass))
+        {
+            s = variant;
+            break;
+        }
+        bakedmode = bakedmode == 2 && baked.atlas ? 1 : 0;
+    }
     if(!s || s == nullshader) return;
     renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_LIGHTS);
     const bool shared = renderer::profiling::recordingframe && profiletimer.share(renderer::profiling::LIGHTING);
@@ -660,6 +695,23 @@ void renderlights(float bsx1, float bsy1, float bsx2, float bsy2, const uint *ti
 
     bindlighttexs(msaapass, transparent);
     setlightglobals(transparent);
+
+    GLint atlasbinding = 0, probebinding = 0;
+    const GLenum probetarget = msaapass ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+    if(bakedmode)
+    {
+        glActiveTexture_(GL_TEXTURE2);
+        glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &atlasbinding);
+        glBindTexture(GL_TEXTURE_RECTANGLE, baked.atlas);
+        if(bakedmode == 2)
+        {
+            glActiveTexture_(GL_TEXTURE0 + 18);
+            glGetIntegerv(msaapass ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE, &probebinding);
+            glBindTexture(probetarget, baked.probes);
+        }
+        glActiveTexture_(GL_TEXTURE0);
+        GLOBALPARAMF(deferredBakedState, baked.atlas != 0, bakedmode == 2, baked.mode);
+    }
 
     gle::defvertex(3);
 
@@ -679,7 +731,20 @@ void renderlights(float bsx1, float bsy1, float bsx2, float bsy2, const uint *ti
         if(avatar) glStencilMask(~0x40);
         if(depthtestlights && depth) { glDisable(GL_DEPTH_TEST); depth = false; }
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        SETSHADER(msaaedgedetect);
+        Shader *edges = nullptr;
+        if(bakedmode)
+        {
+            Shader *&cached = deferredbakededge[bakedmode - 1];
+            if(!cached)
+            {
+                defformatstring(name, "bakedmsaaedge_%d_%d_%d", bakedmode, msaasamples, gdepthformat);
+                cached = generateshader(name, "bakedmsaaedgeshader %s %d", name, int(bakedmode == 2));
+                if(!cached) cached = nullshader;
+            }
+            if(cached != nullshader) edges = cached;
+        }
+        if(edges) edges->set();
+        else SETSHADER(msaaedgedetect);
         lightquad(-1, (tx1*2.0f)/vieww-1.0f, (ty1*2.0f)/viewh-1.0f, (tx2*2.0f)/vieww-1.0f, (ty2*2.0f)/viewh-1.0f, tilemask);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glStencilFunc(GL_EQUAL, stencilref = stencilmask, (avatar ? 0x40 : 0) | (msaalight==2 ? 0x07 : 0x0F));
@@ -745,6 +810,22 @@ void renderlights(float bsx1, float bsy1, float bsx2, float bsy2, const uint *ti
         glDepthMask(GL_TRUE);
         if(hasDBT && depthtestlights > 1) glDisable(GL_DEPTH_BOUNDS_TEST_EXT);
     }
+    if(bakedmode)
+    {
+        glActiveTexture_(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_RECTANGLE, GLuint(atlasbinding));
+        if(bakedmode == 2)
+        {
+            glActiveTexture_(GL_TEXTURE0 + 18);
+            glBindTexture(probetarget, GLuint(probebinding));
+        }
+        glActiveTexture_(GL_TEXTURE0);
+    }
+}
+
+void renderlights(float bsx1, float bsy1, float bsx2, float bsy2, const uint *tilemask, int stencilmask, int msaapass, bool transparent)
+{
+    renderrasterlights(bsx1, bsy1, bsx2, bsy2, tilemask, stencilmask, msaapass, transparent, {});
 }
 
 void shademinimap(const vec &color)
@@ -811,18 +892,42 @@ void preparedeferredlightshaders()
 
 void shadeopaquelights()
 {
-    if(renderer::lighting::physical())
+    using namespace renderer::lighting;
+    const bool multisampled = msaasamples != 0;
+    const bool shareddepth = !gdepthformat && (!multisampled || msaalight);
+    const OpaqueInputs inputs = { multisampled ? mscolortex : gcolortex, multisampled ? msnormaltex : gnormaltex,
+                                  multisampled ? msdepthtex : gdepthtex, deferredshadowoffset(multisampled, true),
+                                  shareddepth, ghasstencil > 1 };
+    if(physical())
     {
-        const bool shareddepth = !gdepthformat && (!msaasamples || msaalight);
-        const GLuint shadowoffset = deferredshadowoffset(msaasamples != 0, true);
         setambientlightglobals();
-        renderer::lighting::shadeopaque({ msaasamples ? mscolortex : gcolortex, msaasamples ? msnormaltex : gnormaltex,
-                                          msaasamples ? msdepthtex : gdepthtex, shadowoffset, shareddepth, ghasstencil > 1 });
+        shadeopaque(inputs);
+        return;
     }
-    else if(msaasamples && (msaalight || !drawtex))
+
+    baking::BakedLightSignal baked;
+    if(!drawtex && baking::lightmapbakesignalmode())
     {
-        if((ghasstencil && msaaedgedetect) || msaalight==2) loopi(2) renderlights(-1, -1, 1, 1, NULL, 0, i+1);
-        else renderlights(-1, -1, 1, 1, NULL, 0, drawtex ? -1 : 3);
+        // The original depth attachment is restored before the deferred visibility passes.
+        const GLenum target = multisampled ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+        if(inputs.depthattached)
+        {
+            glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, 0, 0);
+            if(inputs.packedstencil) glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, target, 0, 0);
+        }
+        baked = baking::preparebakedsignal(inputs, msaasamples);
+        if(inputs.depthattached)
+        {
+            glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, inputs.depth, 0);
+            if(inputs.packedstencil) glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, target, inputs.depth, 0);
+        }
     }
-    else renderlights();
+
+    if(multisampled && (msaalight || !drawtex))
+    {
+        if((ghasstencil && msaaedgedetect) || msaalight == 2)
+            loopi(2) renderrasterlights(-1, -1, 1, 1, nullptr, 0, i + 1, false, baked);
+        else renderrasterlights(-1, -1, 1, 1, nullptr, 0, drawtex ? -1 : 3, false, baked);
+    }
+    else renderrasterlights(-1, -1, 1, 1, nullptr, 0, 0, false, baked);
 }

@@ -109,6 +109,7 @@ namespace renderer
 
         void beginview(int samples, bool preserve, bool hmmreceiver)
         {
+            if(mapready) probes::beginview();
             if(!raytracedlighting || !mapready)
             {
                 if(requested)
@@ -119,8 +120,7 @@ namespace renderer
                 return;
             }
 
-            probes::beginview();
-            const bool separateprobes = probes::active() && (samples || baking::lightmapworldprobefallback());
+            const bool separateprobes = probes::active();
             const DirectLayout current = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
                                            gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0,
                                            separateprobes ? 2 : int(baking::lightmapbakesignalmode() != 0) };
@@ -284,21 +284,38 @@ namespace renderer
 
         void updatelights()
         {
-            if(!physical()) return;
-            const int direct = collectlightstorage();
-            setupcapture(direct);
-            int width = 0, height = 0;
-            const bool checkerboard = (scaledsignals & TEMPORAL_DIRECT) != 0 && directcapturesize(width, height);
-            const int recorddemand = DIRECT_SPECULAR | (checkerboard ? 0 : DIRECT_DELTA);
-            if(!(direct & recorddemand)) width = height = 0;
-            if(synclightstorage(width, height, checkerboard))
+            if(!mapready || drawtex) return;
+            const bool direct = physical();
+            const bool bake = baking::lightmapbakerunning(baking::SKY_BAKE) || baking::lightmapbakerunning(baking::INDIRECT_BAKE) ||
+                              baking::lightmapbakeautomatic(baking::SKY_BAKE) || baking::lightmapbakeautomatic(baking::INDIRECT_BAKE) ||
+                              probes::bakingactive();
+            bool lightsready = false;
+            if(direct || (bake && bakelightstoragesupported()))
             {
-                baking::renderlightmapbakes();
-                probes::update();
-                return;
+                const int demand = collectlightstorage(direct);
+                int width = 0, height = 0;
+                bool checkerboard = false;
+                if(direct)
+                {
+                    setupcapture(demand);
+                    checkerboard = (scaledsignals & TEMPORAL_DIRECT) != 0 && directcapturesize(width, height);
+                    const int recorddemand = DIRECT_SPECULAR | (checkerboard ? 0 : DIRECT_DELTA);
+                    if(!(demand & recorddemand)) width = height = 0;
+                }
+                lightsready = synclightstorage(width, height, checkerboard, direct);
+                if(direct && !lightsready)
+                {
+                    directshader = nullptr;
+                    resetphysical();
+                    if(bake && bakelightstoragesupported())
+                    {
+                        collectlightstorage(false);
+                        lightsready = synclightstorage(0, 0, false, false);
+                    }
+                }
             }
-            directshader = NULL;
-            resetphysical();
+            baking::renderlightmapbakes(lightsready);
+            probes::update(lightsready);
         }
 
         void shadeopaque(const OpaqueInputs &inputs)

@@ -118,6 +118,14 @@ namespace renderer
             void lightmapmapwritten(const char *name, uint crc);
             void renderlightmapdebug();
             void drawlightmapdebug(int width, int height);
+            struct BakedLightSignal
+            {
+                GLuint atlas = 0, probes = 0;
+                int mode = 0;
+            };
+
+            bool bakedlightmapsupported();
+            BakedLightSignal preparebakedsignal(const OpaqueInputs &inputs, int samples);
             int lightmapbakesignalmode();
             extern int lightmapsignaldebug;
             extern int lightmapvisibilitydebug;
@@ -156,7 +164,7 @@ namespace renderer
             bool lightmapprobeinputsready();
             void lightmapbakewaiting(BakeSignal signal, const char *reason);
             void lightmapbakebatch(BakeSignal signal, Shader &trace, bool sparse);
-            void renderlightmapbakes();
+            void renderlightmapbakes(bool lightsready);
         }
     }
 }
