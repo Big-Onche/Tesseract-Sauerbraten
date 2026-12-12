@@ -722,7 +722,7 @@ namespace renderer::lighting::baking
                 const int flags = identflags;
                 identflags &= ~IDF_PERSIST;
                 const bool loaded = execfile("sauerract/config/glsl/lighting/spatial.cfg") &&
-                                    execfile("sauerract/config/glsl/lighting/baking/lightmapdenoise.cfg");
+                                    execfile("sauerract/config/glsl/raytracing/baking/lightmapdenoise.cfg");
                 identflags = flags;
                 std::unique_ptr<char[]> source(loaded ? executestr("lightmapdenoisesource") : nullptr);
                 if(!source || !source[0])
@@ -1348,7 +1348,8 @@ namespace renderer::lighting::baking
             if(visible.stage != VisibleWork::EMPTY || visibilityphase) return false;
             if(!preparesync() || !::renderer::lighting::gi::preparelightmapbakeshaders() ||
                !visibilityprogram(visibilityschedule, visibilityscheduleticket, visibilityschedulefailed, "Visible bake scheduling",
-                                  "lightmapondemandschedule", "sauerract/config/glsl/lighting/baking/ondemand.cfg") || !prepareupdates(true))
+                                  "lightmapondemandschedule", "sauerract/config/glsl/raytracing/baking/ondemand.cfg") ||
+               !prepareupdates(true))
             {
                 wait(visibilityschedulefailed || failedsparseprogram ? "could not prepare on-demand shaders" : "is preparing on-demand shaders");
                 return false;

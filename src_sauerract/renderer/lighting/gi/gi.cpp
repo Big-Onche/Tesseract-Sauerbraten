@@ -25,7 +25,7 @@ namespace renderer
                 constexpr int INCIDENT_UNIT = 25;
                 constexpr int STATS_BINDING = 13, STATS_WORDS = 36, SKY_ROWS = 32, SKY_COLUMNS = 64;
                 constexpr size_t DISTRIBUTION_HEADER = sizeof(uint)*(STATS_WORDS + SKY_ROWS*(SKY_COLUMNS + 1));
-                constexpr const char *shaderfile = "sauerract/config/glsl/lighting/gi/render.cfg";
+                constexpr const char *shaderfile = "sauerract/config/glsl/raytracing/gi/render.cfg";
 
                 struct Target
                 {
@@ -725,7 +725,7 @@ namespace renderer
                     const int flags = identflags;
                     identflags &= ~IDF_PERSIST;
                     alias("lightmapbakeshaderabi", "");
-                    const bool loaded = execfile("sauerract/config/glsl/lighting/baking/skybake.cfg");
+                    const bool loaded = execfile("sauerract/config/glsl/raytracing/baking/skybake.cfg");
                     identflags = flags;
                     return bakealiases = loaded && !strcmp(getalias("lightmapbakeshaderabi"), "7");
                 }
@@ -1032,7 +1032,7 @@ namespace renderer
                 defformatstring(name, "probe_bake_%d_%u_%d", materialmode + 1, stack, assisted);
                 bool pending = false;
                 Shader *trace = queueshader(name, pending, "exec sauerract/config/glsl/lighting/probes/sample.cfg; "
-                                            "exec sauerract/config/glsl/lighting/probes/bake.cfg; probebakeshader %s %d %u %d",
+                                            "exec sauerract/config/glsl/raytracing/baking/probes.cfg; probebakeshader %s %d %u %d",
                                             name, materialmode, stack, assisted);
                 if(!trace || trace == nullshader) return pending ? "preparing the probe trace shader" : "could not load the probe trace shader";
 
@@ -1137,7 +1137,7 @@ namespace renderer
                     return;
                 }
                 if(loadaliases() && !worlddebug.loaded)
-                    worlddebug.loaded = execfile("sauerract/config/glsl/lighting/baking/worlddebug.cfg");
+                    worlddebug.loaded = execfile("sauerract/config/glsl/raytracing/baking/worlddebug.cfg");
                 if(!worlddebug.loaded)
                 {
                     worlddebug.setstatus("shader definitions unavailable");
@@ -1329,7 +1329,7 @@ namespace renderer
                 if(!loadaliases()) return unavailable("GI shaders unavailable");
                 if((debugtrace || countdebug || adaptivedebug || momentdebug) && !diagnosticshaders)
                 {
-                    diagnosticshaders = execfile("sauerract/config/glsl/lighting/gi/debug.cfg");
+                    diagnosticshaders = execfile("sauerract/config/glsl/raytracing/gi/debug.cfg");
                     if(!diagnosticshaders) return unavailable("GI diagnostic shaders unavailable");
                 }
                 bool pending = false;

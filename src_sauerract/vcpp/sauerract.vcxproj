@@ -1452,7 +1452,7 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\..\sauerract\config\glsl\skylight.cfg" />
+    <None Include="..\..\sauerract\config\glsl\lighting\skylight.cfg" />
     <None Include="..\..\sauerract\config\glsl\impactfx.cfg" />
   </ItemGroup>
   <ItemGroup>

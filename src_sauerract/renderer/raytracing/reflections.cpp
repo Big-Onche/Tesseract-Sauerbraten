@@ -200,8 +200,6 @@ namespace renderer
                 if(program.ticket) return pollreflectionprogram(program);
                 program.attempted = true;
                 if(!execfile("sauerract/config/glsl/raytracing/reflections.cfg")) return false;
-                const char *source = getalias("rtreflectionsource");
-                if(!source || !*source) return false;
                 string profiledefine = "";
                 if(stage > 0 && stage < 6) formatstring(profiledefine, "#define RT_REFLECTION_PROFILE_STAGE %d\n", stage);
                 string traversaldefine = "";
@@ -209,24 +207,28 @@ namespace renderer
                     formatstring(traversaldefine, "#define RT_TRAVERSAL_STACK_WORDS %u\n", stackcapacity);
                 const bool bindless = kind == BINDLESS_TRACE || kind == BINDLESS_FALLBACK;
                 const bool shade = kind == BATCH_SHADE || kind == FALLBACK_SHADE;
+                const bool classify = kind == SSR_CLASSIFY;
+                defformatstring(command, "rtreflectionsource %d %d", classify, classify || bindless || shade);
+                std::unique_ptr<char[]> source(executestr(command));
+                if(!source || !source[0]) return false;
                 const char *sources[] =
                 {
                     "#version 430\n",
                     bindless ? "#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : require\n"
-                               "#define RT_REFLECTION_BINDLESS\n" : kind == SSR_CLASSIFY ? "" : "#define RT_REFLECTION_SPLIT\n",
+                               "#define RT_REFLECTION_BINDLESS\n" : classify ? "" : "#define RT_REFLECTION_SPLIT\n",
                     kind == COVERAGE_TRACE || kind == COVERAGE_FALLBACK ? "#define RT_REFLECTION_COVERAGE\n" : "",
                     kind == BATCHED_TRACE || kind == BATCHED_FALLBACK ? "#define RT_REFLECTION_BATCHED\n" : "",
                     shade ? "#define RT_REFLECTION_SHADE\n" : "",
-                    kind == SSR_CLASSIFY ? "#define RT_REFLECTION_CLASSIFY\n" : "",
+                    classify ? "#define RT_REFLECTION_CLASSIFY\n" : "",
                     kind >= BINDLESS_FALLBACK && kind <= BATCHED_FALLBACK ? "#define RT_REFLECTION_FALLBACK\n" : "",
                     kind == FALLBACK_SHADE ? "#define RT_REFLECTION_MASKED_SHADE\n" : "",
                     multisampled ? "#define RT_REFLECTION_MSAA\n" : "",
-                    rectangle && (bindless || shade || kind == SSR_CLASSIFY) ? "#define RT_REFLECTION_RECT_SHADOW\n" : "",
+                    rectangle && (bindless || shade || classify) ? "#define RT_REFLECTION_RECT_SHADOW\n" : "",
                     debug ? "#define RT_REFLECTION_DEBUG\n" : "",
                     bluenoise ? "#define RT_REFLECTION_BLUE_NOISE\n" : "", stats ? "#define RT_REFLECTION_STATS\n" : "",
                     stats & TRAVERSAL_STATS ? "#define RT_REFLECTION_TRAVERSAL_STATS\n" : "",
                     stats & MATERIAL_STATS ? "#define RT_REFLECTION_MATERIAL_STATS\n" : "",
-                    receiver ? "#define RT_REFLECTION_RECEIVER\n" : "", profiledefine, traversaldefine, source
+                    receiver ? "#define RT_REFLECTION_RECEIVER\n" : "", profiledefine, traversaldefine, source.get()
                 };
                 const char *const names[] =
                 {

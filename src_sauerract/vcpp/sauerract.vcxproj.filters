@@ -554,7 +554,7 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\..\sauerract\config\glsl\skylight.cfg">
+    <None Include="..\..\sauerract\config\glsl\lighting\skylight.cfg">
       <Filter>config</Filter>
     </None>
     <None Include="..\..\sauerract\config\glsl\impactfx.cfg">
