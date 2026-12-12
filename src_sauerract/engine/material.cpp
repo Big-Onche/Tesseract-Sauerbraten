@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/lighting/lights.h"
 #include "../renderer/raytracing/raytracing.h"
 
 struct QuadNode

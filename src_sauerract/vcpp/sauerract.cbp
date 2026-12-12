@@ -113,7 +113,6 @@
 		<Unit filename="../engine/clouds.cpp" />
 		<Unit filename="../engine/command.cpp" />
 		<Unit filename="../engine/console.cpp" />
-		<Unit filename="../engine/dynlight.cpp" />
 		<Unit filename="../engine/engine.h">
 			<Option compile="1" />
 			<Option weight="0" />
@@ -127,6 +126,7 @@
 		<Unit filename="../engine/lensflare.h" />
 		<Unit filename="../engine/light.cpp" />
 		<Unit filename="../engine/light.h" />
+		<Unit filename="../engine/lightshadows.h" />
 		<Unit filename="../engine/lightning.h" />
 		<Unit filename="../engine/main.cpp" />
 		<Unit filename="../engine/material.cpp" />
@@ -239,6 +239,13 @@
 		<Unit filename="../renderer/lighting/lighting.h" />
 		<Unit filename="../renderer/lighting/lights.cpp" />
 		<Unit filename="../renderer/lighting/direct.cpp" />
+		<Unit filename="../renderer/lighting/deferred.cpp" />
+		<Unit filename="../renderer/lighting/dynlights.cpp" />
+		<Unit filename="../renderer/lighting/lightculling.cpp" />
+		<Unit filename="../renderer/lighting/deferred.h" />
+		<Unit filename="../renderer/lighting/lightprofile.h" />
+		<Unit filename="../renderer/lighting/lights.h" />
+		<Unit filename="../renderer/lighting/lighttypes.h" />
 		<Unit filename="../renderer/lighting/gi/gi.cpp" />
 		<Unit filename="../renderer/lighting/gi/gi.h" />
 		<Unit filename="../renderer/lighting/baking/worlddebug.cpp" />

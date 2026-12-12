@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/lighting/lights.h"
 #include "../renderer/profiler.h"
 #include "../renderer/hmm.h"
 

@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "lighting/lights.h"
 #include "lighting/lighting.h"
 #include "profiler.h"
 #include "skylight.h"

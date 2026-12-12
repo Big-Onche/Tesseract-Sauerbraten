@@ -9,6 +9,7 @@
  */
 
 #include "engine.h"
+#include "lighting/lights.h"
 #include "profiler.h"
 #include "volumetrics.h"
 #include "particles/particles.h"

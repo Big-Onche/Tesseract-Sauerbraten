@@ -262,33 +262,7 @@ static inline cubeext &ext(cube &c)
 
 // renderlights
 
-#define LIGHTTILE_MAXW 16
-#define LIGHTTILE_MAXH 16
-
-extern int lighttilealignw, lighttilealignh, lighttilevieww, lighttileviewh, lighttilew, lighttileh;
-
-template<class T>
-static inline void calctilebounds(float sx1, float sy1, float sx2, float sy2, T &bx1, T &by1, T &bx2, T &by2)
-{
-    int tx1 = max(int(floor(((sx1 + 1)*0.5f*vieww)/lighttilealignw)), 0),
-        ty1 = max(int(floor(((sy1 + 1)*0.5f*viewh)/lighttilealignh)), 0),
-        tx2 = min(int(ceil(((sx2 + 1)*0.5f*vieww)/lighttilealignw)), lighttilevieww),
-        ty2 = min(int(ceil(((sy2 + 1)*0.5f*viewh)/lighttilealignh)), lighttileviewh);
-    bx1 = T((tx1 * lighttilew) / lighttilevieww);
-    by1 = T((ty1 * lighttileh) / lighttileviewh);
-    bx2 = T((tx2 * lighttilew + lighttilevieww - 1) / lighttilevieww);
-    by2 = T((ty2 * lighttileh + lighttileviewh - 1) / lighttileviewh);
-}
-
-static inline void masktiles(uint *tiles, float sx1, float sy1, float sx2, float sy2)
-{
-    int tx1, ty1, tx2, ty2;
-    calctilebounds(sx1, sy1, sx2, sy2, tx1, ty1, tx2, ty2);
-    for(int ty = ty1; ty < ty2; ty++) tiles[ty] |= ((1<<(tx2-tx1))-1)<<tx1;
-}
-
 enum { SM_NONE = 0, SM_REFLECT, SM_CUBEMAP, SM_CASCADE, SM_SPOT };
-
 extern int shadowmapping;
 
 extern vec shadoworigin, shadowdir;
@@ -447,7 +421,6 @@ extern void updatevabbs(bool force = false);
 
 extern int oqfrags;
 extern float alphafrontsx1, alphafrontsx2, alphafrontsy1, alphafrontsy2, alphabacksx1, alphabacksx2, alphabacksy1, alphabacksy2, alpharefractsx1, alpharefractsx2, alpharefractsy1, alpharefractsy2;
-extern uint alphatiles[LIGHTTILE_MAXH];
 extern vtxarray *visibleva, *shadowva;
 
 extern void visiblecubes(bool cull = true);
@@ -488,18 +461,11 @@ extern void genshadowmeshes();
 extern shadowmesh *findshadowmesh(int idx, extentity &e);
 extern void rendershadowmesh(shadowmesh *m);
 
-// dynlight
-
-extern void updatedynlights();
-extern int finddynlights();
-extern bool getdynlight(int n, vec &o, float &radius, vec &color, vec &dir, int &spot, int &flags);
-
 // material
 
 extern float matliquidsx1, matliquidsy1, matliquidsx2, matliquidsy2;
 extern float matsolidsx1, matsolidsy1, matsolidsx2, matsolidsy2;
 extern float matrefractsx1, matrefractsy1, matrefractsx2, matrefractsy2;
-extern uint matliquidtiles[LIGHTTILE_MAXH], matsolidtiles[LIGHTTILE_MAXH];
 extern vector<materialsurface> editsurfs, glasssurfs[4], watersurfs[4], waterfallsurfs[4], lavasurfs[4], lavafallsurfs[4];
 extern const bvec4 matnormals[6];
 
@@ -700,7 +666,6 @@ struct mapmodelinfo { string name; model *m, *collide; };
 extern vector<mapmodelinfo> mapmodels;
 
 extern float transmdlsx1, transmdlsy1, transmdlsx2, transmdlsy2;
-extern uint transmdltiles[LIGHTTILE_MAXH];
 
 extern void loadskin(const char *dir, const char *altdir, Texture *&skin, Texture *&masks);
 extern void resetmodelbatches();

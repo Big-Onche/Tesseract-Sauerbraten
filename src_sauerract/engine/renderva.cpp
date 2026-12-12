@@ -1,6 +1,7 @@
 // renderva.cpp: handles the occlusion and rendering of vertex arrays
 
 #include "engine.h"
+#include "../renderer/lighting/lights.h"
 #include "../renderer/profiler.h"
 #include "../renderer/hmm.h"
 

@@ -88,7 +88,6 @@ CLIENT_OBJS= \
 	engine/clouds.o \
 	engine/command.o \
 	engine/console.o \
-	engine/dynlight.o \
 	engine/grass.o \
 	engine/godrays.o \
 	engine/light.o \
@@ -126,6 +125,9 @@ CLIENT_OBJS= \
 	renderer/lighting/lighting.o \
 	renderer/lighting/lights.o \
 	renderer/lighting/direct.o \
+	renderer/lighting/deferred.o \
+	renderer/lighting/dynlights.o \
+	renderer/lighting/lightculling.o \
 	renderer/lighting/gi/gi.o \
 	renderer/lighting/baking/worlddebug.o \
 	renderer/lighting/baking/lightmap.o \
@@ -365,11 +367,11 @@ engine/console.o: shared/ents.h shared/command.h shared/glexts.h
 engine/console.o: shared/glemu.h shared/iengine.h shared/igame.h
 engine/console.o: engine/world.h engine/octa.h engine/light.h
 engine/console.o: engine/texture.h engine/bih.h engine/model.h
-engine/dynlight.o: engine/engine.h shared/cube.h shared/tools.h shared/geom.h
-engine/dynlight.o: shared/ents.h shared/command.h shared/glexts.h
-engine/dynlight.o: shared/glemu.h shared/iengine.h shared/igame.h
-engine/dynlight.o: engine/world.h engine/octa.h engine/light.h
-engine/dynlight.o: engine/texture.h engine/bih.h engine/model.h
+renderer/lighting/dynlights.o: engine/engine.h shared/cube.h shared/tools.h shared/geom.h
+renderer/lighting/dynlights.o: shared/ents.h shared/command.h shared/glexts.h
+renderer/lighting/dynlights.o: shared/glemu.h shared/iengine.h shared/igame.h
+renderer/lighting/dynlights.o: engine/world.h engine/octa.h engine/light.h
+renderer/lighting/dynlights.o: engine/texture.h engine/bih.h engine/model.h
 engine/grass.o: engine/engine.h shared/cube.h shared/tools.h shared/geom.h
 engine/grass.o: shared/ents.h shared/command.h shared/glexts.h shared/glemu.h
 engine/grass.o: shared/iengine.h shared/igame.h engine/world.h engine/octa.h
@@ -579,7 +581,7 @@ renderer/tonemap.o renderer/volumetrics.o $(filter renderer/particles/% renderer
 renderer/volumetrics.o $(filter renderer/particles/%,$(CLIENT_OBJS)): renderer/particles/particles.h
 engine/main.o engine/octarender.o engine/world.o engine/rendergl.o engine/rendermodel.o \
 $(filter renderer/raytracing/% renderer/particles/%,$(CLIENT_OBJS)): renderer/raytracing/raytracing.h
-engine/main.o engine/rendergl.o engine/renderlights.o engine/shader.o engine/world.o engine/dynlight.o engine/light.o \
+engine/main.o engine/rendergl.o engine/renderlights.o engine/shader.o engine/world.o renderer/lighting/dynlights.o engine/light.o \
 renderer/lighting/lighting.o renderer/lighting/lights.o renderer/lighting/direct.o renderer/lighting/sampling.o \
 renderer/lighting/shadows.o renderer/lighting/sun.o renderer/lighting/point.o renderer/lighting/spot.o renderer/lighting/area.o: renderer/lighting/lighting.h
 renderer/lighting/sky.o: renderer/lighting/lighting.h renderer/profiler.h
@@ -611,6 +613,18 @@ endif
 renderer/raytracing/scene.o: renderer/hmm.h
 renderer/raytracing/materials.o: renderer/renderer.h
 renderer/raytracing/benchmark.o: renderer/profiler.h
+
+engine/clouds.o engine/lensflare.o engine/material.o engine/renderlights.o engine/rendermodel.o engine/rendersky.o engine/renderva.o \
+engine/stain.o engine/world.o renderer/lighting/deferred.o renderer/lighting/dynlights.o renderer/lighting/lightculling.o \
+renderer/lighting/lights.o renderer/lighting/sky.o renderer/lighting/sun.o renderer/lighting/baking/skybake.o renderer/lighting/gi/gi.o \
+renderer/particles.o renderer/particles/lighting.o renderer/skylight.o renderer/volumetrics.o: renderer/lighting/lights.h
+engine/renderlights.o renderer/lighting/deferred.o renderer/lighting/lightculling.o: renderer/lighting/lighttypes.h
+engine/renderlights.o renderer/lighting/deferred.o renderer/lighting/lightculling.o: engine/lightshadows.h renderer/hmm.h renderer/lighting/lightprofile.h
+engine/renderlights.o renderer/renderer.o renderer/lighting/deferred.o renderer/lighting/lightculling.o renderer/lighting/sun.o: renderer/lighting/deferred.h
+renderer/lighting/deferred.o: renderer/profiler.h renderer/cortao.h renderer/particles/particles.h renderer/raytracing/raytracing.h \
+    renderer/renderer.h renderer/skylight.h renderer/volumetrics.h renderer/lighting/lighting.h
+renderer/lighting/lightculling.o: renderer/particles/particles.h renderer/lighting/lighting.h
+renderer/renderer.o: renderer/hdr.h renderer/renderer.h renderer/volumetrics.h renderer/profiler.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h
 shared/cube.h.gch: shared/command.h shared/glexts.h shared/glemu.h

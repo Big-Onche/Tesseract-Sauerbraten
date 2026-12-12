@@ -1,4 +1,5 @@
 #include "../../engine/engine.h"
+#include "lights.h"
 #include "../profiler.h"
 #include "../raytracing/raytracing.h"
 #include "lighting.h"

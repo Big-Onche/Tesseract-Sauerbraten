@@ -46,7 +46,7 @@
 		D1FCB14B18832B7500AFC227 /* command.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB0ED18832B7500AFC227 /* command.cpp */; };
 		D1FCB14C18832B7500AFC227 /* console.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB0EE18832B7500AFC227 /* console.cpp */; };
 		D1FCB14D18832B7500AFC227 /* stain.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB0EF18832B7500AFC227 /* stain.cpp */; };
-		D1FCB14E18832B7500AFC227 /* dynlight.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB0F018832B7500AFC227 /* dynlight.cpp */; };
+		D1FCB14E18832B7500AFC227 /* dynlights.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB0F018832B7500AFC227 /* dynlights.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine"; }; };
 		D1FCB14F18832B7500AFC227 /* grass.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB0F318832B7500AFC227 /* grass.cpp */; };
 		D1FCB15018832B7500AFC227 /* light.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB0F718832B7500AFC227 /* light.cpp */; };
 		D1FCB15118832B7500AFC227 /* main.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB0FA18832B7500AFC227 /* main.cpp */; };
@@ -122,6 +122,12 @@
 		4C5A02456D0041A1B50111B8 /* dispatch.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B7 /* dispatch.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50111BF /* reflections.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111BE /* reflections.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50111BA /* collisionmaterials.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50111B9 /* collisionmaterials.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		4C5A02456D0041A1B5011601 /* deferred.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011600 /* deferred.cpp */; };
+		4C5A02456D0041A1B5011603 /* lightculling.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011602 /* lightculling.cpp */; };
+		4C5A02456D0041A1B5011605 /* renderer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011604 /* renderer.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		4C5A02456D0041A1B5011607 /* bloom.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011606 /* bloom.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		4C5A02456D0041A1B5011609 /* tonemap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011608 /* tonemap.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		4C5A02456D0041A1B501160B /* volumetrics.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B501160A /* volumetrics.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -183,7 +189,7 @@
 		D1FCB0ED18832B7500AFC227 /* command.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = command.cpp; sourceTree = "<group>"; };
 		D1FCB0EE18832B7500AFC227 /* console.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = console.cpp; sourceTree = "<group>"; };
 		D1FCB0EF18832B7500AFC227 /* stain.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = stain.cpp; sourceTree = "<group>"; };
-		D1FCB0F018832B7500AFC227 /* dynlight.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = dynlight.cpp; sourceTree = "<group>"; };
+		D1FCB0F018832B7500AFC227 /* dynlights.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/dynlights.cpp; sourceTree = "<group>"; };
 		D1FCB0F118832B7500AFC227 /* engine.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = engine.h; sourceTree = "<group>"; };
 		D1FCB0F218832B7500AFC227 /* explosion.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = explosion.h; sourceTree = "<group>"; };
 		D1FCB0F318832B7500AFC227 /* grass.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = grass.cpp; sourceTree = "<group>"; };
@@ -300,6 +306,17 @@
 		4C5A02456D0041A1B50111B9 /* collisionmaterials.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = collisionmaterials.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111BB /* raytracing.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = raytracing.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50111BD /* internal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = internal.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011600 /* deferred.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/deferred.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011602 /* lightculling.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/lightculling.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011604 /* renderer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = renderer.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011606 /* bloom.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = bloom.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011608 /* tonemap.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tonemap.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B501160A /* volumetrics.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = volumetrics.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B501160C /* deferred.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/deferred.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B501160E /* lightprofile.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/lightprofile.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011610 /* lights.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/lights.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011612 /* lighttypes.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/lighttypes.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011614 /* lightshadows.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lightshadows.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -401,6 +418,17 @@
 				4C5A02456D0041A1B5011151 /* hmm.h */,
 				4C5A02456D0041A1B5011201 /* lighting.cpp */,
 				4C5A02456D0041A1B5011203 /* lighting.h */,
+				D1FCB0F018832B7500AFC227 /* dynlights.cpp */,
+				4C5A02456D0041A1B5011600 /* deferred.cpp */,
+				4C5A02456D0041A1B5011602 /* lightculling.cpp */,
+				4C5A02456D0041A1B5011604 /* renderer.cpp */,
+				4C5A02456D0041A1B5011606 /* bloom.cpp */,
+				4C5A02456D0041A1B5011608 /* tonemap.cpp */,
+				4C5A02456D0041A1B501160A /* volumetrics.cpp */,
+				4C5A02456D0041A1B501160C /* deferred.h */,
+				4C5A02456D0041A1B501160E /* lightprofile.h */,
+				4C5A02456D0041A1B5011610 /* lights.h */,
+				4C5A02456D0041A1B5011612 /* lighttypes.h */,
 				4C5A02456D0041A1B5011211 /* lights.cpp */,
 				4C5A02456D0041A1B5011221 /* direct.cpp */,
 				82EEA26B665643CBBB0A6BE1 /* gi.cpp */,
@@ -520,7 +548,6 @@
 				D1FCB0EC18832B7500AFC227 /* client.cpp */,
 				D1FCB0ED18832B7500AFC227 /* command.cpp */,
 				D1FCB0EE18832B7500AFC227 /* console.cpp */,
-				D1FCB0F018832B7500AFC227 /* dynlight.cpp */,
 				D1FCB0F118832B7500AFC227 /* engine.h */,
 				D1FCB0F218832B7500AFC227 /* explosion.h */,
 				D1FCB0F318832B7500AFC227 /* grass.cpp */,
@@ -529,6 +556,7 @@
 				D1FCB0F618832B7500AFC227 /* lensflare.h */,
 				D1FCB0F718832B7500AFC227 /* light.cpp */,
 				D1FCB0F818832B7500AFC227 /* light.h */,
+				4C5A02456D0041A1B5011614 /* lightshadows.h */,
 				D1FCB0F918832B7500AFC227 /* lightning.h */,
 				D1FCB0FA18832B7500AFC227 /* main.cpp */,
 				D1FCB0FC18832B7500AFC227 /* material.cpp */,
@@ -702,7 +730,13 @@
 				D1FCB14A18832B7500AFC227 /* client.cpp in Sources */,
 				D1FCB14B18832B7500AFC227 /* command.cpp in Sources */,
 				D1FCB14C18832B7500AFC227 /* console.cpp in Sources */,
-				D1FCB14E18832B7500AFC227 /* dynlight.cpp in Sources */,
+				D1FCB14E18832B7500AFC227 /* dynlights.cpp in Sources */,
+				4C5A02456D0041A1B5011601 /* deferred.cpp in Sources */,
+				4C5A02456D0041A1B5011603 /* lightculling.cpp in Sources */,
+				4C5A02456D0041A1B5011605 /* renderer.cpp in Sources */,
+				4C5A02456D0041A1B5011607 /* bloom.cpp in Sources */,
+				4C5A02456D0041A1B5011609 /* tonemap.cpp in Sources */,
+				4C5A02456D0041A1B501160B /* volumetrics.cpp in Sources */,
 				D1FCB14F18832B7500AFC227 /* grass.cpp in Sources */,
 				D1FCB15018832B7500AFC227 /* light.cpp in Sources */,
 				D1FCB15118832B7500AFC227 /* main.cpp in Sources */,

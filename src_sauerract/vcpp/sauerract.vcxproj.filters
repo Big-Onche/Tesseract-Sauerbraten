@@ -31,9 +31,6 @@
     <ClCompile Include="..\shared\crypto.cpp">
       <Filter>shared</Filter>
     </ClCompile>
-    <ClCompile Include="..\engine\dynlight.cpp">
-      <Filter>engine</Filter>
-    </ClCompile>
     <ClCompile Include="..\game\entities.cpp">
       <Filter>game</Filter>
     </ClCompile>
@@ -101,6 +98,18 @@
       <Filter>engine</Filter>
     </ClCompile>
     <ClCompile Include="..\renderer\skylight.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\renderer.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\bloom.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\tonemap.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\volumetrics.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\renderer\hmm.cpp">
@@ -182,6 +191,15 @@
       <Filter>renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\renderer\lighting\direct.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\deferred.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\dynlights.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\lighting\lightculling.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\renderer\lighting\gi\gi.cpp">
@@ -417,6 +435,9 @@
     <ClInclude Include="..\engine\light.h">
       <Filter>engine</Filter>
     </ClInclude>
+    <ClInclude Include="..\engine\lightshadows.h">
+      <Filter>engine</Filter>
+    </ClInclude>
     <ClInclude Include="..\engine\lightning.h">
       <Filter>engine</Filter>
     </ClInclude>
@@ -469,6 +490,18 @@
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\lighting\lighting.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\lighting\deferred.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\lighting\lightprofile.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\lighting\lights.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\lighting\lighttypes.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\lighting\gi\gi.h">

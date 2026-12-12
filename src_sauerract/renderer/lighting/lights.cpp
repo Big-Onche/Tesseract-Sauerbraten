@@ -1,6 +1,7 @@
 #include "../../engine/engine.h"
 #include "../profiler.h"
 #include "lighting.h"
+#include "lights.h"
 
 #include <algorithm>
 #include <cstddef>

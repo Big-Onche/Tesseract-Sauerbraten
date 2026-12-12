@@ -1,5 +1,7 @@
 #include "hdr.h"
 #include "volumetrics.h"
+#include "lighting/deferred.h"
+#include "profiler.h"
 
 namespace renderer
 {
@@ -41,4 +43,36 @@ namespace renderer
         cleanupeyeadaptation();
         cleanuptonemap();
     }
+}
+
+void shadesky()
+{
+    renderer::profiling::Scope gputimer(renderer::profiling::SKY);
+    glBindFramebuffer_(GL_FRAMEBUFFER, msaalight ? mshdrfbo : hdrfbo);
+    glViewport(0, 0, vieww, viewh);
+
+    drawskybox((hdrclear > 0 ? hdrclear-- : msaalight) > 0);
+}
+
+void shadegbuffer()
+{
+    if(msaasamples && !msaalight && !drawtex) resolvemsaadepth();
+    GLERROR;
+
+    timer *shcputimer = begintimer("deferred shading", false);
+    timer *shtimer = begintimer("deferred shading");
+
+    shadesky();
+
+    shadeopaquelights();
+    GLERROR;
+
+    if(!drawtex)
+    {
+        renderstains(STAINBUF_OPAQUE, false);
+        renderstains(STAINBUF_MAPMODEL, false);
+    }
+
+    endtimer(shtimer);
+    endtimer(shcputimer);
 }

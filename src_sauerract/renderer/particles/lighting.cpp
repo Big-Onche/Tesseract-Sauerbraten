@@ -1,4 +1,5 @@
 #include "../../engine/engine.h"
+#include "../lighting/lights.h"
 #include "particles.h"
 
 extern GlobalShaderParamState *getglobalparam(const char *name);

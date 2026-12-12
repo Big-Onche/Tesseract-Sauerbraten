@@ -2,6 +2,7 @@
 // good ol' OG particles ones are still in header
 
 #include "engine.h"
+#include "../renderer/lighting/lights.h"
 #include "../renderer/profiler.h"
 
 extern GLuint hdrfbo, mshdrfbo;

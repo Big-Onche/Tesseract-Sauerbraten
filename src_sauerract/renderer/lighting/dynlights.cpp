@@ -1,5 +1,6 @@
 #include "engine.h"
-#include "../renderer/lighting/lighting.h"
+#include "lights.h"
+#include "lighting.h"
 
 VARNP(dynlights, usedynlights, 0, 1, 1);
 VARP(dynlightdist, 0, 1024, 10000);
@@ -56,7 +57,8 @@ vector<dynlight *> closedynlights;
 
 static uint32_t lastlightingid = 0, maplightingstart = 0;
 
-void adddynlight(const vec &o, float radius, const vec &color, int fade, int peak, int flags, float initradius, const vec &initcolor, physent *owner, const vec &dir, int spot)
+void adddynlight(const vec &o, float radius, const vec &color, int fade, int peak, int flags, float initradius, const vec &initcolor, physent *owner,
+                 const vec &dir, int spot)
 {
     if(!usedynlights) return;
     if(o.dist(camera1->o) > dynlightdist || radius <= 0) return;
@@ -82,7 +84,8 @@ void adddynlight(const vec &o, float radius, const vec &color, int fade, int pea
     dynlights.insert(insert, d);
 }
 
-void lighttrail(const vec &s, const vec &e, int radius, int fade, int peak, const vec &color) // sauerract | cast lights along a ray (mostly the same func as particle_trail
+// Cast lights along a ray using the same spacing as particle_trail.
+void lighttrail(const vec &s, const vec &e, int radius, int fade, int peak, const vec &color)
 {
     vec v;
     float d = e.dist(s, v);

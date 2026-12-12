@@ -1,6 +1,7 @@
 // world.cpp: core map management stuff
 
 #include "engine.h"
+#include "../renderer/lighting/lights.h"
 #include "../renderer/lighting/lighting.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/skylight.h"
@@ -203,7 +204,6 @@ void modifyoctaentity(int flags, int id, extentity &e, cube *c, const ivec &cor,
 
 VAR(numoctaents, 1, 0, 0);
 vector<int> outsideents;
-int spotlights = 0, nospeclights = 0, smalphalights = 0;
 
 static bool modifyoctaent(int flags, int id, extentity &e)
 {
@@ -241,13 +241,7 @@ static bool modifyoctaent(int flags, int id, extentity &e)
     switch(e.type)
     {
         case ET_LIGHT:
-            if(e.attr5&L_NOSPEC) { if(!(flags&MODOE_ADD ? nospeclights++ : --nospeclights)) cleardeferredlightshaders(); }
-            if(e.attr5&L_SMALPHA)
-            {
-                if(!(flags&MODOE_ADD ?  smalphalights++ : --smalphalights)) cleardeferredlightshaders();
-            }
-            break;
-        case ET_SPOTLIGHT: if(!(flags&MODOE_ADD ? spotlights++ : --spotlights)) cleardeferredlightshaders(); break;
+        case ET_SPOTLIGHT: renderer::lighting::updatelegacyentitylight(e, (flags&MODOE_ADD) != 0); break;
         case ET_PARTICLES: clearparticleemitters(); break;
         case ET_MAPMODEL: if(flags&MODOE_CHANGED) renderer::skylight::invalidate(o, r); break;
         case ET_DECAL: if(flags&MODOE_CHANGED) changed(o, r, false); break;
@@ -1549,9 +1543,7 @@ void resetmap()
     entities::clearents();
     outsideents.setsize(0);
     numoctaents = 0;
-    spotlights = 0;
-    nospeclights = 0;
-    smalphalights = 0;
+    renderer::lighting::resetlegacyentitylights();
 }
 
 void startmap(const char *name)

@@ -1,4 +1,5 @@
 #include "lightmapinternal.h"
+#include "../lights.h"
 #include "../gi/gi.h"
 #include "../lighting.h"
 #include "../probes/probes.h"

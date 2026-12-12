@@ -1,6 +1,7 @@
 // clouds.cpp: ray-marched volumetric clouds
 
 #include "FastNoiseLite.h"
+#include "../renderer/lighting/lights.h"
 #include "engine.h"
 #include "../renderer/profiler.h"
 
