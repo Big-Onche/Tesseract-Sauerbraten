@@ -1,7 +1,7 @@
 #include "lighttypes.h"
 #include "lightprofile.h"
 #include "deferred.h"
-#include "../../engine/lightshadows.h"
+#include "../shadows/shadowresources.h"
 #include "../particles/particles.h"
 
 int spotlights = 0, nospeclights = 0, smalphalights = 0;
@@ -201,6 +201,20 @@ void viewlightscissor()
 }
 
 VARR(keeplargelights, 0 , 0, 1);
+
+void resetlights()
+{
+    lightparamcalculations = lightparamreuses = lightboundculled = lightshadowmeshused = lightshadowfaces = 0;
+    // Cache keys still refer to the outgoing view's collected lights.
+    rebuildshadowcache();
+
+    lights.setsize(0);
+    lightorder.setsize(0);
+
+    resetshadowatlas();
+
+    calctilesize();
+}
 
 void collectlights()
 {
@@ -505,4 +519,3 @@ void packlights()
 
     lightsvisible = lightorder.length() - lightsoccluded;
 }
-

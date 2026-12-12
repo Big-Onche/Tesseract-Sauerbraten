@@ -126,7 +126,7 @@
 		<Unit filename="../engine/lensflare.h" />
 		<Unit filename="../engine/light.cpp" />
 		<Unit filename="../engine/light.h" />
-		<Unit filename="../engine/lightshadows.h" />
+		<Unit filename="../engine/varender.h" />
 		<Unit filename="../engine/lightning.h" />
 		<Unit filename="../engine/main.cpp" />
 		<Unit filename="../engine/material.cpp" />
@@ -240,6 +240,11 @@
 		<Unit filename="../renderer/lighting/lights.cpp" />
 		<Unit filename="../renderer/lighting/direct.cpp" />
 		<Unit filename="../renderer/lighting/deferred.cpp" />
+		<Unit filename="../renderer/shadows/shadows.cpp" />
+		<Unit filename="../renderer/shadows/shadowgeometry.cpp" />
+		<Unit filename="../renderer/shadows/shadows.h" />
+		<Unit filename="../renderer/shadows/shadowresources.h" />
+		<Unit filename="../renderer/shadows/sampling.h" />
 		<Unit filename="../renderer/lighting/dynlights.cpp" />
 		<Unit filename="../renderer/lighting/lightculling.cpp" />
 		<Unit filename="../renderer/lighting/deferred.h" />

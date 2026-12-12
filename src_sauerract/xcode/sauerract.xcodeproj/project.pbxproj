@@ -128,6 +128,8 @@
 		4C5A02456D0041A1B5011607 /* bloom.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011606 /* bloom.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
 		4C5A02456D0041A1B5011609 /* tonemap.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011608 /* tonemap.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
 		4C5A02456D0041A1B501160B /* volumetrics.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B501160A /* volumetrics.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		4C5A02456D0041A1B5011701 /* shadows.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011700 /* shadows.cpp */; };
+		4C5A02456D0041A1B5011703 /* shadowgeometry.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011702 /* shadowgeometry.cpp */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -316,7 +318,12 @@
 		4C5A02456D0041A1B501160E /* lightprofile.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/lightprofile.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011610 /* lights.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/lights.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011612 /* lighttypes.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/lighttypes.h; sourceTree = "<group>"; };
-		4C5A02456D0041A1B5011614 /* lightshadows.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lightshadows.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011614 /* varender.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = varender.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011700 /* shadows.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = shadows/shadows.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011702 /* shadowgeometry.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = shadows/shadowgeometry.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011704 /* shadows.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shadows/shadows.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011706 /* shadowresources.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shadows/shadowresources.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011708 /* sampling.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shadows/sampling.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -426,6 +433,11 @@
 				4C5A02456D0041A1B5011608 /* tonemap.cpp */,
 				4C5A02456D0041A1B501160A /* volumetrics.cpp */,
 				4C5A02456D0041A1B501160C /* deferred.h */,
+				4C5A02456D0041A1B5011700 /* shadows.cpp */,
+				4C5A02456D0041A1B5011702 /* shadowgeometry.cpp */,
+				4C5A02456D0041A1B5011704 /* shadows.h */,
+				4C5A02456D0041A1B5011706 /* shadowresources.h */,
+				4C5A02456D0041A1B5011708 /* sampling.h */,
 				4C5A02456D0041A1B501160E /* lightprofile.h */,
 				4C5A02456D0041A1B5011610 /* lights.h */,
 				4C5A02456D0041A1B5011612 /* lighttypes.h */,
@@ -556,7 +568,7 @@
 				D1FCB0F618832B7500AFC227 /* lensflare.h */,
 				D1FCB0F718832B7500AFC227 /* light.cpp */,
 				D1FCB0F818832B7500AFC227 /* light.h */,
-				4C5A02456D0041A1B5011614 /* lightshadows.h */,
+				4C5A02456D0041A1B5011614 /* varender.h */,
 				D1FCB0F918832B7500AFC227 /* lightning.h */,
 				D1FCB0FA18832B7500AFC227 /* main.cpp */,
 				D1FCB0FC18832B7500AFC227 /* material.cpp */,
@@ -752,6 +764,8 @@
 				D1FCB15D18832B7500AFC227 /* pvs.cpp in Sources */,
 				D1FCB15E18832B7500AFC227 /* rendergl.cpp in Sources */,
 				D1FCB15F18832B7500AFC227 /* renderlights.cpp in Sources */,
+				4C5A02456D0041A1B5011701 /* shadows.cpp in Sources */,
+				4C5A02456D0041A1B5011703 /* shadowgeometry.cpp in Sources */,
 				D1FCB16018832B7500AFC227 /* rendermodel.cpp in Sources */,
 				D1FCB16118832B7500AFC227 /* renderparticles.cpp in Sources */,
 				D1FCB16218832B7500AFC227 /* rendersky.cpp in Sources */,

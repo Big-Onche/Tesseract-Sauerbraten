@@ -128,6 +128,8 @@ CLIENT_OBJS= \
 	renderer/lighting/deferred.o \
 	renderer/lighting/dynlights.o \
 	renderer/lighting/lightculling.o \
+	renderer/shadows/shadows.o \
+	renderer/shadows/shadowgeometry.o \
 	renderer/lighting/gi/gi.o \
 	renderer/lighting/baking/worlddebug.o \
 	renderer/lighting/baking/lightmap.o \
@@ -617,14 +619,21 @@ renderer/raytracing/benchmark.o: renderer/profiler.h
 engine/clouds.o engine/lensflare.o engine/material.o engine/renderlights.o engine/rendermodel.o engine/rendersky.o engine/renderva.o \
 engine/stain.o engine/world.o renderer/lighting/deferred.o renderer/lighting/dynlights.o renderer/lighting/lightculling.o \
 renderer/lighting/lights.o renderer/lighting/sky.o renderer/lighting/sun.o renderer/lighting/baking/skybake.o renderer/lighting/gi/gi.o \
-renderer/particles.o renderer/particles/lighting.o renderer/skylight.o renderer/volumetrics.o: renderer/lighting/lights.h
-engine/renderlights.o renderer/lighting/deferred.o renderer/lighting/lightculling.o: renderer/lighting/lighttypes.h
-engine/renderlights.o renderer/lighting/deferred.o renderer/lighting/lightculling.o: engine/lightshadows.h renderer/hmm.h renderer/lighting/lightprofile.h
-engine/renderlights.o renderer/renderer.o renderer/lighting/deferred.o renderer/lighting/lightculling.o renderer/lighting/sun.o: renderer/lighting/deferred.h
+renderer/particles.o renderer/particles/lighting.o renderer/shadows/shadows.o renderer/skylight.o renderer/volumetrics.o: renderer/lighting/lights.h
+renderer/lighting/deferred.o renderer/lighting/lightculling.o renderer/shadows/shadows.o renderer/shadows/shadowgeometry.o: \
+    renderer/lighting/lighttypes.h renderer/shadows/shadowresources.h renderer/hmm.h
+renderer/lighting/deferred.o renderer/lighting/lightculling.o renderer/shadows/shadows.o: renderer/lighting/lightprofile.h
+renderer/lighting/deferred.o renderer/shadows/shadows.o: renderer/shadows/sampling.h
+renderer/shadows/shadows.o: renderer/lighting/probes/probes.h renderer/lighting/lighting.h renderer/particles/particles.h \
+    renderer/profiler.h renderer/skylight.h
+engine/renderva.o renderer/shadows/shadowgeometry.o: engine/varender.h renderer/hmm.h renderer/lighting/lights.h
+renderer/shadows/shadowgeometry.o: renderer/lighting/lighting.h
+engine/renderlights.o renderer/renderer.o renderer/lighting/deferred.o renderer/lighting/lightculling.o \
+renderer/lighting/sun.o renderer/shadows/shadows.o: renderer/lighting/deferred.h
 renderer/lighting/deferred.o: renderer/profiler.h renderer/cortao.h renderer/particles/particles.h renderer/raytracing/raytracing.h \
     renderer/renderer.h renderer/skylight.h renderer/volumetrics.h renderer/lighting/lighting.h
 renderer/lighting/lightculling.o: renderer/particles/particles.h renderer/lighting/lighting.h
-renderer/renderer.o: renderer/hdr.h renderer/renderer.h renderer/volumetrics.h renderer/profiler.h
+renderer/renderer.o: renderer/hdr.h renderer/renderer.h renderer/volumetrics.h renderer/profiler.h renderer/raytracing/raytracing.h
 
 shared/cube.h.gch: shared/tools.h shared/geom.h shared/ents.h
 shared/cube.h.gch: shared/command.h shared/glexts.h shared/glemu.h
@@ -633,7 +642,7 @@ engine/engine.h.gch: shared/cube.h shared/tools.h shared/geom.h shared/ents.h
 engine/engine.h.gch: shared/command.h shared/glexts.h shared/glemu.h
 engine/engine.h.gch: shared/iengine.h shared/igame.h engine/world.h
 engine/engine.h.gch: engine/octa.h engine/light.h engine/texture.h
-engine/engine.h.gch: engine/bih.h engine/model.h
+engine/engine.h.gch: engine/bih.h engine/model.h renderer/shadows/shadows.h
 game/game.h.gch: shared/cube.h shared/tools.h shared/geom.h shared/ents.h
 game/game.h.gch: shared/command.h shared/glexts.h shared/glemu.h
 game/game.h.gch: shared/iengine.h shared/igame.h game/ai.h game/monster.h

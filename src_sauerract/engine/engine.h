@@ -11,6 +11,7 @@
 #include "texture.h"
 #include "bih.h"
 #include "model.h"
+#include "../renderer/shadows/shadows.h"
 
 extern dynent *player;
 extern physent *camera1;                // special ent that acts as camera, same object as player1 in FPS mode
@@ -262,69 +263,19 @@ static inline cubeext &ext(cube &c)
 
 // renderlights
 
-enum { SM_NONE = 0, SM_REFLECT, SM_CUBEMAP, SM_CASCADE, SM_SPOT };
-extern int shadowmapping;
-
-extern vec shadoworigin, shadowdir;
-extern float shadowradius, shadowbias;
-extern int shadowside, shadowspot, shadowtransparent;
-extern matrix4 shadowmatrix;
-
 extern void loaddeferredlightshaders();
 extern void cleardeferredlightshaders();
-extern void clearshadowcache();
-extern GLuint shadowatlastex;
-extern GLenum shadowatlastarget;
-extern uint bindreflectionlighting(int shadowunit, int &cascades, bool direct);
-extern int csmshadowmap, csmsplits;
-extern void bindvolumetriclighting(int shadowunit, int rhunit, int skyunit, int &csmcount, int &rhcount);
-
 extern void rendervolumetric(bool specialfog = false);
 extern void cleanupvolumetric();
-
-extern void findshadowvas(bool transparent = false);
-extern void findshadowmms();
-
-extern int calcshadowinfo(const extentity &e, vec &origin, float &radius, vec &spotloc, int &spotangle, float &bias);
-extern int dynamicshadowvas();
-extern int hmmshadowvas();
-extern int dynamicshadowvabounds(int mask, vec &bbmin, vec &bbmax);
-extern void rendershadowmapworld();
-extern void batchshadowmapmodels(bool skipmesh = false);
-extern void rendershadowatlas();
-extern void renderrsmgeom(bool dyntex = false);
-extern bool useradiancehints();
-extern void renderradiancehints();
-extern void clearradiancehintscache();
 extern void cleanuplights();
 extern void workinoq();
-
-extern int calcbbsidemask(const ivec &bbmin, const ivec &bbmax, const vec &lightpos, float bias);
-extern int calcspheresidemask(const vec &p, float radius, float bias);
-extern int calctrisidemask(const vec &p1, const vec &p2, const vec &p3, float bias);
-extern int cullfrustumsides(const vec &lightpos, float lightradius, float size, float border);
-extern int calcbbcsmsplits(const ivec &bbmin, const ivec &bbmax);
-extern int calcspherecsmsplits(const vec &center, float radius);
-extern int calcbbrsmsplits(const ivec &bbmin, const ivec &bbmax);
-extern int calcspherersmsplits(const vec &center, float radius);
-
-static inline bool sphereinsidespot(const vec &dir, int spot, const vec &center, float radius)
-{
-    const vec2 &sc = sincos360[spot];
-    float cdist = dir.dot(center), cradius = radius + sc.y*cdist;
-    return sc.x*sc.x*(center.dot(center) - cdist*cdist) <= cradius*cradius;
-}
-static inline bool bbinsidespot(const vec &origin, const vec &dir, int spot, const ivec &bbmin, const ivec &bbmax)
-{
-    vec radius = vec(ivec(bbmax).sub(bbmin)).mul(0.5f), center = vec(bbmin).add(radius);
-    return sphereinsidespot(dir, spot, center.sub(origin), radius.magnitude());
-}
 
 extern matrix4 worldmatrix, linearworldmatrix, screenmatrix;
 
 extern int transparentlayer;
 
 extern GLenum hdrformat;
+extern int gethdrformat(int prec, int fallback = GL_RGB);
 extern int gw, gh, gdepthformat, ghasstencil;
 extern GLuint gfbo, hdrtex, gdepthtex, gcolortex, gnormaltex, gglowtex, gdepthrb, gstencilrb, refracttex;
 extern int msaasamples, msaalight;
@@ -421,7 +372,7 @@ extern void updatevabbs(bool force = false);
 
 extern int oqfrags;
 extern float alphafrontsx1, alphafrontsx2, alphafrontsy1, alphafrontsy2, alphabacksx1, alphabacksx2, alphabacksy1, alphabacksy2, alpharefractsx1, alpharefractsx2, alpharefractsy1, alpharefractsy2;
-extern vtxarray *visibleva, *shadowva;
+extern vtxarray *visibleva;
 
 extern void visiblecubes(bool cull = true);
 extern void setvfcP(const vec &bbmin = vec(-1, -1, -1), const vec &bbmax = vec(1, 1, 1));
@@ -431,7 +382,6 @@ extern void rendergeom();
 extern int findalphavas();
 extern void renderrefractmask();
 extern void renderalphageom(int side);
-extern void renderalphashadow(bool cullside = false);
 extern void rendermapmodels();
 extern void renderoutline();
 extern void cleanupva();
@@ -454,12 +404,6 @@ extern void endbb(bool mask = true);
 extern void drawbb(const ivec &bo, const ivec &br);
 
 extern void renderdecals();
-
-struct shadowmesh;
-extern void clearshadowmeshes();
-extern void genshadowmeshes();
-extern shadowmesh *findshadowmesh(int idx, extentity &e);
-extern void rendershadowmesh(shadowmesh *m);
 
 // material
 
@@ -671,9 +615,6 @@ extern void loadskin(const char *dir, const char *altdir, Texture *&skin, Textur
 extern void resetmodelbatches();
 extern void startmodelquery(occludequery *query);
 extern void endmodelquery();
-extern void rendershadowmodelbatches(bool dynmodel = true);
-extern void rendercubeshadowmodelbatches(int sidemask, const matrix4 *sidematrices, int x, int y, int size, int cullside);
-extern void shadowmaskbatchedmodels(bool dynshadow = true);
 extern void rendermapmodelbatches();
 extern void rendermodelbatches();
 extern void rendertransparentmodelbatches(int stencil = 0);

@@ -654,31 +654,6 @@ static inline int cullmodel(model *m, const vec &center, float radius, int flags
     return 0;
 }
 
-static inline int shadowmaskmodel(const vec &center, float radius)
-{
-    switch(shadowmapping)
-    {
-        case SM_REFLECT:
-            return calcspherersmsplits(center, radius);
-        case SM_CUBEMAP:
-        {
-            vec scenter = vec(center).sub(shadoworigin);
-            float sradius = radius + shadowradius;
-            if(scenter.squaredlen() >= sradius*sradius) return 0;
-            return calcspheresidemask(scenter, radius, shadowbias);
-        }
-        case SM_CASCADE:
-            return calcspherecsmsplits(center, radius);
-        case SM_SPOT:
-        {
-            vec scenter = vec(center).sub(shadoworigin);
-            float sradius = radius + shadowradius;
-            return scenter.squaredlen() < sradius*sradius && sphereinsidespot(shadowdir, shadowspot, scenter, radius) ? 1 : 0;
-        }
-    }
-    return 0;
-}
-
 void shadowmaskbatchedmodels(bool dynshadow)
 {
     loopv(batchedmodels)

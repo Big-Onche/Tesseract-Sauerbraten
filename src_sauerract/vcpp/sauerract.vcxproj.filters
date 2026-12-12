@@ -196,6 +196,12 @@
     <ClCompile Include="..\renderer\lighting\deferred.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\renderer\shadows\shadows.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\shadows\shadowgeometry.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\renderer\lighting\dynlights.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
@@ -435,7 +441,7 @@
     <ClInclude Include="..\engine\light.h">
       <Filter>engine</Filter>
     </ClInclude>
-    <ClInclude Include="..\engine\lightshadows.h">
+    <ClInclude Include="..\engine\varender.h">
       <Filter>engine</Filter>
     </ClInclude>
     <ClInclude Include="..\engine\lightning.h">
@@ -493,6 +499,15 @@
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\lighting\deferred.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\shadows\shadows.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\shadows\shadowresources.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\shadows\sampling.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\lighting\lightprofile.h">

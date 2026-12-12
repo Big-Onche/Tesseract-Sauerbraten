@@ -2,6 +2,7 @@
 #include "volumetrics.h"
 #include "lighting/deferred.h"
 #include "profiler.h"
+#include "raytracing/raytracing.h"
 
 namespace renderer
 {
@@ -75,4 +76,18 @@ void shadegbuffer()
 
     endtimer(shtimer);
     endtimer(shcputimer);
+}
+
+void workinoq()
+{
+    beginshadowqueries();
+    collectlights();
+
+    if(drawtex) return;
+
+    renderer::raytracing::begininstances();
+    game::rendergame();
+    renderer::raytracing::endinstances();
+
+    renderqueryshadows();
 }

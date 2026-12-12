@@ -4,6 +4,7 @@
 #include "../../engine/engine.h"
 
 // Client frame and shadow integration during the lighting extraction.
+void resetlights();
 void collectlights();
 void packlights();
 void marklightbatchalphashadow(ushort batch);
