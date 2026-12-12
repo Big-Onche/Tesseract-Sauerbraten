@@ -95,7 +95,7 @@ Shader *loaddeferredlightshader(const char *type = NULL, int baked = 0)
     if(!minimap)
     {
         if(avatar && ao) sun[sunlen++] = 'a';
-        if(lighttilebatch && (!usecsm || batchsunlight > (userh ? 1 : 0))) sun[sunlen++] = 'b';
+        if(!baked && lighttilebatch && (!usecsm || batchsunlight > (userh ? 1 : 0))) sun[sunlen++] = 'b';
     }
     sun[sunlen] = '\0';
 
@@ -586,6 +586,7 @@ static void renderlightbatches(Shader *s, int stencilref, bool transparent, floa
         if(!batch.overlaps(btx1, bty1, btx2, bty2, tilemask)) continue;
 
         int n = batch.numlights;
+        if(sunpass && !n) continue;
         float sx1 = 1, sy1 = 1, sx2 = -1, sy2 = -1, sz1 = 1, sz2 = -1;
         loopj(n)
         {
@@ -771,7 +772,9 @@ static void renderrasterlights(float bsx1, float bsy1, float bsx2, float bsy2, c
 
     if(hasDBT && depthtestlights > 1) glEnable(GL_DEPTH_BOUNDS_TEST_EXT);
 
-    bool sunpass = !lighttilebatch || drawtex == DRAWTEX_MINIMAP || (renderedcsmstate() && batchsunlight <= (gi && giscale && gidist ? 1 : 0));
+    // HDR composition of baked radiance is nonlinear. Keep local lights out of the base pass on every tile.
+    bool sunpass = bakedmode || !lighttilebatch || drawtex == DRAWTEX_MINIMAP ||
+                   (renderedcsmstate() && batchsunlight <= (gi && giscale && gidist ? 1 : 0));
     if(sunpass)
     {
         if(depthtestlights && depth) { glDisable(GL_DEPTH_TEST); depth = false; }
