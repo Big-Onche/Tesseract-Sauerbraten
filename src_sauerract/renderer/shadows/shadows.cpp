@@ -1,6 +1,7 @@
 #include "../../engine/engine.h"
 #include "sampling.h"
 #include "../lighting/deferred.h"
+#include "../lighting/baking/lightmap.h"
 #include "../lighting/lightprofile.h"
 #include "../lighting/probes/probes.h"
 #include "../particles/particles.h"
@@ -1148,7 +1149,8 @@ void radiancehints::bindparams()
 
 bool useradiancehints()
 {
-    return !(renderer::lighting::physical() && renderer::lighting::probes::active()) &&
+    return (!renderer::lighting::physical() || !renderer::lighting::probes::active() ||
+            renderer::lighting::baking::lightmapworldprobefallback()) &&
            !getdirectionallightcolor().iszero() && csmshadowmap && gi && giscale && gidist;
 }
 

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 
 extern string cfgname, sauerractcfgname;
@@ -96,6 +97,7 @@ namespace renderer::lighting::baking
             GLuint buffer = 0;
             GLsync fence = nullptr;
             uint page = 0;
+            bool retained = false;
             uint64_t key = 0, sourceversion = 0;
             PFNGLFENCESYNCPROC fencesync = nullptr;
             PFNGLCLIENTWAITSYNCPROC pollsync = nullptr;
@@ -110,12 +112,15 @@ namespace renderer::lighting::baking
                 fence = nullptr;
                 buffer = 0;
                 page = 0;
+                retained = false;
                 key = sourceversion = 0;
                 *source = 0;
             }
         } output, pairedoutput;
         uint64_t persistedkey = 0, persistedsource = 0, failedsource = 0;
-        constexpr uint sidecarversion = 1;
+        constexpr uint sidecarversion = 2;
+        bool legacycache;
+        string persistedpath = "";
         constexpr uint64_t hashseed = 14695981039346656037ull;
         constexpr uint64_t sidecarheadersize = 36, sidecarfootersize = 8;
         string savedmap = "";
@@ -168,11 +173,55 @@ namespace renderer::lighting::baking
             return key;
         }
 
-        uint64_t displaylayoutkey(const LightmapLayout &layout)
+        uint64_t staticentitykey(uint64_t key)
         {
-            const uint sizes[] = { uint(layout.size), uint(layout.padding), uint(layout.pages.size()),
-                                   uint(layout.charts.size()), uint(layout.triangles.size()) };
-            return cachechartkey(layout, hashbytes(hashbytes(hashseed, sizes, sizeof(sizes)), &layout.density, sizeof(layout.density)));
+            const auto append = [&](const auto &values) { key = hashbytes(key, &values, sizeof(values)); };
+            const auto &mapentities = entities::getents();
+            for(int type : { ET_MAPMODEL, ET_LIGHT, ET_SPOTLIGHT }) loopv(mapentities)
+            {
+                const extentity &entity = *mapentities[i];
+                if(entity.type != type) continue;
+                append(entity.type);
+                append(entity.o);
+                const short attributes[] = { entity.attr1, entity.attr2, entity.attr3, entity.attr4, entity.attr5 };
+                append(attributes);
+            }
+            LightKey lightkey(key);
+            writeLightTransfer(lightkey);
+            key = lightkey.key;
+            return key;
+        }
+
+        uint64_t sceneinputskey()
+        {
+            uint64_t key = staticentitykey(hashseed);
+            const auto &mapentities = entities::getents();
+            loopv(mapentities) if(mapentities[i]->type == ET_MAPMODEL)
+            {
+                const char *name = mapmodelname(mapentities[i]->attr2);
+                if(name) key = hashbytes(key, name, strlen(name) + 1);
+            }
+            for(const char *name : { "skybox", "lightingskyhdr" })
+            {
+                const ident *id = getident(name);
+                if(id && id->type == ID_SVAR) key = hashbytes(key, *id->storage.s, strlen(*id->storage.s) + 1);
+            }
+            for(const char *name : { "sunlight", "moonlight", "skyboxcolour", "yawsky", "atmo", "atmosunlight",
+                                     "lightingsky", "lightingsun", "lightingpoint", "lightingspot", "lightingarea" })
+            {
+                const int value = getvar(name);
+                key = hashbytes(key, &value, sizeof(value));
+            }
+            for(const char *name : { "sunlightscale", "sunlightyaw", "sunlightpitch", "moonlightscale", "moonlightyaw", "moonlightpitch",
+                                     "spinsky", "lightingskyintensity", "lightingskyconstant", "lightingskysolyaw", "lightingskysolpitch",
+                                     "lightingskysolradius", "atmoplanetsize", "atmoheight", "atmobright", "atmosunlightscale", "atmohaze",
+                                     "atmodensity", "atmoozone", "atmomultiscatter", "atmomieanisotropy", "atmoalpha",
+                                     "lightingpointemissionradius", "lightingspotemissionradius" })
+            {
+                const float value = getfvar(name);
+                key = hashbytes(key, &value, sizeof(value));
+            }
+            return key;
         }
 
         uint64_t cachelayoutkey(const LightmapLayout &layout)
@@ -188,19 +237,7 @@ namespace renderer::lighting::baking
             append(lighting);
             const int sources[] = { getvar("lightingsky"), lightingpoint, lightingspot, lightingarea, getvar("lightingsun") };
             append(sources);
-            const auto &mapentities = entities::getents();
-            for(int type : { ET_MAPMODEL, ET_LIGHT, ET_SPOTLIGHT }) loopv(mapentities)
-            {
-                const extentity &entity = *mapentities[i];
-                if(entity.type != type) continue;
-                append(entity.type);
-                append(entity.o);
-                const short attributes[] = { entity.attr1, entity.attr2, entity.attr3, entity.attr4, entity.attr5 };
-                append(attributes);
-            }
-            LightKey lightkey(key);
-            writeLightTransfer(lightkey);
-            key = lightkey.key;
+            key = staticentitykey(key);
             key = cachechartkey(layout, key);
             for(const char *name : { "sauerract/config/default_map_settings.cfg", static_cast<const char *>(cfgname),
                                      static_cast<const char *>(sauerractcfgname) })
@@ -242,7 +279,7 @@ namespace renderer::lighting::baking
             const BakeSignal signal;
             Run bakestate = IDLE;
             BakeEnvironment previous = {};
-            bool haveenvironment = false, restored = false;
+            bool haveenvironment = false, restored = false, dirty = false, previousdirty = false;
             const char *waiting = "";
             uint currentpage = 0, firsttexel = 0, submittedpages = 0, sweep = 0;
             uint64_t confirmedsamples = 0;
@@ -256,6 +293,7 @@ namespace renderer::lighting::baking
             GLuint pending = 0, readback = 0;
             int lastpublish = 0;
             int lastfilter = 0;
+            float skyintensity = -1, previousskyintensity = -1;
             uint64_t publication = 0;
             int filteriterations = 0;
             GLuint filterchanges = 0;
@@ -290,7 +328,7 @@ namespace renderer::lighting::baking
 
             bool wantsondemand() const
             {
-                return !restored && bakestate != COMPLETE && bakestate != PAUSED;
+                return !restored && !dirty && previousdisplay.empty() && bakestate != COMPLETE && bakestate != PAUSED;
             }
 
             int denoiseiterations() const
@@ -305,6 +343,12 @@ namespace renderer::lighting::baking
             }
 
             void endpoll();
+            bool hasdisplay() const
+            {
+                return !previousdisplay.empty() || (lastpublish && !publicationfailed);
+            }
+
+            bool publicationready() const;
             void releasepreviousdisplay();
             void resetpages(bool keepdisplay = false);
             GLuint displaytexture(uint page, bool raw) const;
@@ -324,7 +368,7 @@ namespace renderer::lighting::baking
             void updateatlas();
         };
         Bake sky = { SKY_BAKE }, gi = { INDIRECT_BAKE };
-        uint64_t publicationrevision = 0, compatibleprobes = 0, previousdisplayprobes = 0, retaineddisplaylayout = 0;
+        uint64_t publicationrevision = 0, compatibleprobes = 0, previousdisplayprobes = 0, retainedsource = 0;
 
         Bake &bake(BakeSignal signal)
         {
@@ -589,6 +633,8 @@ namespace renderer::lighting::baking
         {
             if(previousdisplay.empty()) return;
             previousdisplayprobes = 0;
+            previousdirty = false;
+            previousskyintensity = -1;
             for(const auto &textures : previousdisplay) glDeleteTextures(GLsizei(textures.size()), textures.data());
             previousdisplay.clear();
         }
@@ -599,13 +645,15 @@ namespace renderer::lighting::baking
             else if(previousdisplay.empty() && lastpublish && !publicationfailed)
             {
                 if(!previousdisplayprobes) previousdisplayprobes = lightmapprobesource();
+                previousdirty = dirty;
+                previousskyintensity = skyintensity;
                 previousdisplay.resize(pages.size());
                 for(uint i = 0; i < pages.size(); ++i)
                 {
                     Page &page = pages[i];
                     if(!page.published) continue;
                     GLuint &raw = lightmapbaketexture(signal, i);
-                    const GLuint filtered = !indirect() && probebakedtexture(signal, i) != raw ? page.filtered : 0;
+                    const GLuint filtered = probebakedtexture(signal, i) != raw ? page.filtered : 0;
                     previousdisplay[i] = { raw, filtered };
                     raw = 0;
                     if(filtered) page.filtered = 0;
@@ -637,7 +685,7 @@ namespace renderer::lighting::baking
             pages.clear();
             restored = false;
             if(pairedoutput.file) pairedoutput.close(true);
-            persistedkey = persistedsource = failedsource = 0;
+            if(!keepdisplay) persistedkey = persistedsource = failedsource = 0;
             currentpage = firsttexel = submittedpages = sweep = 0;
             confirmedsamples = 0;
             sweeptexels = 0;
@@ -652,6 +700,7 @@ namespace renderer::lighting::baking
             seconds = 0;
             lastsubmit = 0;
             lastpublish = lastfilter = 0;
+            skyintensity = -1;
             publication = 0;
             filteriterations = 0;
             if(filterchanges) glDeleteBuffers_(1, &filterchanges);
@@ -690,8 +739,9 @@ namespace renderer::lighting::baking
         void Bake::start()
         {
             if(visible.stage != VisibleWork::FINISHING) visible.release();
-            if(restored) resetpages(true);
+            if(restored || dirty) resetpages(true);
             else compatibleprobes = 0;
+            dirty = false;
             if(indirect() && bakestate == COMPLETE && adapt()) probe = true;
             if(confirmedexhausted)
             {
@@ -1000,7 +1050,113 @@ namespace renderer::lighting::baking
             return true;
         }
 
-        bool beginsave(Export &output, const LightmapLayout &layout, uint64_t sourceversion)
+        bool writemapping(stream &file, const LightmapMapping &mapping, bool dirty)
+        {
+            std::vector<uint> words;
+            words.push_back(dirty ? 1 : 0);
+            words.push_back(uint(mapping.atlas.charts.size()));
+            words.push_back(uint(mapping.triangles.size()));
+            words.push_back(uint(mapping.atlas.trianglecharts.size()));
+            const uint64_t scene = sceneinputskey();
+            words.push_back(uint(scene));
+            words.push_back(uint(scene >> 32));
+            const float intensity = lightmapskydisplayintensity();
+            uint intensitybits;
+            memcpy(&intensitybits, &intensity, sizeof(intensitybits));
+            words.push_back(intensitybits);
+            for(const LightmapChart &chart : mapping.atlas.charts)
+            {
+                words.push_back(chart.page);
+                for(const LightmapRect &rect : { chart.tile, chart.samples, chart.atlas })
+                    for(int value : { rect.x, rect.y, rect.w, rect.h }) words.push_back(uint(value));
+            }
+            for(const LightmapMappedTriangle &triangle : mapping.triangles)
+            {
+                for(float value : triangle.positions)
+                {
+                    uint bits;
+                    memcpy(&bits, &value, sizeof(bits));
+                    words.push_back(bits);
+                }
+                for(const LightmapPoint &point : triangle.projection) for(double value : { point.x, point.y })
+                {
+                    uint64_t bits;
+                    memcpy(&bits, &value, sizeof(bits));
+                    words.push_back(uint(bits));
+                    words.push_back(uint(bits >> 32));
+                }
+                words.push_back(triangle.firstchart);
+                words.push_back(triangle.charts);
+            }
+            words.insert(words.end(), mapping.atlas.trianglecharts.begin(), mapping.atlas.trianglecharts.end());
+            if(words.size()*sizeof(uint) + 8 > 128*1024*1024) return false;
+            lilswap(words.data(), words.size());
+            const uint64_t checksum = hashbytes(hashseed, words.data(), words.size()*sizeof(uint));
+            return file.put(words.data(), words.size()) == words.size() &&
+                   file.putlil(uint(checksum)) && file.putlil(uint(checksum >> 32));
+        }
+
+        bool readmapping(stream &file, stream::offset bytes, LightmapMapping &mapping, bool &dirty, float &intensity)
+        {
+            if(bytes < 36 || bytes > 128*1024*1024 || bytes%sizeof(uint)) return false;
+            std::vector<uint> words(size_t(bytes)/sizeof(uint) - 2);
+            if(file.get(words.data(), words.size()) != words.size()) return false;
+            const uint64_t low = file.getlil<uint>(), high = file.getlil<uint>();
+            if((low | (high << 32)) != hashbytes(hashseed, words.data(), words.size()*sizeof(uint))) return false;
+            lilswap(words.data(), words.size());
+            const uint charts = words[1], triangles = words[2], refs = words[3];
+            if(words[0] > 1 || !charts || !triangles || 7 + 13ull*charts + 23ull*triangles + refs != words.size()) return false;
+            const uint64_t scene = uint64_t(words[4]) | (uint64_t(words[5]) << 32);
+            dirty = words[0] != 0 || scene != sceneinputskey();
+            memcpy(&intensity, &words[6], sizeof(intensity));
+            if(!std::isfinite(intensity) || intensity < 0 || intensity > 1024) return false;
+            size_t cursor = 7;
+            LightmapLayout &atlas = mapping.atlas;
+            atlas.charts.resize(charts);
+            for(LightmapChart &chart : atlas.charts)
+            {
+                chart.page = words[cursor++];
+                if(chart.page >= atlas.pages.size()) return false;
+                for(LightmapRect *rect : { &chart.tile, &chart.samples, &chart.atlas })
+                {
+                    rect->x = int(words[cursor++]);
+                    rect->y = int(words[cursor++]);
+                    rect->w = int(words[cursor++]);
+                    rect->h = int(words[cursor++]);
+                    constexpr int gridlimit = 1 << 26;
+                    if(rect->x < -gridlimit || rect->x > gridlimit || rect->y < -gridlimit || rect->y > gridlimit ||
+                       rect->w <= 0 || rect->w > gridlimit || rect->h <= 0 || rect->h > gridlimit) return false;
+                }
+                const LightmapRect &rect = chart.atlas;
+                if(rect.x < 0 || rect.y < 0 || rect.x + rect.w > atlas.size || rect.y + rect.h > atlas.size) return false;
+                atlas.pages[chart.page].valid = 1;
+            }
+            mapping.triangles.resize(triangles);
+            for(LightmapMappedTriangle &triangle : mapping.triangles)
+            {
+                for(float &value : triangle.positions)
+                {
+                    const uint bits = words[cursor++];
+                    memcpy(&value, &bits, sizeof(value));
+                    if(!std::isfinite(value)) return false;
+                }
+                for(LightmapPoint &point : triangle.projection) for(double *value : { &point.x, &point.y })
+                {
+                    const uint64_t lo = words[cursor++], hi = words[cursor++];
+                    const uint64_t bits = lo | (hi << 32);
+                    memcpy(value, &bits, sizeof(bits));
+                    if(!std::isfinite(*value)) return false;
+                }
+                triangle.firstchart = words[cursor++];
+                triangle.charts = words[cursor++];
+                if(!triangle.charts || uint64_t(triangle.firstchart) + triangle.charts > refs) return false;
+            }
+            atlas.trianglecharts.assign(words.begin() + cursor, words.end());
+            for(uint chart : atlas.trianglecharts) if(chart >= charts) return false;
+            return true;
+        }
+
+        bool beginsave(Export &output, const LightmapLayout &layout, uint64_t sourceversion, bool retained = false)
         {
             output.fencesync = reinterpret_cast<PFNGLFENCESYNCPROC>(SDL_GL_GetProcAddress("glFenceSync"));
             output.pollsync = reinterpret_cast<PFNGLCLIENTWAITSYNCPROC>(SDL_GL_GetProcAddress("glClientWaitSync"));
@@ -1019,11 +1175,15 @@ namespace renderer::lighting::baking
             if(!sourceversion) return writeheader(*output.file, layout);
             output.sourceversion = sourceversion;
             output.key = hashseed;
-            const uint64_t layoutkey = cachelayoutkey(layout);
-            return output.file->putstring("SAGI") && output.file->putlil(sidecarversion) && output.file->putlil(lightmapsidecarcrc()) &&
+            output.retained = retained;
+            const uint64_t layoutkey = retained ? 0 : cachelayoutkey(layout);
+            const bool dirty = sky.dirty || gi.dirty || sky.previousdirty || gi.previousdirty;
+            const bool header = output.file->putstring("SAGI") && output.file->putlil(sidecarversion) && output.file->putlil(lightmapsidecarcrc()) &&
                    output.file->putlil(uint(layoutkey)) && output.file->putlil(uint(layoutkey >> 32)) &&
                    output.file->putlil(uint(layout.size)) && output.file->putlil(uint(layout.pages.size())) &&
                    output.file->putlil(layout.density) && output.file->putlil(uint(layout.padding));
+            return header && (retained ? writemapping(*output.file, retainedlightmapmapping(), dirty) :
+                              writemapping(*output.file, capturelightmapmapping(layout), dirty));
         }
 
         bool writeexportpage(Export &output, const ushort *pixels, size_t components)
@@ -1045,10 +1205,15 @@ namespace renderer::lighting::baking
             const size_t components = size_t(layout.size)*layout.size*4, bytes = components*sizeof(ushort);
             const uint page = output.page % uint(layout.pages.size());
             const BakeSignal signal = output.page < layout.pages.size() ? SKY_BAKE : INDIRECT_BAKE;
-            const GLuint textureid = output.sourceversion ? probebakedtexture(signal, page) : bakedtexture(signal, page);
+            GLuint textureid = output.sourceversion ? probebakedtexture(signal, page) : bakedtexture(signal, page);
+            if(output.retained)
+            {
+                const auto &textures = bake(signal).previousdisplay;
+                textureid = page < textures.size() ? (textures[page][1] ? textures[page][1] : textures[page][0]) : 0;
+            }
             if(!textureid)
             {
-                if(layout.pages[page].valid) return false;
+                if(!output.retained && layout.pages[page].valid) return false;
                 const std::vector<ushort> empty(components, 0);
                 ++output.page;
                 return writeexportpage(output, empty.data(), components);
@@ -1218,8 +1383,9 @@ namespace renderer::lighting::baking
 
         void clear(Bake &job)
         {
+            previousdisplayprobes = 0;
             job.resetpages();
-            job.haveenvironment = false;
+            job.haveenvironment = job.dirty = false;
             job.waiting = "";
             job.stop(IDLE);
             if(sky.bakestate == IDLE && gi.bakestate == IDLE)
@@ -1803,6 +1969,7 @@ namespace renderer::lighting::baking
                                  GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
                 page.published = true;
                 page.sparsepending = false;
+                if(!indirect() && skyintensity < 0) skyintensity = gibakeskyintensity();
                 lastpublish = max(1, totalmillis);
                 publication = ++publicationrevision;
                 filterpending |= denoiseiterations() != 0;
@@ -1866,6 +2033,7 @@ namespace renderer::lighting::baking
                 }
                 page.dirtyfirst = ~0u;
                 page.dirtyend = 0;
+                if(!indirect() && skyintensity < 0) skyintensity = gibakeskyintensity();
                 lastpublish = max(1, totalmillis);
                 publication = ++publicationrevision;
             }
@@ -1874,19 +2042,25 @@ namespace renderer::lighting::baking
 
         void Bake::updateatlas()
         {
+            if(dirty) return;
             // Publish accumulated changes and any ready filter results together.
             const int lastupdate = max(lastpublish, lastfilter);
             if(lastupdate && totalmillis - lastupdate < 1000) return;
             publish();
             publishvisible();
             denoise();
-            if(previousdisplay.empty() || bakestate != COMPLETE || swept || !lastpublish || publicationfailed) return;
+            if(!previousdisplay.empty() && !retainedlightmapmapping().atlas.size && publicationready()) releasepreviousdisplay();
+        }
+
+        bool Bake::publicationready() const
+        {
+            if(dirty || bakestate != COMPLETE || swept || !lastpublish || publicationfailed) return false;
             const int iterations = denoiseiterations();
-            if(iterations && !filterfailed && (filterpending || filteriterations != iterations)) return;
+            if(!restored && iterations && !filterfailed && (filterpending || filteriterations != iterations)) return false;
             const LightmapLayout &layout = lightmaplayout();
-            if(pages.size() != layout.pages.size()) return;
-            for(uint i = 0; i < pages.size(); ++i) if(layout.pages[i].valid && !pages[i].published) return;
-            releasepreviousdisplay();
+            if(pages.size() != layout.pages.size()) return false;
+            for(uint i = 0; i < pages.size(); ++i) if(layout.pages[i].valid && !pages[i].published) return false;
+            return true;
         }
 
         void Bake::denoise()
@@ -2096,17 +2270,25 @@ namespace renderer::lighting::baking
 
     int drawlightmapbakehud(int width, int height, float scale)
     {
-        if(!lightmapbakehud || (sky.bakestate == IDLE && gi.bakestate == IDLE)) return 0;
+        if(!lightmapbakehud) return 0;
         string lines[4];
         int rows = 0;
         const size_t valid = lightmaplayout().texels.size();
         for(const Bake *job : { &sky, &gi })
         {
-            if(job->bakestate == IDLE) continue;
+            const bool stale = job->hasdisplay() && (job->dirty || job->previousdirty);
+            if(editmode && stale && job->bakestate != RUNNING && job->bakestate != PAUSED)
+            {
+                const bool mapped = !lightmapworldprobefallback() || hasremappedlightmapreceivers();
+                formatstring(lines[rows++], "%s  |  Dirty, %s", job->name(), mapped ? "using previous bake" : "no matching world charts");
+                continue;
+            }
+            if(job->bakestate == IDLE || (!editmode && stale && job->bakestate == CANCELLED)) continue;
             job->hudstatus(lines[rows++], valid);
             const char *detail = job->bakestate == RUNNING && !physical() ? "Waiting for Physical lighting" : job->waiting;
             if(job->bakestate != COMPLETE && *detail) copystring(lines[rows++], detail);
         }
+        if(!rows) return 0;
         float widest = 0;
         loopi(rows) widest = max(widest, text_widthf(lines[i]));
         const float step = FONTH*1.1f, panelheight = rows*step + FONTH/2.0f;
@@ -2122,7 +2304,8 @@ namespace renderer::lighting::baking
 
     bool lightmapvisibilityactive()
     {
-        const bool automatic = gibakeondemand && (sky.wantsondemand() || gi.wantsondemand()) &&
+        const bool automatic = gibakeondemand && !(sky.dirty || gi.dirty || sky.previousdirty || gi.previousdirty) &&
+                               (sky.wantsondemand() || gi.wantsondemand()) &&
                                !lightmapbakerunning(SKY_BAKE) && !lightmapbakerunning(INDIRECT_BAKE);
         return (automatic || lightmapvisibilitydebug) && !drawtex && glslversion >= 430 && hasCompute && hasSSBO &&
                glGetInteger64v_ && glGetInteger64i_v_ && glMemoryBarrier_;
@@ -2254,50 +2437,51 @@ namespace renderer::lighting::baking
     }
     COMMAND(gibakeondemandstatus, "");
 
+    void marklightmapsdirty(bool skychanged)
+    {
+        probes::layoutchanged();
+        if(!previousdisplayprobes) previousdisplayprobes = lightmapprobesource();
+        for(Bake *job : { &sky, &gi })
+        {
+            if(!skychanged && !job->indirect()) continue;
+            // Keep the published solution. In-flight work must be restarted explicitly on the new scene.
+            job->dirty |= job->hasdisplay() || job->bakestate == RUNNING || job->bakestate == PAUSED;
+            if(!job->previousdisplay.empty()) job->previousdirty = true;
+            if(job->bakestate == RUNNING || job->bakestate == PAUSED) job->stop(CANCELLED);
+        }
+    }
+
     void resetlightmapbakes(bool unload)
     {
         resetlightmapvisibility(unload);
         if(unload)
         {
-            *savedmap = 0;
+            *savedmap = *persistedpath = 0;
             savedmapcrc = 0;
-            retaineddisplaylayout = 0;
-        }
-        for(Bake *job : { &sky, &gi })
-        {
-            if(unload) clear(*job);
-            else
-            {
-                job->resetpages(true);
-                job->haveenvironment = false;
-                if(job->bakestate == COMPLETE) job->stop(CANCELLED);
-            }
-        }
-        if(!unload && (!sky.previousdisplay.empty() || !gi.previousdisplay.empty()))
-            retaineddisplaylayout = displaylayoutkey(lightmaplayout());
-        releaseplacement();
-        if(unload)
-        {
+            retainedsource = 0;
+            legacycache = false;
+            for(Bake *job : { &sky, &gi }) clear(*job);
+            clearretainedlightmapmapping();
             fencesync = nullptr;
             pollsync = nullptr;
             deletesync = nullptr;
         }
-    }
-
-    bool hasretainedlightmapdisplay()
-    {
-        return retaineddisplaylayout != 0;
-    }
-
-    void checkretainedlightmapdisplay()
-    {
-        if(!retaineddisplaylayout) return;
-        if(retaineddisplaylayout != displaylayoutkey(lightmaplayout()))
+        else
         {
-            sky.releasepreviousdisplay();
-            gi.releasepreviousdisplay();
+            const uint64_t displayprobes = lightmapdisplayprobesource();
+            if(!retainedlightmapmapping().atlas.size && (sky.hasdisplay() || gi.hasdisplay()))
+                retainlightmapmapping(capturelightmapmapping(lightmaplayout()), false);
+            for(Bake *job : { &sky, &gi })
+            {
+                job->resetpages(true);
+                job->haveenvironment = false;
+                job->stop(IDLE);
+            }
+            previousdisplayprobes = displayprobes;
+            if(retainedlightmapmapping().atlas.size && !retainedsource)
+                retainedsource = displayprobes ? displayprobes : (++publicationrevision << 2);
         }
-        retaineddisplaylayout = 0;
+        releaseplacement();
     }
 
     bool lightmapbakepreviewactive()
@@ -2314,13 +2498,7 @@ namespace renderer::lighting::baking
     uint64_t lightmapprobesource()
     {
         if(compatibleprobes) return compatibleprobes;
-        const auto ready = [](const Bake &job)
-        {
-            const int denoise = job.denoiseiterations();
-            return job.bakestate == COMPLETE && !job.swept && job.publication && !job.publicationfailed &&
-                   (job.restored || !denoise || job.filterfailed || (!job.filterpending && job.filteriterations == denoise));
-        };
-        if(!ready(sky) || !ready(gi)) return 0;
+        if(!sky.publicationready() || !gi.publicationready()) return 0;
         return (max(sky.publication, gi.publication) << 2) | (uint(gi.filterfailed) << 1) | uint(sky.filterfailed);
     }
 
@@ -2348,8 +2526,8 @@ namespace renderer::lighting::baking
     bool lightmapbakeautomatic(BakeSignal signal)
     {
         const Bake &job = bake(signal);
-        return gibakeondemand && !mainmenu && lightmapvisibilityactive() && !lightmapbakerunning(SKY_BAKE) &&
-               !lightmapbakerunning(INDIRECT_BAKE) && job.wantsondemand();
+        return gibakeondemand && !mainmenu && !sky.dirty && !gi.dirty && !sky.previousdirty && !gi.previousdirty &&
+               lightmapvisibilityactive() && !lightmapbakerunning(SKY_BAKE) && !lightmapbakerunning(INDIRECT_BAKE) && job.wantsondemand();
     }
 
     void lightmapbakewaiting(BakeSignal signal, const char *reason)
@@ -2373,10 +2551,17 @@ namespace renderer::lighting::baking
         return bakedtexture(signal, page);
     }
 
+    float lightmapskydisplayintensity()
+    {
+        const float intensity = sky.previousdisplay.empty() ? sky.skyintensity : sky.previousskyintensity;
+        return intensity >= 0 ? intensity : gibakeskyintensity();
+    }
+
     GLuint Bake::displaytexture(uint page, bool raw) const
     {
-        if(page < previousdisplay.size())
+        if(!previousdisplay.empty() || retainedlightmapmapping().atlas.size)
         {
+            if(page >= previousdisplay.size()) return 0;
             const auto &textures = previousdisplay[page];
             return !raw && textures[1] ? textures[1] : textures[0];
         }
@@ -2467,7 +2652,10 @@ namespace renderer::lighting::baking
         copystring(savedmap, map);
         savedmapcrc = crc;
         if(pairedoutput.file) pairedoutput.close(true);
-        persistedkey = persistedsource = failedsource = 0;
+        string destination;
+        if(!lightmapsidecarpath(destination, "gilmap") || strcmp(destination, persistedpath))
+            persistedsource = 0;
+        failedsource = 0;
         probes::resavesidecar();
     }
 
@@ -2480,7 +2668,7 @@ namespace renderer::lighting::baking
 
     uint64_t lightmapcachekey()
     {
-        return persistedsource == lightmapprobesource() ? persistedkey : 0;
+        return persistedsource && persistedsource == lightmapdisplayprobesource() ? persistedkey : 0;
     }
 
     bool loadsavedlightmaps()
@@ -2489,17 +2677,40 @@ namespace renderer::lighting::baking
         if(!lightmapsidecarcrc() || !lightmapsidecarpath(name, "gilmap")) return false;
         std::unique_ptr<stream> file(openfile(name, "rb"));
         if(!file) return false;
-        const LightmapLayout &layout = lightmaplayout();
-        const uint64_t pages = layout.pages.size(), pagebytes = uint64_t(layout.size)*layout.size*8;
-        const uint64_t payload = 2*pages*pagebytes;
         char magic[4];
-        if(!pages || payload > 512ull*1024*1024 ||
-           file->size() != stream::offset(sidecarheadersize + payload + sidecarfootersize) ||
-           file->read(magic, sizeof(magic)) != sizeof(magic) || memcmp(magic, "SAGI", 4) ||
-           file->getlil<uint>() != sidecarversion || file->getlil<uint>() != lightmapsidecarcrc()) return false;
+        if(file->read(magic, sizeof(magic)) != sizeof(magic) || memcmp(magic, "SAGI", 4)) return false;
+        const uint version = file->getlil<uint>(), crc = file->getlil<uint>();
+        if((version != 1 && version != sidecarversion) || !crc) return false;
         const uint64_t low = file->getlil<uint>(), high = file->getlil<uint>();
-        if(file->getlil<uint>() != uint(layout.size) || file->getlil<uint>() != pages || file->getlil<float>() != layout.density ||
-           file->getlil<uint>() != uint(layout.padding) || (low | (high << 32)) != cachelayoutkey(layout)) return false;
+        const uint size = file->getlil<uint>(), pages = file->getlil<uint>();
+        const float density = file->getlil<float>();
+        const uint padding = file->getlil<uint>();
+        if(size < 64 || size > uint(hwtexsize) || size > 2048 || !pages || !std::isfinite(density) ||
+           density < 1 || density > 256 || !padding || padding > 16) return false;
+        const uint64_t pagebytes = uint64_t(size)*size*8, payload = 2ull*pages*pagebytes;
+        if(payload > 512ull*1024*1024) return false;
+        const stream::offset mappingbytes = file->size() - stream::offset(sidecarheadersize + payload + sidecarfootersize);
+        const LightmapLayout &layout = lightmaplayout();
+        const bool compatible = size == uint(layout.size) && pages == layout.pages.size() && density == layout.density &&
+                                padding == uint(layout.padding) && (low | (high << 32)) == cachelayoutkey(layout);
+        bool dirty = false;
+        float intensity = getvar("lightingsky") ? getfvar("lightingskyintensity") : 0.0f;
+        LightmapMapping mapping;
+        if(version == 1)
+        {
+            if(mappingbytes || !compatible) return false;
+        }
+        else
+        {
+            mapping.atlas.size = int(size);
+            mapping.atlas.padding = int(padding);
+            mapping.atlas.density = density;
+            mapping.atlas.pages.resize(pages);
+            if(!readmapping(*file, mappingbytes, mapping, dirty, intensity)) return false;
+        }
+        dirty |= crc != lightmapsidecarcrc();
+        const bool detached = !compatible;
+        const LightmapLayout &atlas = detached ? mapping.atlas : layout;
 
         std::vector<ushort> pixels(size_t(pagebytes/sizeof(ushort)));
         std::vector<GLuint> textures(size_t(2*pages), 0);
@@ -2513,9 +2724,9 @@ namespace renderer::lighting::baking
                 break;
             }
             hash = hashbytes(hash, pixels.data(), size_t(pagebytes));
-            if(!layout.pages[i % pages].valid) continue;
+            if(!atlas.pages[i % pages].valid) continue;
             lilswap(pixels.data(), pixels.size());
-            textures[i] = createlightmaptexture(layout.size, GL_RGBA16F, GL_HALF_FLOAT, pixels.data(), true);
+            textures[i] = createlightmaptexture(atlas.size, GL_RGBA16F, GL_HALF_FLOAT, pixels.data(), true);
             if(!textures[i])
             {
                 ok = false;
@@ -2528,9 +2739,25 @@ namespace renderer::lighting::baking
             glDeleteTextures(GLsizei(textures.size()), textures.data());
             return false;
         }
+        for(Bake *job : { &sky, &gi }) clear(*job);
+        clearretainedlightmapmapping();
+        if(detached) retainlightmapmapping(std::move(mapping));
+        const uint64_t source = (++publicationrevision << 2);
+        const bool sameworld = !detached || crc == lightmapsidecarcrc() || hasremappedlightmapreceivers();
+        previousdisplayprobes = (dirty || detached) && sameworld ? source : 0;
+        retainedsource = detached ? source : 0;
         for(Bake *job : { &sky, &gi })
         {
-            clear(*job);
+            job->dirty = dirty;
+            job->publication = publicationrevision;
+            if(detached)
+            {
+                job->previousdirty = dirty;
+                job->previousskyintensity = intensity;
+                job->previousdisplay.resize(pages);
+                for(uint i = 0; i < pages; ++i) job->previousdisplay[i][0] = textures[i + (job->indirect() ? pages : 0)];
+                continue;
+            }
             job->pages.resize(pages);
             for(uint i = 0; i < pages; ++i)
             {
@@ -2540,13 +2767,15 @@ namespace renderer::lighting::baking
                 job->pages[i].published = dest != 0;
             }
             job->restored = true;
+            job->skyintensity = intensity;
             job->lastpublish = max(1, totalmillis);
-            job->publication = ++publicationrevision;
             job->stop(COMPLETE);
         }
-        persistedsource = lightmapprobesource();
+        persistedsource = source;
         persistedkey = hash;
-        conoutf("Loaded baked sky and GI lightmaps from %s.", name);
+        legacycache = version == 1;
+        copystring(persistedpath, name);
+        conoutf(dirty ? "Loaded baked sky and GI lightmaps as dirty." : "Loaded baked sky and GI lightmaps from the map sidecar.");
         return true;
     }
 
@@ -2569,15 +2798,18 @@ namespace renderer::lighting::baking
         return success;
     }
 
-    static void pairedbakeoutput()
+    void pairedbakeoutput()
     {
         if(sky.sparse || gi.sparse) return;
-        const uint64_t source = lightmapprobesource();
-        if(pairedoutput.file && pairedoutput.sourceversion != source) pairedoutput.close(true);
-        if(!lightmapsidecarcrc() || !source || source == persistedsource || source == failedsource) return;
-        const LightmapLayout &layout = lightmaplayout();
+        const LightmapMapping &mapping = retainedlightmapmapping();
+        const bool retained = mapping.atlas.size != 0;
+        const bool replacing = !retained && (!sky.previousdisplay.empty() || !gi.previousdisplay.empty());
+        const uint64_t source = retained ? retainedsource : replacing ? 0 : lightmapdisplayprobesource();
+        if(pairedoutput.file && (pairedoutput.sourceversion != source || pairedoutput.retained != retained)) pairedoutput.close(true);
+        if(!lightmapsidecarcrc() || !source || (source == persistedsource && !legacycache) || source == failedsource) return;
+        const LightmapLayout &layout = retained ? mapping.atlas : lightmaplayout();
         const uint64_t bytes = uint64_t(layout.size)*layout.size*layout.pages.size()*16;
-        bool success = bytes && bytes <= 512ull*1024*1024 && (pairedoutput.file || beginsave(pairedoutput, layout, source));
+        bool success = bytes && bytes <= 512ull*1024*1024 && (pairedoutput.file || beginsave(pairedoutput, layout, source, retained));
         const size_t pages = 2*layout.pages.size();
         if(success && pairedoutput.page < pages) success = savepage(pairedoutput, layout);
         if(success && pairedoutput.page < pages) return;
@@ -2587,6 +2819,8 @@ namespace renderer::lighting::baking
         {
             persistedsource = source;
             persistedkey = hash;
+            legacycache = false;
+            copystring(persistedpath, pairedoutput.path);
             conoutf("Saved baked sky and GI lightmaps to %s.", pairedoutput.path);
         }
         else
@@ -2600,7 +2834,7 @@ namespace renderer::lighting::baking
     {
         if(!lightmapsidecarcrc()) conoutf("Save the map before writing its lighting sidecars.");
         else if(sky.sparse || gi.sparse) conoutf("Complete full Sky Lighting and GI bakes before saving the on-demand results.");
-        else if(!lightmapprobesource()) conoutf("Finish the sky and GI lightmap bakes before saving.");
+        else if(!lightmapdisplayprobesource() && !retainedsource) conoutf("Finish the sky and GI lightmap bakes before saving.");
         else
         {
             failedsource = 0;
@@ -2610,7 +2844,7 @@ namespace renderer::lighting::baking
 
     static void skybakeoutput()
     {
-        if(sky.bakestate != COMPLETE || sky.swept || sky.publicationfailed || sky.sparse || written || failedsave) return;
+        if(sky.bakestate != COMPLETE || sky.dirty || sky.swept || sky.publicationfailed || sky.sparse || written || failedsave) return;
         const LightmapLayout &layout = lightmaplayout();
         bool success = output.file || beginsave(output, layout, 0);
         if(success && output.page < layout.pages.size()) success = savepage(output, layout);
@@ -2635,10 +2869,10 @@ namespace renderer::lighting::baking
             if(job->visible.stage == VisibleWork::FINISHING) job->pollvisible();
             if(!automatic && job->visible.stage != VisibleWork::FINISHING && job->visible.gpu) job->visible.release();
         }
-        const bool sky = lightmapbakewatching(SKY_BAKE), indirect = lightmapbakewatching(INDIRECT_BAKE);
+        const bool watchsky = lightmapbakewatching(SKY_BAKE), indirect = lightmapbakewatching(INDIRECT_BAKE);
         const bool tracing = running || automatic;
         if(!tracing) ::renderer::lighting::gi::releaselightmapbakeproposals();
-        if(!sky && !indirect) return;
+        if(!watchsky && !indirect) return;
 
         const char *reason = nullptr;
         if(!physical()) reason = "waits for Physical lighting";
@@ -2648,7 +2882,7 @@ namespace renderer::lighting::baking
         else if(tracing && !raytracing::preparereflectionmaterials()) reason = "waits for the traced materials";
         if(reason)
         {
-            if(sky) lightmapbakewaiting(SKY_BAKE, reason);
+            if(watchsky) lightmapbakewaiting(SKY_BAKE, reason);
             if(indirect) lightmapbakewaiting(INDIRECT_BAKE, reason);
             return;
         }
@@ -2662,7 +2896,7 @@ namespace renderer::lighting::baking
         const bool autosky = automatic && lightmapbakeautomatic(SKY_BAKE);
         const bool autogi = automatic && lightmapbakeautomatic(INDIRECT_BAKE);
         const int skypaths = !autosky ? 0 : autogi ? (gibakeondemandpaths + (visibilityframe & 1u))/2 : gibakeondemandpaths;
-        if(sky && !bake(SKY_BAKE).restored)
+        if(watchsky && !bake(SKY_BAKE).restored)
         {
             Bake &job = bake(SKY_BAKE);
             bool trace = false;
@@ -2702,6 +2936,14 @@ namespace renderer::lighting::baking
                     ::renderer::lighting::gi::renderlightmapbaketrace(INDIRECT_BAKE, key, storage, true);
             }
         }
-        pairedbakeoutput();
+        // A screen-space atlas signal uses a single chart mapping for both components.
+        if(retainedlightmapmapping().atlas.size && (sky.previousdisplay.empty() || sky.publicationready()) &&
+           (gi.previousdisplay.empty() || gi.publicationready()))
+        {
+            sky.releasepreviousdisplay();
+            gi.releasepreviousdisplay();
+            clearretainedlightmapmapping();
+            retainedsource = 0;
+        }
     }
 }

@@ -2,11 +2,16 @@
 #include "../probes/probes.h"
 #include "../../hmm.h"
 
+#include <algorithm>
+#include <map>
+
 namespace renderer::lighting::baking
 {
     namespace
     {
-        LightmapLayout layout;
+        LightmapLayout layout, displaylayout;
+        LightmapMapping retainedmapping;
+        size_t mappedreceivers;
         uint64_t revision;
         bool pending, report, loadqueued;
         int allocation = -1;
@@ -25,9 +30,11 @@ namespace renderer::lighting::baking
     void invalidatelightmaps()
     {
         if(!layout.size) return;
-        probes::cleanup();
+        probes::layoutchanged();
         resetlightmapbakes(false);
-        cleanuplightmapdebug();
+        cleanuplightmapgeometry();
+        displaylayout = {};
+        mappedreceivers = 0;
         cleanuplightmappages(layout);
         layout = LightmapLayout();
         pending = true;
@@ -36,16 +43,18 @@ namespace renderer::lighting::baking
 
     void unloadlightmaps()
     {
-        invalidatelightmaps();
+        probes::cleanup();
         resetlightmapbakes(true);
+        cleanuplightmapdebug();
+        cleanuplightmappages(layout);
+        layout = {};
         pending = report = loadqueued = false;
         allocation = -1;
     }
 
     VARFP(lightmaps, 0, 0, 1,
     {
-        if(!lightmaps) unloadlightmaps();
-        else if(!layout.size) pending = true;
+        if(lightmaps && !layout.size) pending = true;
     });
     FVARFP(lightmapdensity, 1.0f, 8.0f, 256.0f, invalidatelightmaps());
     ICOMMAND(lightmaptexelsize, "fN", (float *size, int *numargs),
@@ -61,6 +70,35 @@ namespace renderer::lighting::baking
     const LightmapLayout &lightmaplayout()
     {
         return layout;
+    }
+
+    bool lightmapworldprobefallback()
+    {
+        return retainedmapping.atlas.size != 0;
+    }
+
+    bool hasremappedlightmapreceivers()
+    {
+        return mappedreceivers != 0;
+    }
+
+    const LightmapLayout &displaylightmaplayout()
+    {
+        return retainedmapping.atlas.size ? displaylayout : layout;
+    }
+
+    const LightmapMapping &retainedlightmapmapping()
+    {
+        return retainedmapping;
+    }
+
+    void clearretainedlightmapmapping()
+    {
+        if(!retainedmapping.atlas.size) return;
+        cleanuplightmapgeometry();
+        retainedmapping = {};
+        displaylayout = {};
+        mappedreceivers = 0;
     }
 
     GLuint &lightmapbaketexture(BakeSignal signal, uint page)
@@ -90,6 +128,59 @@ namespace renderer::lighting::baking
                         result.triangles.push_back({ &va, { indices[first], indices[first + 1], indices[first + 2] }, uint(j), first,
                                                      element.texture, element.layertexture, 0, 0, 0 });
                 }
+            }
+        }
+
+        std::array<float, 9> trianglepositions(const LightmapTriangle &triangle, int &first)
+        {
+            const vertex *vertices = triangle.array->vdata;
+            const vec *positions[] = { &vertices[triangle.index[0]].pos, &vertices[triangle.index[1]].pos,
+                                       &vertices[triangle.index[2]].pos };
+            first = 0;
+            for(int i = 1; i < 3; ++i)
+                if(std::lexicographical_compare(positions[i]->v, positions[i]->v + 3, positions[first]->v, positions[first]->v + 3))
+                    first = i;
+            std::array<float, 9> key;
+            loopi(3) loopj(3) key[3*i + j] = (*positions[(first + i)%3])[j];
+            return key;
+        }
+
+        void remapretainedlightmaps()
+        {
+            displaylayout = retainedmapping.atlas;
+            mappedreceivers = 0;
+            collectlightmaps(displaylayout);
+            displaylayout.projections.resize(displaylayout.triangles.size());
+            std::map<std::array<float, 9>, const LightmapMappedTriangle *> byposition;
+            for(const LightmapMappedTriangle &triangle : retainedmapping.triangles)
+            {
+                const auto entry = byposition.emplace(triangle.positions, &triangle);
+                if(!entry.second) entry.first->second = nullptr;
+            }
+            std::map<std::array<float, 9>, uint> matched;
+            for(uint i = 0; i < displaylayout.triangles.size(); ++i)
+            {
+                LightmapTriangle &triangle = displaylayout.triangles[i];
+                triangle.surface = i;
+                int first;
+                const auto key = trianglepositions(triangle, first);
+                const auto saved = byposition.find(key);
+                if(saved == byposition.end() || !saved->second) continue;
+                const auto entry = matched.emplace(key, i);
+                if(!entry.second)
+                {
+                    LightmapTriangle &ambiguous = displaylayout.triangles[entry.first->second];
+                    if(ambiguous.charts) --mappedreceivers;
+                    ambiguous.charts = 0;
+                    continue;
+                }
+                const LightmapMappedTriangle &source = *saved->second;
+                triangle.firstchart = source.firstchart;
+                triangle.charts = source.charts;
+                ++mappedreceivers;
+                LightmapPolygon &projection = displaylayout.projections[i];
+                projection.count = 3;
+                loopj(3) projection.points[(first + j)%3] = source.projection[j];
             }
         }
 
@@ -180,6 +271,36 @@ namespace renderer::lighting::baking
         COMMAND(lightmapallocate, "");
     }
 
+    LightmapMapping capturelightmapmapping(const LightmapLayout &source)
+    {
+        LightmapMapping mapping;
+        LightmapLayout &atlas = mapping.atlas;
+        atlas.size = source.size;
+        atlas.padding = source.padding;
+        atlas.density = source.density;
+        atlas.charts = source.charts;
+        atlas.trianglecharts = source.trianglecharts;
+        for(const LightmapPage &page : source.pages) atlas.pages.push_back({ page.valid, page.padding, 0, 0 });
+        mapping.triangles.reserve(source.triangles.size());
+        for(uint i = 0; i < source.triangles.size(); ++i)
+        {
+            const LightmapTriangle &triangle = source.triangles[i];
+            if(!triangle.charts || source.projections[i].count != 3) continue;
+            int first;
+            LightmapMappedTriangle saved = { trianglepositions(triangle, first), {}, triangle.firstchart, triangle.charts };
+            loopj(3) saved.projection[j] = source.projections[i].points[(first + j)%3];
+            mapping.triangles.push_back(saved);
+        }
+        return mapping;
+    }
+
+    void retainlightmapmapping(LightmapMapping &&mapping, bool remap)
+    {
+        cleanuplightmapgeometry();
+        retainedmapping = std::move(mapping);
+        if(remap) remapretainedlightmaps();
+    }
+
     void queuemaplightingload()
     {
         loadqueued = true;
@@ -190,7 +311,7 @@ namespace renderer::lighting::baking
         if(mainmenu || !worldroot || hwtexsize < 64) return;
         const bool restore = loadqueued && hassavedlightmaps();
         loadqueued = false;
-        if(!lightmaps && !restore && !hasretainedlightmapdisplay() && !gibakeondemand && !lightmapvisibilitydebug) return;
+        if(!layout.size && !lightmaps && !restore && !retainedmapping.atlas.size && !gibakeondemand && !lightmapvisibilitydebug) return;
         if(!layout.size || pending)
         {
             layout.revision = ++revision;
@@ -202,7 +323,7 @@ namespace renderer::lighting::baking
             projectlightmaps(layout);
             packlightmaps(layout);
             rasterlightmaps(layout);
-            checkretainedlightmapdisplay();
+            if(retainedmapping.atlas.size) remapretainedlightmaps();
             pending = false;
             if(report) lightmapstats();
             report = false;
@@ -218,6 +339,7 @@ namespace renderer::lighting::baking
             else conoutf("Could not allocate HDR textures for lightmap page %d.", allocation);
             allocation = -1;
         }
+        pairedbakeoutput();
     }
 
     void cleanuplightmappages(LightmapLayout &layout)

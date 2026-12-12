@@ -107,6 +107,23 @@ namespace renderer::lighting::probes
         std::vector<Cell> cells;
         std::vector<Probe> positions;
 
+        struct PublishedProbes
+        {
+            uint64_t source = 0;
+            GLuint grid = 0, volume = 0;
+            int mask = 0, spacing = 0, target = 0, mode = 0, testedcells = 0;
+            bool savepending = false;
+            std::vector<Cell> cells;
+            std::vector<Probe> positions;
+
+            void cleanup()
+            {
+                const GLuint buffers[] = { grid, volume };
+                if(grid || volume) glDeleteBuffers_(2, buffers);
+                *this = {};
+            }
+        } previous;
+
         void releasebake()
         {
             const GLuint buffers[] = { history, triangles, charts };
@@ -149,6 +166,46 @@ namespace renderer::lighting::probes
             state = next;
             status = message;
             requestscene();
+        }
+
+        void retainpublished()
+        {
+            if(state != COMPLETE || !volume) return;
+            previous.cleanup();
+            previous.source = source;
+            previous.grid = grid;
+            previous.volume = volume;
+            previous.mask = gridmask;
+            previous.spacing = spacing;
+            previous.target = target;
+            previous.mode = bakemode;
+            previous.testedcells = testedcells;
+            previous.savepending = savepending;
+            previous.cells.swap(cells);
+            previous.positions.swap(positions);
+            grid = volume = 0;
+        }
+
+        void abandonbake(const char *reason)
+        {
+            releasevolume();
+            if(previous.volume && previous.source == baking::lightmapdisplayprobesource())
+            {
+                source = previous.source;
+                grid = previous.grid;
+                volume = previous.volume;
+                gridmask = previous.mask;
+                spacing = previous.spacing;
+                samples = target = previous.target;
+                bakemode = previous.mode;
+                testedcells = previous.testedcells;
+                savepending = previous.savepending;
+                cells.swap(previous.cells);
+                positions.swap(previous.positions);
+                previous.grid = previous.volume = 0;
+            }
+            previous.cleanup();
+            transition(volume ? COMPLETE : IDLE, reason);
         }
 
         size_t tablesize(size_t entries)
@@ -424,10 +481,10 @@ namespace renderer::lighting::probes
     }
 
     VARFP(giprobes, 0, 1, 1, { if(!giprobes) frameactive = false; });
-    VARFP(giprobesspacing, 8, 64, 256, cleanup());
+    VARP(giprobesspacing, 8, 64, 256);
     VARP(giprobesamples, 16, 256, 4096);
     VARP(giprobebatchsize, 1, 128, batchwidth*batchheight);
-    VARFP(giprobebakemode, 0, 0, 1, cleanup());
+    VARP(giprobebakemode, 0, 0, 1);
     VARP(giprobesvisibility, 0, 1, 1);
     FVARP(giprobesintensity, 0.0f, 1.0f, 16.0f);
     VAR(giprobesdebug, 0, 0, 9);
@@ -491,7 +548,7 @@ namespace renderer::lighting::probes
             string name, temporary;
             std::vector<Probe> records;
             const uint64_t key = baking::lightmapcachekey();
-            if(!key || source != baking::lightmapprobesource() || !baking::lightmapsidecarpath(name, "probes") || !readprobes(records))
+            if(!key || source != baking::lightmapdisplayprobesource() || !baking::lightmapsidecarpath(name, "probes") || !readprobes(records))
                 return false;
             formatstring(temporary, "%s.%llu.tmp", name, (unsigned long long)SDL_GetPerformanceCounter());
             std::unique_ptr<stream> file(openfile(temporary, "wb"));
@@ -528,7 +585,7 @@ namespace renderer::lighting::probes
 
         bool loadcache()
         {
-            const uint64_t current = baking::lightmapprobesource();
+            const uint64_t current = baking::lightmapdisplayprobesource();
             string name;
             if(!current || glslversion < 430 || maxdrawbufs < 5 || !hasAFBO || !hasTF ||
                !baking::lightmapsidecarpath(name, "probes")) return false;
@@ -536,7 +593,7 @@ namespace renderer::lighting::probes
             if(!file) return false;
             char magic[8];
             if(file->read(magic, sizeof(magic)) != sizeof(magic) || memcmp(magic, "SAPROBES", 8) ||
-               file->getlil<uint>() != cacheversion || file->getlil<uint>() != baking::lightmapsidecarcrc()) return false;
+               file->getlil<uint>() != cacheversion || !file->getlil<uint>()) return false;
             const uint64_t low = file->getlil<uint>(), high = file->getlil<uint>();
             const uint cachedspacing = file->getlil<uint>(), cachedsamples = file->getlil<uint>(), mode = file->getlil<uint>();
             const uint count = file->getlil<uint>();
@@ -580,6 +637,7 @@ namespace renderer::lighting::probes
                 return false;
             }
             releasevolume();
+            previous.cleanup();
             cells.swap(loadedcells);
             positions.swap(loadedprobes);
             grid = newgrid;
@@ -603,8 +661,14 @@ namespace renderer::lighting::probes
 
     void cleanup()
     {
+        previous.cleanup();
         releasevolume();
         transition(IDLE, "idle");
+    }
+
+    void layoutchanged()
+    {
+        if(state != COMPLETE && state != IDLE) abandonbake("scene changed");
     }
 
     bool active()
@@ -627,23 +691,22 @@ namespace renderer::lighting::probes
     void beginview()
     {
         frameactive = false;
-        if(!giprobes || state != COMPLETE || !volume || baking::lightmapdisplayprobesource() != source) return;
+        const uint64_t display = baking::lightmapdisplayprobesource();
+        const bool available = state == COMPLETE ? volume && source == display : previous.volume && previous.source == display;
+        if(!giprobes || !available) return;
         Shader *shader = sampleshader(msaasamples != 0);
         if(!shader || shader == nullshader) return;
         GLint combined = 0;
-        if(msaasamples) glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
-        frameactive = !msaasamples || combined > SIGNAL_UNIT;
+        const bool separate = msaasamples || baking::lightmapworldprobefallback();
+        if(separate) glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &combined);
+        frameactive = !separate || combined > SIGNAL_UNIT;
     }
 
     void update()
     {
         if(state == IDLE || drawtex) return;
         const uint64_t current = state == COMPLETE ? baking::lightmapdisplayprobesource() : baking::lightmapprobesource();
-        if(source && source != current)
-        {
-            releasevolume();
-            if(state != RUNNING) transition(IDLE, "source lightmaps changed");
-        }
+        if(source && source != current) abandonbake("source lightmaps changed");
         if(state == COMPLETE && savepending && baking::lightmapcachekey())
         {
             savepending = false;
@@ -669,9 +732,10 @@ namespace renderer::lighting::probes
             }
             if(!valid)
             {
-                transition(IDLE, ready == GL_WAIT_FAILED ? "could not confirm the finished bake" : "no usable probes");
+                abandonbake(ready == GL_WAIT_FAILED ? "could not confirm the finished bake" : "no usable probes");
                 return;
             }
+            previous.cleanup();
             transition(COMPLETE, "complete");
             savepending = true;
             conoutf("Baked %u probes at %d samples per probe (%u valid).", uint(positions.size()), target, valid);
@@ -693,8 +757,7 @@ namespace renderer::lighting::probes
             source = current;
             if(!setup())
             {
-                releasevolume();
-                transition(PAUSED, "could not allocate the probe volume or source lookup");
+                abandonbake("could not allocate the probe volume or source lookup");
                 return;
             }
         }
@@ -747,9 +810,11 @@ namespace renderer::lighting::probes
         transition(completion ? FINALIZING : IDLE, completion ? "finishing GPU work" : "could not confirm the finished bake");
     }
 
-    unsigned int rendermultisample(const OpaqueInputs &inputs, int samples)
+    unsigned int rendersignal(const OpaqueInputs &inputs, int samples, bool world, GLuint atlas)
     {
-        if(!active() || !inputs.shadowoffset || !samples) return 0;
+        if(!active() || (!inputs.shadowoffset && !world)) return 0;
+        const GLenum target = samples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+        const GLenum binding = samples ? GL_TEXTURE_BINDING_2D_MULTISAMPLE : GL_TEXTURE_BINDING_RECTANGLE;
         GLint framebuffer, active, viewport[4], textures[3], samplers[3];
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
@@ -757,18 +822,30 @@ namespace renderer::lighting::probes
         loopi(3)
         {
             glActiveTexture_(GL_TEXTURE2 + i);
-            glGetIntegerv(GL_TEXTURE_BINDING_2D_MULTISAMPLE, &textures[i]);
+            glGetIntegerv(binding, &textures[i]);
             glGetIntegeri_v_(GL_SAMPLER_BINDING, 2 + i, &samplers[i]);
             glBindSampler_(2 + i, 0);
+        }
+        if(samplesignal && bool(signalcount) != bool(samples))
+        {
+            glDeleteTextures(1, &samplesignal);
+            samplesignal = 0;
+            signalwidth = signalheight = 0;
         }
         if(!samplesignal) glGenTextures(1, &samplesignal);
         if(!sampleframebuffer) glGenFramebuffers_(1, &sampleframebuffer);
         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, sampleframebuffer);
         if(signalwidth != vieww || signalheight != viewh || signalcount != samples)
         {
-            glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, samplesignal);
-            glTexImage2DMultisample_(GL_TEXTURE_2D_MULTISAMPLE, samples, GL_RGBA16F, vieww, viewh, GL_TRUE);
-            glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D_MULTISAMPLE, samplesignal, 0);
+            glBindTexture(target, samplesignal);
+            if(samples) glTexImage2DMultisample_(target, samples, GL_RGBA16F, vieww, viewh, GL_TRUE);
+            else
+            {
+                glTexImage2D(target, 0, GL_RGBA16F, vieww, viewh, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+                glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            }
+            glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, samplesignal, 0);
             if(glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
             {
                 signalwidth = vieww;
@@ -795,16 +872,31 @@ namespace renderer::lighting::probes
             glClearColor(clear[0], clear[1], clear[2], clear[3]);
             glViewport(0, 0, vieww, viewh);
             glActiveTexture_(GL_TEXTURE2);
-            glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, inputs.depth);
+            glBindTexture(target, inputs.depth);
             glActiveTexture_(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, inputs.normal);
-            drawsignal(inputs, samples);
+            glBindTexture(target, inputs.normal);
+            GLint bakedbinding = 0, bakedsampler = 0;
+            if(world && atlas)
+            {
+                glActiveTexture_(GL_TEXTURE5);
+                glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &bakedbinding);
+                glGetIntegeri_v_(GL_SAMPLER_BINDING, 5, &bakedsampler);
+                glBindTexture(GL_TEXTURE_RECTANGLE, atlas);
+                glBindSampler_(5, 0);
+            }
+            drawsignal(inputs, samples, world, world && atlas);
+            if(world && atlas)
+            {
+                glActiveTexture_(GL_TEXTURE5);
+                glBindTexture(GL_TEXTURE_RECTANGLE, bakedbinding);
+                glBindSampler_(5, bakedsampler);
+            }
             loopi(testcount) if(enabled[i]) glEnable(tests[i]);
         }
         loopi(3)
         {
             glActiveTexture_(GL_TEXTURE2 + i);
-            glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, textures[i]);
+            glBindTexture(target, textures[i]);
             glBindSampler_(2 + i, samplers[i]);
         }
         glActiveTexture_(active);
@@ -813,18 +905,21 @@ namespace renderer::lighting::probes
         return available ? samplesignal : 0;
     }
 
-    void drawsignal(const OpaqueInputs &inputs, int samples)
+    void drawsignal(const OpaqueInputs &inputs, int samples, bool world, bool atlas)
     {
-        if(!active() || !inputs.shadowoffset) return;
+        if(!active() || (!inputs.shadowoffset && !world)) return;
         Shader *shader = sampleshader(samples != 0);
         if(!shader || shader == nullshader) return;
-        const BufferBinding cellbinding(3, grid), probebinding(4, volume);
+        const bool retained = state != COMPLETE;
+        const BufferBinding cellbinding(3, retained ? previous.grid : grid), probebinding(4, retained ? previous.volume : volume);
         glActiveTexture_(GL_TEXTURE4);
         glBindTexture(samples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, inputs.shadowoffset);
         shader->set();
-        LOCALPARAMI(probeSettings, gridmask, spacing, giprobesvisibility, giprobesdebug <= 7 ? giprobesdebug : 0);
+        LOCALPARAMI(probeSettings, retained ? previous.mask : gridmask, retained ? previous.spacing : spacing, giprobesvisibility,
+                    giprobesdebug <= 7 ? giprobesdebug : 0);
         LOCALPARAMF(probeIntensity, giprobesintensity*baking::skybakeintensity, giprobesintensity*baking::gibakeintensity);
         LOCALPARAM(probeAvatar, avatar);
+        LOCALPARAMI(probeReceivers, inputs.shadowoffset != 0, world, atlas);
         const profiling::Scope timer(profiling::PROBE_LOOKUP);
         screenquad();
         glActiveTexture_(GL_TEXTURE0);
@@ -911,12 +1006,13 @@ namespace renderer::lighting::probes
 
     ICOMMAND(bakeprobes, "", (),
     {
-        cleanup();
+        retainpublished();
+        releasevolume();
         transition(RUNNING, "running");
     });
     ICOMMAND(pauseprobebake, "", (), { if(state == RUNNING) transition(PAUSED, "paused"); });
     ICOMMAND(resumeprobebake, "", (), { if(state == PAUSED) transition(RUNNING, "running"); });
-    ICOMMAND(cancelprobebake, "", (), { if(state == RUNNING || state == PAUSED || state == FINALIZING) cleanup(); });
+    ICOMMAND(cancelprobebake, "", (), { if(state == RUNNING || state == PAUSED || state == FINALIZING) abandonbake("cancelled"); });
     ICOMMAND(clearprobes, "", (), cleanup());
     ICOMMAND(saveprobes, "", (),
     {

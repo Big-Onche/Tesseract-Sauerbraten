@@ -312,7 +312,7 @@ static inline bool optmatcmp(const materialsurface &x, const materialsurface &y)
     return x.o[dim] < y.o[dim];
 }
 
-VARF(optmats, 0, 1, 1, allchanged());
+VARF(optmats, 0, 1, 1, allchanged(false, false));
 
 int optimizematsurfs(materialsurface *matbuf, int matsurfs)
 {

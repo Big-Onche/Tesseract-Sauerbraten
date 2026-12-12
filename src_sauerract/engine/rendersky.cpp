@@ -2,6 +2,7 @@
 #include "../renderer/shadows/shadows.h"
 #include "../renderer/lighting/lights.h"
 #include "../renderer/lighting/lighting.h"
+#include "../renderer/lighting/baking/lightmap.h"
 #include "../renderer/skylight.h"
 
 static Texture *sky[6] = { 0, 0, 0, 0, 0, 0 };
@@ -90,13 +91,19 @@ Texture *loadskyoverlay(const char *basename)
 }
 
 static void updateskybox();
+
+static void skyauthoredchanged()
+{
+    renderer::lighting::baking::marklightmapsdirty();
+    renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_SKY);
+}
 SVARFR(skybox, "", updateskybox());
-CVARR(skyboxcolour, 0xFFFFFF);
+CVARFR(skyboxcolour, 0xFFFFFF, skyauthoredchanged());
 FVARR(skyboxoverbright, 1, 2, 16);
 FVARR(skyboxoverbrightmin, 0, 1, 16);
 FVARR(skyboxoverbrightthreshold, 0, 0.7f, 1);
-FVARFR(spinsky, -720, 0, 720, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_SKY));
-VARFR(yawsky, 0, 0, 360, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_SKY));
+FVARFR(spinsky, -720, 0, 720, skyauthoredchanged());
+VARFR(yawsky, 0, 0, 360, skyauthoredchanged());
 SVARFR(cloudbox, "", { if(cloudbox[0]) loadsky(cloudbox, clouds); });
 CVARR(cloudboxcolour, 0xFFFFFF);
 FVARR(cloudboxalpha, 0, 1, 1);
@@ -119,6 +126,7 @@ CVARR(cloudcolour, 0xFFFFFF);
 
 static void updateskybox()
 {
+    skyauthoredchanged();
     if(!skybox[0] || !strcmp(skybox, "0"))
     {
         clearskyfaces(sky);
@@ -436,36 +444,36 @@ static void reloadatmosphereshader()
     execfile("sauerract/config/glsl/sky.cfg", false);
 }
 
-VARR(atmo, 0, 0, 1);
+VARFR(atmo, 0, 0, 1, skyauthoredchanged());
 VARFP(atmoviewsteps, 1, 24, 64, reloadatmosphereshader());
 VARFP(atmosunsteps, 1, 8, 32, reloadatmosphereshader());
 VARFP(atmosunlut, 0, 2, 2, cleanupAtmosphereTransmittanceLUT()); // 0 = 64x64, 1 = 128x32, 2 = 128x64
 FVARP(atmoscale, 0.125f, 0.25f, 1.0f);
-FVARR(atmoplanetsize, 1e-3f, 1, 1e3f);
-FVARR(atmoheight, 1e-3f, 1, 1e3f);
-FVARR(atmobright, 0, 1, 16);
-CVAR1R(atmosunlight, 0);
-FVARR(atmosunlightscale, 0, 1, 16);
+FVARFR(atmoplanetsize, 1e-3f, 1, 1e3f, skyauthoredchanged());
+FVARFR(atmoheight, 1e-3f, 1, 1e3f, skyauthoredchanged());
+FVARFR(atmobright, 0, 1, 16, skyauthoredchanged());
+CVAR1FR(atmosunlight, 0, skyauthoredchanged());
+FVARFR(atmosunlightscale, 0, 1, 16, skyauthoredchanged());
 CVAR1R(atmosundisk, 0);
 FVARR(atmosundisksize, 0, 6, 90);
 FVARR(atmosundiskcorona, 0, 0.6f, 1);
 FVARR(atmosundiskbright, 0, 4, 16);
 FVARR(atmomoon, 0, 0, 1);
 FVARR(atmomoonsize, 0, 5.75, 90);
-FVARR(atmohaze, 0, 0.1f, 16);
-FVARR(atmodensity, 0, 1, 16);
-FVARR(atmoozone, 0, 1, 16);
-FVARR(atmomultiscatter, 0, 1, 2);
-FVARR(atmomieanisotropy, -0.99f, 0.8f, 0.99f);
-FVARR(atmotwilightmie, 0, 1.75f, 4);
-FVARR(atmotwilightrayleigh, 0, 1, 4);
-FVARR(atmotwilightantisolar, 0, 0.18f, 1);
-FVARR(atmotwilightgrazing, 0.1f, 0.5f, 4);
-FVARR(atmotwilightgreen, 0, 0.75f, 4);
-FVARR(atmotwilightambient, 0, 1.5f, 4);
-FVARR(atmocelestialcontrast, 0, 512, 1024);
-FVARR(atmocelestialminvisibility, 0, 0.15f, 1);
-FVARR(atmoalpha, 0, 1, 1);
+FVARFR(atmohaze, 0, 0.1f, 16, skyauthoredchanged());
+FVARFR(atmodensity, 0, 1, 16, skyauthoredchanged());
+FVARFR(atmoozone, 0, 1, 16, skyauthoredchanged());
+FVARFR(atmomultiscatter, 0, 1, 2, skyauthoredchanged());
+FVARFR(atmomieanisotropy, -0.99f, 0.8f, 0.99f, skyauthoredchanged());
+FVARFR(atmotwilightmie, 0, 1.75f, 4, skyauthoredchanged());
+FVARFR(atmotwilightrayleigh, 0, 1, 4, skyauthoredchanged());
+FVARFR(atmotwilightantisolar, 0, 0.18f, 1, skyauthoredchanged());
+FVARFR(atmotwilightgrazing, 0.1f, 0.5f, 4, skyauthoredchanged());
+FVARFR(atmotwilightgreen, 0, 0.75f, 4, skyauthoredchanged());
+FVARFR(atmotwilightambient, 0, 1.5f, 4, skyauthoredchanged());
+FVARFR(atmocelestialcontrast, 0, 512, 1024, skyauthoredchanged());
+FVARFR(atmocelestialminvisibility, 0, 0.15f, 1, skyauthoredchanged());
+FVARFR(atmoalpha, 0, 1, 1, skyauthoredchanged());
 
 // global sky values
 FVAR(skyoffset, -360, 0, 360);

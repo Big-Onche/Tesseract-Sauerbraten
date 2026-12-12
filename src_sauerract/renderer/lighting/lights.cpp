@@ -1,6 +1,7 @@
 #include "../../engine/engine.h"
 #include "../profiler.h"
 #include "lighting.h"
+#include "baking/lightmap.h"
 #include "lights.h"
 
 #include <algorithm>
@@ -452,6 +453,7 @@ namespace renderer
 
         void maplightschanged()
         {
+            baking::marklightmapsdirty(false);
             rescan = true;
             invalidatelegacyhistory(TEMPORAL_DIRECT);
         }
@@ -459,6 +461,7 @@ namespace renderer
         void maplightchanged(int entity, bool identitychanged)
         {
             if(entity < 0) return;
+            baking::marklightmapsdirty(false);
             invalidatelegacyhistory(TEMPORAL_DIRECT);
             if(size_t(entity) >= maplights.size()) { rescan = true; return; }
             MapLight &entry = maplights[entity];
@@ -470,7 +473,7 @@ namespace renderer
 
         void mapspotchanged(extentity *light)
         {
-            if(raytracedlighting && !rescan && light && light->type == ET_LIGHT) maplightchanged(entities::getents().find(light));
+            if(light && light->type == ET_LIGHT) maplightchanged(entities::getents().find(light));
         }
 
         static void lightingstats()

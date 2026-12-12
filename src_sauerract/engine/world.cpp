@@ -1,6 +1,7 @@
 // world.cpp: core map management stuff
 
 #include "engine.h"
+#include "../renderer/lighting/baking/lightmap.h"
 #include "../renderer/shadows/shadows.h"
 #include "../renderer/lighting/lights.h"
 #include "../renderer/lighting/lighting.h"
@@ -209,7 +210,11 @@ vector<int> outsideents;
 
 static bool modifyoctaent(int flags, int id, extentity &e)
 {
-    if(e.type == ET_MAPMODEL && (flags&MODOE_CHANGED)) renderer::raytracing::instanceschanged();
+    if(e.type == ET_MAPMODEL && (flags&MODOE_CHANGED))
+    {
+        renderer::raytracing::instanceschanged();
+        renderer::lighting::baking::marklightmapsdirty();
+    }
     if(flags&MODOE_CHANGED)
     {
         if(e.type == ET_LIGHT) renderer::lighting::maplightchanged(id);

@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "../renderer/hmm.h"
 #include "../renderer/lighting/lighting.h"
+#include "../renderer/lighting/baking/lightmap.h"
 #include "../renderer/raytracing/raytracing.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/renderer.h"
@@ -25,6 +26,7 @@ void cleanup()
     cleargamma();
     renderer::hmm::cleanupgpu();
     renderer::particles::cleanup();
+    renderer::lighting::baking::unloadlightmaps();
     renderer::lighting::cleanup();
     renderer::raytracing::cleanup();
     cleanupshadercompiler();
@@ -735,7 +737,8 @@ void resetgl()
     initgbuffer();
     reloadshaders();
     reloadtextures();
-    allchanged(true);
+    allchanged(true, false);
+    renderer::lighting::baking::queuemaplightingload();
 }
 
 COMMAND(resetgl, "");

@@ -74,7 +74,7 @@ struct vboinfo
 hashtable<GLuint, vboinfo> vbos;
 
 VAR(printvbo, 0, 0, 1);
-VARFN(vbosize, maxvbosize, 0, 1<<14, 1<<16, allchanged());
+VARFN(vbosize, maxvbosize, 0, 1<<14, 1<<16, allchanged(false, false));
 
 enum
 {
@@ -713,7 +713,7 @@ int recalcprogress = 0;
 
 vector<tjoint> tjoints;
 
-VARFP(filltjoints, 0, 1, 1, allchanged());
+VARFP(filltjoints, 0, 1, 1, allchanged(false, false));
 
 void reduceslope(ivec &n)
 {
@@ -1660,9 +1660,9 @@ static inline int setcubevisibility(cube &c, const ivec &co, int size)
     return numvis;
 }
 
-VARF(vafacemax, 64, 384, 256*256, allchanged());
-VARF(vafacemin, 0, 96, 256*256, allchanged());
-VARF(vacubesize, 32, 128, 0x1000, allchanged());
+VARF(vafacemax, 64, 384, 256*256, allchanged(false, false));
+VARF(vafacemin, 0, 96, 256*256, allchanged(false, false));
+VARF(vacubesize, 32, 128, 0x1000, allchanged(false, false));
 
 int updateva(cube *c, const ivec &co, int size, int csi)
 {
@@ -1867,7 +1867,11 @@ void octarender(bool worldcleared, bool authoredchanged)          // creates VAs
     flushvbo();
     renderer::hmm::endbuild();
     renderer::raytracing::worldready(authoredchanged);
-    if(authoredchanged) renderer::lighting::baking::invalidatelightmaps();
+    if(authoredchanged)
+    {
+        renderer::lighting::baking::marklightmapsdirty();
+        renderer::lighting::baking::invalidatelightmaps();
+    }
 
     explicitsky = 0;
     loopv(valist)
@@ -1960,7 +1964,7 @@ void allchanged(bool load, bool authoredchanged)
 
 void recalc()
 {
-    allchanged(true);
+    allchanged(true, false);
 }
 
 COMMAND(recalc, "");

@@ -16,13 +16,19 @@ namespace renderer
 {
     namespace lighting
     {
-        VARFP(lightingsky, 0, 1, 1, invalidatelightinghistory(TEMPORAL_SKY));
+        static void authoredskychanged()
+        {
+            baking::marklightmapsdirty();
+            invalidatelightinghistory(TEMPORAL_SKY);
+        }
+
+        VARFP(lightingsky, 0, 1, 1, authoredskychanged());
         VARFP(lightingskyvisibility, 0, 1, 1, invalidatelightinghistory(TEMPORAL_SKY));
         // Static, dynamic, both. Visibility zero selects the unoccluded reference.
         VARFP(lightingskymask, 1, 3, 3, invalidatelightinghistory(TEMPORAL_SKY));
-        FVARFP(lightingskyintensity, 0, 1, 1024, invalidatelightinghistory(TEMPORAL_SKY));
+        FVARFP(lightingskyintensity, 0, 1, 1024, authoredskychanged());
         VARFP(lightingskysamples, 1, 1, 256, invalidatelightinghistory(TEMPORAL_SKY));
-        FVARF(lightingskyconstant, 0, 0, 1024, invalidatelightinghistory(TEMPORAL_SKY));
+        FVARF(lightingskyconstant, 0, 0, 1024, authoredskychanged());
         ICOMMAND(skylightingsamples, "iN", (int *samples, int *numargs),
         {
             if(*numargs > 0) setvar("lightingskysamples", *samples);
@@ -35,10 +41,10 @@ namespace renderer
         VAR(lightingskydebug, 0, 0, 21);
 
         // Optional lighting-only linear HDR faces in the same orientation as drawenvbox.
-        SVARR(lightingskyhdr, "");
-        FVARR(lightingskysolyaw, -360, 0, 360);
-        FVARR(lightingskysolpitch, -90, 0, 90);
-        FVARR(lightingskysolradius, 0, 0, 45);
+        SVARFR(lightingskyhdr, "", authoredskychanged());
+        FVARFR(lightingskysolyaw, -360, 0, 360, authoredskychanged());
+        FVARFR(lightingskysolpitch, -90, 0, 90, authoredskychanged());
+        FVARFR(lightingskysolradius, 0, 0, 45, authoredskychanged());
 
         namespace
         {

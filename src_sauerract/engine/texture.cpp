@@ -1,6 +1,7 @@
 // texture.cpp: texture slot management
 
 #include "engine.h"
+#include "../renderer/lighting/baking/lightmap.h"
 #include "../renderer/hmm.h"
 #include "../renderer/raytracing/raytracing.h"
 #include "SDL_image.h"
@@ -3724,6 +3725,18 @@ void reloadtex(char *name)
             renderer::raytracing::forgetmaterialtexture(oldtex.id);
             glDeleteTextures(1, &oldtex.id);
         }
+        bool worldtexture = false;
+        loopv(slots)
+        {
+            const Slot &slot = *slots[i];
+            loopvj(slot.sts) if(slot.sts[j].t == t) { worldtexture = true; break; }
+            if(worldtexture) break;
+        }
+        Texture *const *skyfaces = getskyboxfaces();
+        bool skytexture = false;
+        loopi(6) skytexture |= skyfaces[i] == t;
+        if(worldtexture || skytexture)
+            renderer::lighting::baking::marklightmapsdirty(skytexture || ((t->type | oldtex.type)&Texture::ALPHA));
         const bool resized = t->xs != oldtex.xs || t->ys != oldtex.ys;
         if(resized || !renderer::hmm::reloadheightmap(t))
         {

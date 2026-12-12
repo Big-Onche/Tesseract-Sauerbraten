@@ -2227,7 +2227,7 @@ void resetshaders()
     setupshaders();
     initgbuffer();
     reloadshaders();
-    allchanged(true);
+    allchanged(true, false);
     GLERROR;
 }
 COMMAND(resetshaders, "");

@@ -235,8 +235,11 @@ namespace renderer::lighting::baking
             bool bindpage(uint nextpage, bool streaming = false)
             {
                 if(page == nextpage) return true;
-                const GLuint sky = display == 2 || display == 3 ? displaybakedtexture(SKY_BAKE, nextpage) : 0;
-                const GLuint gi = display == 1 || display == 3 || display == 10 ? displaybakedtexture(INDIRECT_BAKE, nextpage, true) : 0;
+                const bool working = lightmapworldprobefallback() && &layout == &lightmaplayout();
+                const GLuint sky = display == 2 || display == 3 ?
+                                   (working ? probebakedtexture(SKY_BAKE, nextpage) : displaybakedtexture(SKY_BAKE, nextpage)) : 0;
+                const GLuint gi = display != 2 ?
+                                  (working ? bakedtexture(INDIRECT_BAKE, nextpage) : displaybakedtexture(INDIRECT_BAKE, nextpage, true)) : 0;
                 if(!sky && !gi && !diagnostic && !collect) return false;
                 if(streaming) flushpage();
                 const bool synthetic = diagnostic != 0 && diagnostic != 6 && diagnostic != 8 && diagnostic != 13 &&
@@ -247,7 +250,7 @@ namespace renderer::lighting::baking
                 glBindTexture(GL_TEXTURE_2D, gi);
                 if(fillmissing)
                 {
-                    const GLuint rawsky = sky ? displaybakedtexture(SKY_BAKE, nextpage, true) : 0;
+                    const GLuint rawsky = sky ? (working ? bakedtexture(SKY_BAKE, nextpage) : displaybakedtexture(SKY_BAKE, nextpage, true)) : 0;
                     glActiveTexture_(GL_TEXTURE6);
                     glBindTexture(GL_TEXTURE_2D, rawsky != sky ? rawsky : 0);
                     LOCALPARAMI(bakeRawAvailable, rawsky != sky && rawsky != 0, 0);
@@ -300,8 +303,9 @@ namespace renderer::lighting::baking
                 }
                 const vec a = vec(positions[1]).sub(positions[0]), b = vec(positions[2]).sub(positions[0]);
                 const LightmapTriangle &surface = layout.triangles[triangle.surface];
-                const uint begin = displaced ? surface.firstsurfacechart : triangle.firstchart;
-                const uint count = displaced ? surface.surfacecharts : triangle.charts;
+                const bool usesurface = displaced && surface.surfacecharts != 0;
+                const uint begin = usesurface ? surface.firstsurfacechart : triangle.firstchart;
+                const uint count = usesurface ? surface.surfacecharts : triangle.charts;
                 const double xmin = min(projection.points[0].x, min(projection.points[1].x, projection.points[2].x));
                 const double xmax = max(projection.points[0].x, max(projection.points[1].x, projection.points[2].x));
                 const double ymin = min(projection.points[0].y, min(projection.points[1].y, projection.points[2].y));
@@ -309,7 +313,7 @@ namespace renderer::lighting::baking
                 bool drawn = false;
                 for(uint ref = begin; ref < begin + count; ++ref)
                 {
-                    const uint id = displaced ? ref : layout.trianglecharts[ref];
+                    const uint id = usesurface ? ref : layout.trianglecharts[ref];
                     const LightmapChart &chart = layout.charts[id];
                     if(xmin >= chart.tile.x + chart.tile.w || xmax <= chart.tile.x ||
                        ymin >= chart.tile.y + chart.tile.h || ymax <= chart.tile.y) continue;
@@ -730,7 +734,7 @@ namespace renderer::lighting::baking
         COMMAND(lightmapcoverageframe, "i");
     }
 
-    void cleanuplightmapdebug()
+    void cleanuplightmapgeometry()
     {
         if(bakedvao) glDeleteVertexArrays_(1, &bakedvao);
         if(bakedvbo) glDeleteBuffers_(1, &bakedvbo);
@@ -739,15 +743,21 @@ namespace renderer::lighting::baking
         bakedregions.clear();
         bakedbatches.clear();
         if(preview) glDeleteTextures(1, &preview);
-        if(signaltex) glDeleteTextures(1, &signaltex);
-        if(signalfbo) glDeleteFramebuffers_(1, &signalfbo);
-        preview = signaltex = signalfbo = 0;
+        preview = 0;
         for(GLuint texture : diagnosticpages) if(texture) glDeleteTextures(1, &texture);
         diagnosticpages.clear();
-        signalwidth = signalheight = 0;
         coveragepending = false;
         previewbytes = 0;
         failedrevision = 0;
+    }
+
+    void cleanuplightmapdebug()
+    {
+        cleanuplightmapgeometry();
+        if(signaltex) glDeleteTextures(1, &signaltex);
+        if(signalfbo) glDeleteFramebuffers_(1, &signalfbo);
+        signaltex = signalfbo = 0;
+        signalwidth = signalheight = 0;
         failedshaders.clear();
     }
 
@@ -787,14 +797,18 @@ namespace renderer::lighting::baking
         const bool collect = lightmapvisibilityactive();
         const bool visibilitydebug = collect && lightmapvisibilitydebug != 0;
         const bool fillmissing = lightmapautomaticdisplay() && !lightmapsignaldebug && !visibilitydebug;
-        const bool models = probes::active() && !multisampled && inputs.shadowoffset && !lightmapsignaldebug && !visibilitydebug && display == 3;
-        const LightmapLayout &layout = lightmaplayout();
+        const bool models = probes::active() && !lightmapworldprobefallback() && !multisampled && inputs.shadowoffset &&
+                            !lightmapsignaldebug && !visibilitydebug && display == 3;
         const bool coverage = lightmapsignaldebug == coverageview;
+        const bool working = lightmapbakesignaldebugmode() || collect;
+        const LightmapLayout &layout = working ? lightmaplayout() : displaylightmaplayout();
+        if(!working && lightmapworldprobefallback() && !hasremappedlightmapreceivers()) return 0;
         if(!depth || (layout.charts.empty() && (!coverage || layout.triangles.empty()))) return 0;
         bool available = lightmapsignaldebug != 0 || collect;
         for(uint i = 0; i < layout.pages.size() && !available; ++i)
-            available = ((display == 2 || display == 3) && displaybakedtexture(SKY_BAKE, i)) ||
-                        (display != 2 && displaybakedtexture(INDIRECT_BAKE, i, true));
+            available = ((display == 2 || display == 3) &&
+                         (working ? bakedtexture(SKY_BAKE, i) : displaybakedtexture(SKY_BAKE, i))) ||
+                        (display != 2 && (working ? bakedtexture(INDIRECT_BAKE, i) : displaybakedtexture(INDIRECT_BAKE, i, true)));
         if(!available) return 0;
 
         const bool debug = visibilitydebug || lightmapbakesignaldebugmode() != 0;
@@ -887,7 +901,7 @@ namespace renderer::lighting::baking
         glClearColor(clear[0], clear[1], clear[2], clear[3]);
         shader->set();
         LOCALPARAMI(giBakeWorld, display, layout.size, lightmapsignaldebug, lightmapnearest);
-        LOCALPARAMF(giBakeIntensity, gibakeskyintensity()*skybakeintensity, display == 10 ? 1.0f : gibakeintensity);
+        LOCALPARAMF(giBakeIntensity, lightmapskydisplayintensity()*skybakeintensity, display == 10 ? 1.0f : gibakeintensity);
         LOCALPARAMF(bakeWorldScale, 1.0f/max(worldsize, 1));
         if(multisampled)
         {

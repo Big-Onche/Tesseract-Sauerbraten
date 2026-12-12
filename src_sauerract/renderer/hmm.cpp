@@ -62,7 +62,7 @@ namespace renderer
     }
 }
 
-VARFP(hmm, 0, 0, 1, { if(filltjoints) renderer::hmm::refresh(); else allchanged(); });
+VARFP(hmm, 0, 0, 1, { if(filltjoints) renderer::hmm::refresh(); else allchanged(false, false); });
 VARP(hmmshadowmaps, 0, 0, 1);
 VARFP(hmmquality, 0, maxmeshquality, maxmeshquality, renderer::hmm::generationchanged(true));
 VARFP(hmmmaxtris, 256, defaultmaxtris, 1<<20, renderer::hmm::generationchanged(true));

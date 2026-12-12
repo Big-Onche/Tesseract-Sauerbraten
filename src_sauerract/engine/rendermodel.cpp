@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/lighting/baking/lightmap.h"
 #include "../renderer/lighting/lights.h"
 #include "../renderer/modelbatches.h"
 #include "../renderer/raytracing/raytracing.h"
@@ -359,6 +360,7 @@ void mapmodelreset(int *n)
     if(count == mapmodels.length()) return;
     mapmodels.shrink(count);
     renderer::raytracing::modelschanged();
+    renderer::lighting::baking::marklightmapsdirty();
 }
 
 const char *mapmodelname(int i) { return mapmodels.inrange(i) ? mapmodels[i].name : NULL; }
@@ -502,16 +504,18 @@ void clearmodel(char *name)
 {
     model *m = models.find(name, NULL);
     if(!m) { conoutf(CON_WARN, "model %s is not loaded", name); return; }
+    bool mapmodelchanged = false;
     loopv(mapmodels)
     {
         mapmodelinfo &mmi = mapmodels[i];
-        if(mmi.m == m) mmi.m = NULL;
+        if(mmi.m == m) { mmi.m = NULL; mapmodelchanged = true; }
         if(mmi.collide == m) mmi.collide = NULL;
     }
     models.remove(name);
     m->cleanup();
     delete m;
     renderer::raytracing::modelschanged();
+    if(mapmodelchanged) renderer::lighting::baking::marklightmapsdirty();
     conoutf("cleared model %s", name);
 }
 

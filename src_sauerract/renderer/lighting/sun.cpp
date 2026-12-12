@@ -1,5 +1,6 @@
 #include "../../engine/engine.h"
 #include "lighting.h"
+#include "baking/lightmap.h"
 #include "lights.h"
 #include "deferred.h"
 #include "../shadows/shadows.h"
@@ -56,6 +57,7 @@ void setsunlightdir()
 
 void setupsunlight()
 {
+    renderer::lighting::baking::marklightmapsdirty();
     renderer::lighting::invalidatelegacyhistory(renderer::lighting::TEMPORAL_DIRECT);
     clearradiancehintscache();
 }

@@ -108,6 +108,7 @@ namespace renderer
             const LightmapPage *allocatelightmappage(uint page);
 
             void invalidatelightmaps();
+            void marklightmapsdirty(bool skychanged = true);
             void unloadlightmaps();
             void updatelightmaps();
             void queuemaplightingload();
@@ -123,6 +124,7 @@ namespace renderer
             extern int lightmapvisibilitystats;
             bool lightmapvisibilityactive();
             bool lightmapautomaticdisplay();
+            bool lightmapworldprobefallback();
             GLuint renderlightmapbakesignal(const OpaqueInputs &inputs, bool multisampled, int display);
             int drawlightmapbakehud(int width, int height, float scale);
 

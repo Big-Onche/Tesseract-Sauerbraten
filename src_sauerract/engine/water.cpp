@@ -356,7 +356,7 @@ void renderflatwater(int x, int y, int z, int rsize, int csize, int mat)
     vertwn(x,       y+csize, z);
 }
 
-VARFP(vertwater, 0, 1, 1, allchanged());
+VARFP(vertwater, 0, 1, 1, allchanged(false, false));
 
 static inline void renderwater(const materialsurface &m, int mat = MAT_WATER)
 {

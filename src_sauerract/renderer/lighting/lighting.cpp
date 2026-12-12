@@ -120,9 +120,10 @@ namespace renderer
             }
 
             probes::beginview();
+            const bool separateprobes = probes::active() && (samples || baking::lightmapworldprobefallback());
             const DirectLayout current = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
                                            gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0,
-                                           probes::active() && samples ? 2 : int(baking::lightmapbakesignalmode() != 0) };
+                                           separateprobes ? 2 : int(baking::lightmapbakesignalmode() != 0) };
             if(!requested || !(layout == current))
             {
                 initializationstart = shadercompileprofile ? SDL_GetPerformanceCounter() : 0;
@@ -335,7 +336,6 @@ namespace renderer
             // Standard shader programs are destroyed by the renderer's shader manager.
             directshader = NULL;
             requested = false;
-            baking::unloadlightmaps();
             resetphysical(true);
         }
     }

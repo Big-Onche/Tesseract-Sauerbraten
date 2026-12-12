@@ -4,8 +4,32 @@
 #include "lightmap.h"
 #include "../../profiler.h"
 
+#include <array>
+
 namespace renderer::lighting::baking
 {
+    struct LightmapMappedTriangle
+    {
+        std::array<float, 9> positions;
+        std::array<LightmapPoint, 3> projection;
+        uint firstchart, charts;
+    };
+
+    // The stored mapping owns no references to live octree geometry or GPU resources.
+    struct LightmapMapping
+    {
+        LightmapLayout atlas;
+        std::vector<LightmapMappedTriangle> triangles;
+    };
+
+    LightmapMapping capturelightmapmapping(const LightmapLayout &layout);
+    const LightmapMapping &retainedlightmapmapping();
+    void retainlightmapmapping(LightmapMapping &&mapping, bool remap = true);
+    void clearretainedlightmapmapping();
+    const LightmapLayout &displaylightmaplayout();
+    bool hasremappedlightmapreceivers();
+    void cleanuplightmapgeometry();
+
     struct LightmapProfile
     {
         profiling::Pass pass;
@@ -51,12 +75,12 @@ namespace renderer::lighting::baking
     extern int gibakedebug, gibakesamples, gibakeadaptive;
     extern float skybakeintensity, gibakeintensity;
     void resetlightmapbakes(bool unload);
-    bool hasretainedlightmapdisplay();
-    void checkretainedlightmapdisplay();
     bool hassavedlightmaps();
     bool loadsavedlightmaps();
+    void pairedbakeoutput();
     GLuint bakedtexture(BakeSignal signal, uint page);
     GLuint probebakedtexture(BakeSignal signal, uint page);
+    float lightmapskydisplayintensity();
     GLuint displaybakedtexture(BakeSignal signal, uint page, bool raw = false);
     GLuint bakestatstexture(BakeSignal signal, uint page);
     GLuint &lightmapbaketexture(BakeSignal signal, uint page);

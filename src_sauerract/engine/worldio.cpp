@@ -1059,7 +1059,7 @@ bool save_world(const char *mname, bool nolms)
     if(!nolms && !multiplayer(false))
     {
         numvslots = compactvslots();
-        allchanged();
+        allchanged(false, false);
     }
 
     savemapprogress = 0;

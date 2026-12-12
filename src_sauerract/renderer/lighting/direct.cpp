@@ -569,11 +569,11 @@ namespace renderer
                         bakemode = mode;
                     }
                     if(!fullbrightview && layout.indirect == 2 && baked == 3 && mode == -1)
-                        models = probes::rendermultisample(inputs, samplecount);
+                        models = probes::rendersignal(inputs, samplecount, baking::lightmapworldprobefallback(), bakedtexture);
                 }
                 gi::renderworlddebug(storage);
             }
-            const ScopedSignalTextures probebinding(GL_TEXTURE_2D_MULTISAMPLE, probes::SIGNAL_UNIT, models ? 1 : 0, &models);
+            const ScopedSignalTextures probebinding(target, probes::SIGNAL_UNIT, models ? 1 : 0, &models);
             const ScopedSignalTextures bakedbinding(GL_TEXTURE_RECTANGLE, BAKED_UNIT, bakedtexture ? 1 : 0, &bakedtexture);
             const bool legacyambient = !diagnostic && layout.capture != DEBUG_CAPTURE && !fullbrightview;
             GLuint hinttextures[RADIANCE_HINT_TEXTURES];

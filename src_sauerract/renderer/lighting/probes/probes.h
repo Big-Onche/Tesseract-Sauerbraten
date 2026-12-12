@@ -15,9 +15,10 @@ namespace renderer::lighting
         void resavesidecar();
         void update();
         void cleanup();
+        void layoutchanged();
         constexpr int SIGNAL_UNIT = 28;
-        void drawsignal(const OpaqueInputs &inputs, int samples);
-        unsigned int rendermultisample(const OpaqueInputs &inputs, int samples);
+        void drawsignal(const OpaqueInputs &inputs, int samples, bool world = false, bool atlas = false);
+        unsigned int rendersignal(const OpaqueInputs &inputs, int samples, bool world, unsigned int atlas);
         void drawdebug();
         void setavatar(const vec &position);
         void batch();

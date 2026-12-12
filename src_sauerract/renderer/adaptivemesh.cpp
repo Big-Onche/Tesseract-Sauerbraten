@@ -60,7 +60,7 @@ namespace renderer
     }
 }
 
-VARFP(adaptivemesh, 0, 0, 1, { if(filltjoints) renderer::adaptivemesh::refresh(); else allchanged(); });
+VARFP(adaptivemesh, 0, 0, 1, { if(filltjoints) renderer::adaptivemesh::refresh(); else allchanged(false, false); });
 VARFP(adaptivemeshquality, 1, maxmeshquality, maxmeshquality, renderer::adaptivemesh::generationchanged(true));
 VARFP(adaptivemeshmaxtris, 2, defaultmaxtris, 1<<20, renderer::adaptivemesh::generationchanged(true));
 FVARFP(adaptivemeshthreshold, 0.0f, defaultthreshold, 1.0f, renderer::adaptivemesh::generationchanged(true));
