@@ -3,6 +3,7 @@
 #include "shadowresources.h"
 #include "../hmm.h"
 #include "../lighting/lights.h"
+#include "../modelbatches.h"
 
 int calcbbsidemask(const ivec &bbmin, const ivec &bbmax, const vec &lightpos, float bias)
 {
@@ -807,4 +808,132 @@ void rendershadowmesh(shadowmesh *m)
     gle::disablevertex();
     gle::clearebo();
     gle::clearvbo();
+}
+
+void shadowmaskbatchedmodels(bool dynshadow)
+{
+    using namespace renderer::modelbatches;
+    loopv(batchedmodels)
+    {
+        batchedmodel &b = batchedmodels[i];
+        if(b.flags&(MDL_MAPMODEL | MDL_NOSHADOW)) break;
+        b.visible = dynshadow && (b.colorscale.a >= 1 || b.flags&(MDL_ONLYSHADOW | MDL_FORCESHADOW)) ? shadowmaskmodel(b.center, b.radius) : 0;
+    }
+}
+
+int batcheddynamicmodels()
+{
+    using namespace renderer::modelbatches;
+    int visible = 0;
+    loopv(batchedmodels)
+    {
+        batchedmodel &b = batchedmodels[i];
+        if(b.flags&MDL_MAPMODEL) break;
+        visible |= b.visible;
+    }
+    loopv(batches)
+    {
+        modelbatch &b = batches[i];
+        if(!(b.flags&MDL_MAPMODEL) || !b.m->animated()) continue;
+        for(int j = b.batched; j >= 0;)
+        {
+            batchedmodel &bm = batchedmodels[j];
+            j = bm.next;
+            visible |= bm.visible;
+        }
+    }
+    return visible;
+}
+
+int batcheddynamicmodelbounds(int mask, vec &bbmin, vec &bbmax)
+{
+    using namespace renderer::modelbatches;
+    int vis = 0;
+    loopv(batchedmodels)
+    {
+        batchedmodel &b = batchedmodels[i];
+        if(b.flags&MDL_MAPMODEL) break;
+        if(b.visible&mask)
+        {
+            bbmin.min(vec(b.center).sub(b.radius));
+            bbmax.max(vec(b.center).add(b.radius));
+            ++vis;
+        }
+    }
+    loopv(batches)
+    {
+        modelbatch &b = batches[i];
+        if(!(b.flags&MDL_MAPMODEL) || !b.m->animated()) continue;
+        for(int j = b.batched; j >= 0;)
+        {
+            batchedmodel &bm = batchedmodels[j];
+            j = bm.next;
+            if(bm.visible&mask)
+            {
+                bbmin.min(vec(bm.center).sub(bm.radius));
+                bbmax.max(vec(bm.center).add(bm.radius));
+                ++vis;
+            }
+        }
+    }
+    return vis;
+}
+
+void rendershadowmodelbatches(bool dynmodel)
+{
+    using namespace renderer::modelbatches;
+    loopv(batches)
+    {
+        modelbatch &b = batches[i];
+        if(!b.m->shadow || (!dynmodel && (!(b.flags&MDL_MAPMODEL) || b.m->animated()))) continue;
+        bool rendered = false;
+        for(int j = b.batched; j >= 0;)
+        {
+            batchedmodel &bm = batchedmodels[j];
+            j = bm.next;
+            if(!(bm.visible&(1<<shadowside))) continue;
+            if(!rendered) { b.m->startrender(); rendered = true; }
+            renderbatchedmodel(b.m, bm);
+        }
+        if(rendered) b.m->endrender();
+    }
+}
+
+// Keep each model's buffers, textures and shader state bound across its cube faces.
+// The caller has already cleared and rendered world geometry for all requested faces.
+void rendercubeshadowmodelbatches(int sidemask, const matrix4 *sidematrices, int x, int y, int size, int cullside)
+{
+    using namespace renderer::modelbatches;
+    static vector<int> sidemodels[6];
+    loopv(batches)
+    {
+        modelbatch &b = batches[i];
+        if(!b.m->shadow) continue;
+
+        loop(side, 6) sidemodels[side].setsize(0);
+        int batchmask = 0;
+        for(int j = b.batched; j >= 0; j = batchedmodels[j].next)
+        {
+            int visible = batchedmodels[j].visible & sidemask;
+            batchmask |= visible;
+            loop(side, 6) if(visible&(1<<side)) sidemodels[side].add(j);
+        }
+        if(!batchmask) continue;
+
+        b.m->startrender();
+        loop(side, 6) if(batchmask&(1<<side))
+        {
+            int sidex = x + (side>>1)*size, sidey = y + (side&1)*size;
+            glViewport(sidex, sidey, size, size);
+            glScissor(sidex, sidey, size, size);
+            glCullFace((side & 1) ^ (side >> 2) ^ cullside ? GL_FRONT : GL_BACK);
+            shadowside = side;
+            shadowmatrix = sidematrices[side];
+            GLOBALPARAM(shadowmatrix, shadowmatrix);
+
+            const vector<int> &models = sidemodels[side];
+            loopvj(models) renderbatchedmodel(b.m, batchedmodels[models[j]]);
+        }
+        b.m->endrender();
+    }
 }

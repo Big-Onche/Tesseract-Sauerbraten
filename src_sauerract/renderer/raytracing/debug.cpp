@@ -144,7 +144,7 @@ namespace renderer
             return true;
         }
 
-        void releasedebug()
+        void cleanupdebug()
         {
             if(image) glDeleteTextures(1, &image);
             if(program) glDeleteProgram_(program);

@@ -255,7 +255,6 @@ namespace renderer
         void resetreflectionupscale();
         void resetreflectioncompositiondebug();
         void cleanupreflectionspatial();
-        void releasedebug();
 
         void startbenchmark(bool validate, bool materials = false, int edgecomparisonlayout = -1);
         void benchmarkready(Scene &scene);

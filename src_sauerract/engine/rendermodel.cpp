@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "../renderer/lighting/lights.h"
+#include "../renderer/modelbatches.h"
 #include "../renderer/raytracing/raytracing.h"
 
 VAR(oqdynent, 0, 1, 1);
@@ -522,29 +523,14 @@ bool modeloccluded(const vec &center, float radius)
     return pvsoccluded(bbmin, bbmax) || bboccluded(bbmin, bbmax);
 }
 
-struct batchedmodel
+namespace renderer::modelbatches
 {
-    vec pos, center;
-    float radius, yaw, pitch, roll, sizescale;
-    vec4 colorscale;
-    int anim, basetime, basetime2, flags, attached;
-    union
-    {
-        int visible;
-        int culled;
-    };
-    dynent *d;
-    const extentity *mapentity;
-    int next;
-};
-struct modelbatch
-{
-    model *m;
-    int flags, batched;
-};
-static vector<batchedmodel> batchedmodels;
-static vector<modelbatch> batches;
-static vector<modelattach> modelattached;
+    vector<batchedmodel> batchedmodels;
+    vector<modelbatch> batches;
+    vector<modelattach> modelattached;
+}
+
+using namespace renderer::modelbatches;
 
 struct transparentmapmodel
 {
@@ -589,33 +575,6 @@ foundbatch:
     b->batched = idx;
 }
 
-static inline void renderbatchedmodel(model *m, const batchedmodel &b, bool poseonly = false)
-{
-    modelattach *a = NULL;
-    if(b.attached>=0) a = &modelattached[b.attached];
-
-    int anim = b.anim;
-    if(shadowmapping > SM_REFLECT)
-    {
-        anim |= ANIM_NOSKIN;
-    }
-    else
-    {
-        if(b.flags&MDL_FULLBRIGHT) anim |= ANIM_FULLBRIGHT;
-    }
-
-    using namespace renderer::raytracing;
-    const void *key = b.mapentity ? static_cast<const void *>(b.mapentity) : static_cast<const void *>(b.d);
-    const bool capture = !(anim & ANIM_NORENDER) && beginpose(key, *m, b.mapentity != NULL);
-    if(poseonly)
-    {
-        if(!capture) return;
-        anim |= ANIM_NORENDER;
-    }
-    m->render(anim, b.basetime, b.basetime2, b.pos, b.yaw, b.pitch, b.roll, b.d, a, b.sizescale, b.colorscale);
-    if(capture) endpose();
-}
-
 VAR(maxmodelradiusdistance, 10, 200, 1000);
 
 static inline void enablecullmodelquery()
@@ -652,129 +611,6 @@ static inline int cullmodel(model *m, const vec &center, float radius, int flags
     if(flags&MDL_CULL_OCCLUDED && modeloccluded(center, radius)) return MDL_CULL_OCCLUDED;
     else if(flags&MDL_CULL_QUERY && d->query && d->query->owner==d && checkquery(d->query)) return MDL_CULL_QUERY;
     return 0;
-}
-
-void shadowmaskbatchedmodels(bool dynshadow)
-{
-    loopv(batchedmodels)
-    {
-        batchedmodel &b = batchedmodels[i];
-        if(b.flags&(MDL_MAPMODEL | MDL_NOSHADOW)) break;
-        b.visible = dynshadow && (b.colorscale.a >= 1 || b.flags&(MDL_ONLYSHADOW | MDL_FORCESHADOW)) ? shadowmaskmodel(b.center, b.radius) : 0;
-    }
-}
-
-int batcheddynamicmodels()
-{
-    int visible = 0;
-    loopv(batchedmodels)
-    {
-        batchedmodel &b = batchedmodels[i];
-        if(b.flags&MDL_MAPMODEL) break;
-        visible |= b.visible;
-    }
-    loopv(batches)
-    {
-        modelbatch &b = batches[i];
-        if(!(b.flags&MDL_MAPMODEL) || !b.m->animated()) continue;
-        for(int j = b.batched; j >= 0;)
-        {
-            batchedmodel &bm = batchedmodels[j];
-            j = bm.next;
-            visible |= bm.visible;
-        }
-    }
-    return visible;
-}
-
-int batcheddynamicmodelbounds(int mask, vec &bbmin, vec &bbmax)
-{
-    int vis = 0;
-    loopv(batchedmodels)
-    {
-        batchedmodel &b = batchedmodels[i];
-        if(b.flags&MDL_MAPMODEL) break;
-        if(b.visible&mask)
-        {
-            bbmin.min(vec(b.center).sub(b.radius));
-            bbmax.max(vec(b.center).add(b.radius));
-            ++vis;
-        }
-    }
-    loopv(batches)
-    {
-        modelbatch &b = batches[i];
-        if(!(b.flags&MDL_MAPMODEL) || !b.m->animated()) continue;
-        for(int j = b.batched; j >= 0;)
-        {
-            batchedmodel &bm = batchedmodels[j];
-            j = bm.next;
-            if(bm.visible&mask)
-            {
-                bbmin.min(vec(bm.center).sub(bm.radius));
-                bbmax.max(vec(bm.center).add(bm.radius));
-                ++vis;
-            }
-        }
-    }
-    return vis;
-}
-
-void rendershadowmodelbatches(bool dynmodel)
-{
-    loopv(batches)
-    {
-        modelbatch &b = batches[i];
-        if(!b.m->shadow || (!dynmodel && (!(b.flags&MDL_MAPMODEL) || b.m->animated()))) continue;
-        bool rendered = false;
-        for(int j = b.batched; j >= 0;)
-        {
-            batchedmodel &bm = batchedmodels[j];
-            j = bm.next;
-            if(!(bm.visible&(1<<shadowside))) continue;
-            if(!rendered) { b.m->startrender(); rendered = true; }
-            renderbatchedmodel(b.m, bm);
-        }
-        if(rendered) b.m->endrender();
-    }
-}
-
-// Keep each model's buffers, textures and shader state bound across its cube faces.
-// The caller has already cleared and rendered world geometry for all requested faces.
-void rendercubeshadowmodelbatches(int sidemask, const matrix4 *sidematrices, int x, int y, int size, int cullside)
-{
-    static vector<int> sidemodels[6];
-    loopv(batches)
-    {
-        modelbatch &b = batches[i];
-        if(!b.m->shadow) continue;
-
-        loop(side, 6) sidemodels[side].setsize(0);
-        int batchmask = 0;
-        for(int j = b.batched; j >= 0; j = batchedmodels[j].next)
-        {
-            int visible = batchedmodels[j].visible & sidemask;
-            batchmask |= visible;
-            loop(side, 6) if(visible&(1<<side)) sidemodels[side].add(j);
-        }
-        if(!batchmask) continue;
-
-        b.m->startrender();
-        loop(side, 6) if(batchmask&(1<<side))
-        {
-            int sidex = x + (side>>1)*size, sidey = y + (side&1)*size;
-            glViewport(sidex, sidey, size, size);
-            glScissor(sidex, sidey, size, size);
-            glCullFace((side & 1) ^ (side >> 2) ^ cullside ? GL_FRONT : GL_BACK);
-            shadowside = side;
-            shadowmatrix = sidematrices[side];
-            GLOBALPARAM(shadowmatrix, shadowmatrix);
-
-            const vector<int> &models = sidemodels[side];
-            loopvj(models) renderbatchedmodel(b.m, batchedmodels[models[j]]);
-        }
-        b.m->endrender();
-    }
 }
 
 void rendermapmodelbatches()

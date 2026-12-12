@@ -119,6 +119,7 @@ namespace renderer
         const char *reflectionmaterialprofile();
         void resetreflections();
         void cleanupreflections();
+        void cleanupdebug();
         unsigned int candelabluenoisetexture();
         void cleanupcandelabluenoise();
         bool queuereflectiontemporal(ReflectionSurface surface, bool debug);

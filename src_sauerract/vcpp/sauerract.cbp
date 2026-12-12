@@ -148,12 +148,12 @@
 		<Unit filename="../engine/pvs.cpp" />
 		<Unit filename="../engine/ragdoll.h" />
 		<Unit filename="../engine/rendergl.cpp" />
-		<Unit filename="../engine/renderlights.cpp" />
+		<Unit filename="../renderer/renderlights.cpp" />
 		<Unit filename="../engine/rendermodel.cpp" />
 		<Unit filename="../engine/renderparticles.cpp" />
 		<Unit filename="../engine/rendersky.cpp" />
 		<Unit filename="../engine/rendertext.cpp" />
-		<Unit filename="../engine/renderva.cpp" />
+		<Unit filename="../renderer/renderva.cpp" />
 		<Unit filename="../engine/server.cpp" />
 		<Unit filename="../engine/serverbrowser.cpp" />
 		<Unit filename="../engine/shader.cpp" />
@@ -279,6 +279,7 @@
 		<Unit filename="../renderer/raytracing/updates.cpp" />
 		<Unit filename="../renderer/raytracing/tlas.cpp" />
 		<Unit filename="../renderer/renderer.cpp" />
+		<Unit filename="../renderer/modelbatches.h" />
 		<Unit filename="../renderer/renderer.h" />
 		<Unit filename="../renderer/skylight.cpp" />
 		<Unit filename="../renderer/skylight.h" />

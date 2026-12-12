@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/shadows/shadows.h"
 #include "../renderer/skylight.h"
 #include "../renderer/hmm.h"
 

@@ -5,6 +5,7 @@
 #include "../renderer/lighting/lighting.h"
 #include "../renderer/raytracing/raytracing.h"
 #include "../renderer/particles/particles.h"
+#include "../renderer/renderer.h"
 
 #ifdef SDL_VIDEO_DRIVER_X11
 #include "SDL_syswm.h"
@@ -703,7 +704,7 @@ void resetgl()
     cleanupprefabs();
     cleanuptextures();
     cleanupblendmap();
-    cleanuplights();
+    renderer::cleanupframe();
     volumetricClouds::cleanup(true);
     cleanupshaders();
     cleanupgl();

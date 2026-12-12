@@ -24,6 +24,7 @@
  */
 
 #include "hmm.h"
+#include "shadows/shadows.h"
 
 extern int smbbcull, smdistcull;
 #include "../engine/geometryprofile.h"

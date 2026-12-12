@@ -94,13 +94,16 @@
     <ClCompile Include="..\engine\rendergl.cpp">
       <Filter>engine</Filter>
     </ClCompile>
-    <ClCompile Include="..\engine\renderlights.cpp">
-      <Filter>engine</Filter>
+    <ClCompile Include="..\renderer\renderlights.cpp">
+      <Filter>renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\renderer\skylight.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\renderer\renderer.cpp">
+      <Filter>renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\renderer\cortao.cpp">
       <Filter>renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\renderer\bloom.cpp">
@@ -319,8 +322,8 @@
     <ClCompile Include="..\engine\rendertext.cpp">
       <Filter>engine</Filter>
     </ClCompile>
-    <ClCompile Include="..\engine\renderva.cpp">
-      <Filter>engine</Filter>
+    <ClCompile Include="..\renderer\renderva.cpp">
+      <Filter>renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\game\scoreboard.cpp">
       <Filter>game</Filter>
@@ -496,6 +499,9 @@
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\lighting\lighting.h">
+      <Filter>renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\renderer\modelbatches.h">
       <Filter>renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\renderer\lighting\deferred.h">

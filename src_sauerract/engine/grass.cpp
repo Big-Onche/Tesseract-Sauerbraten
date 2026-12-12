@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../renderer/shadows/shadows.h"
 #include "../renderer/profiler.h"
 
 namespace grass

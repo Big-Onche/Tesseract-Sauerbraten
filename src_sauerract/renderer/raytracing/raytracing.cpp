@@ -218,7 +218,7 @@ namespace renderer
             uploadfailed = false;
             refreshonresume = false;
             releasematerials();
-            releasedebug();
+            cleanupdebug();
             resetreflections();
         }
 

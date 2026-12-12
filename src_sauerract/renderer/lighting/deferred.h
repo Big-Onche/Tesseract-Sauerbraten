@@ -3,7 +3,10 @@
 
 #include "../../engine/engine.h"
 
-// Client frame and shadow integration during the lighting extraction.
+void loaddeferredlightshaders();
+void cleardeferredlightshaders();
+
+// Per-view light collection and batching used by the raster shadow scheduler.
 void resetlights();
 void collectlights(bool deferlocals);
 void packlights(bool deferlocals);
@@ -27,7 +30,7 @@ namespace lightsphere
 void setambientlightglobals();
 void setdirectionallightglobals();
 
-// Existing G-buffer and AO state remain owned by engine/renderlights.cpp.
+// Shared G-buffer and AO state is owned by renderer/renderlights.cpp.
 extern int ao, aosun, aow, aoh, msaaedgedetect, hdrclear;
 extern float aomin, aosunmin;
 extern bool cortaoactive;

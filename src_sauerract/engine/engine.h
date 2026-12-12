@@ -11,7 +11,6 @@
 #include "texture.h"
 #include "bih.h"
 #include "model.h"
-#include "../renderer/shadows/shadows.h"
 
 extern dynent *player;
 extern physent *camera1;                // special ent that acts as camera, same object as player1 in FPS mode
@@ -263,11 +262,8 @@ static inline cubeext &ext(cube &c)
 
 // renderlights
 
-extern void loaddeferredlightshaders();
-extern void cleardeferredlightshaders();
 extern void rendervolumetric(bool specialfog = false);
 extern void cleanupvolumetric();
-extern void cleanuplights();
 extern void workinoq();
 
 extern matrix4 worldmatrix, linearworldmatrix, screenmatrix;
@@ -301,13 +297,10 @@ extern GLuint ambientocclusiontexture(vec &params);
 extern void loadhdrshaders(int aa = AA_UNUSED);
 extern void processhdr(GLuint outfbo = 0, int aa = AA_UNUSED);
 extern void copyhdr(int sw, int sh, GLuint fbo, int dw = 0, int dh = 0, bool flipx = false, bool flipy = false, bool swapxy = false);
-extern void setuplights();
 extern void setupgbuffer();
 extern GLuint shouldscale();
 extern void doscale(GLuint outfbo = 0);
-extern bool debuglights();
 extern void drawlighttimers();
-extern void cleanuplights();
 
 extern int avatarmask;
 extern bool useavatarmask();
@@ -622,8 +615,6 @@ extern void rendermapmodel(int idx, int anim, const vec &o, float yaw = 0, float
                            int flags = MDL_CULL_VFC | MDL_CULL_DIST, int basetime = 0, float size = 1, const extentity *entity = NULL);
 extern void clearbatchedmapmodels();
 extern void preloadusedmapmodels(bool msg = false, bool bih = false);
-extern int batcheddynamicmodels();
-extern int batcheddynamicmodelbounds(int mask, vec &bbmin, vec &bbmax);
 extern void cleanupmodels();
 
 static inline model *loadmapmodel(int n)

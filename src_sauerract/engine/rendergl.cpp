@@ -1,6 +1,7 @@
 // rendergl.cpp: core opengl rendering stuff
 
 #include "engine.h"
+#include "../renderer/shadows/shadows.h"
 #include "../renderer/hmm.h"
 #include "../renderer/lighting/baking/lightmap.h"
 #include "../renderer/lighting/probes/probes.h"
@@ -2985,7 +2986,7 @@ void gl_drawhud()
     pushfont();
     setfont("default_outline");
 
-    debuglights();
+    renderer::debugview();
     glEnable(GL_BLEND);
     drawlighttimers();
     if(!mainmenu) renderer::lighting::gi::drawworlddebug(w, h);
@@ -3097,7 +3098,7 @@ void gl_setupframe(bool force)
     hudw = screenw;
     hudh = screenh;
     if(!force) return;
-    setuplights();
+    renderer::setupframe();
 }
 
 void gl_drawframe()
@@ -3105,10 +3106,7 @@ void gl_drawframe()
     synctimers();
     if(renderer::profiling::renderprofiler) renderer::profiling::beginframe(!mainmenu);
     else if(renderer::profiling::sessionactive) renderer::profiling::cleanup();
-    renderer::updatetracedscene();
-    // Advance once per displayed frame so every lighting pass shares the same bounded PCSS seed.
-    static uint shadowframe = 0;
-    GLOBALPARAMF(localpcssframe, float(shadowframe++ & 4095));
+    renderer::beginframe();
     xtravertsva = xtraverts = glde = gbatches = vtris = vverts = 0;
     flipqueries();
     aspect = forceaspect ? forceaspect : hudw/float(hudh);

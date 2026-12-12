@@ -61,12 +61,12 @@
 		D1FCB15C18832B7500AFC227 /* physics.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB10C18832B7500AFC227 /* physics.cpp */; };
 		D1FCB15D18832B7500AFC227 /* pvs.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB10D18832B7500AFC227 /* pvs.cpp */; };
 		D1FCB15E18832B7500AFC227 /* rendergl.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB10F18832B7500AFC227 /* rendergl.cpp */; };
-		D1FCB15F18832B7500AFC227 /* renderlights.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11018832B7500AFC227 /* renderlights.cpp */; };
+		D1FCB15F18832B7500AFC227 /* renderlights.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11018832B7500AFC227 /* renderlights.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; };
 		D1FCB16018832B7500AFC227 /* rendermodel.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11118832B7500AFC227 /* rendermodel.cpp */; };
 		D1FCB16118832B7500AFC227 /* renderparticles.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11218832B7500AFC227 /* renderparticles.cpp */; };
 		D1FCB16218832B7500AFC227 /* rendersky.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11318832B7500AFC227 /* rendersky.cpp */; };
 		D1FCB16318832B7500AFC227 /* rendertext.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11418832B7500AFC227 /* rendertext.cpp */; };
-		D1FCB16418832B7500AFC227 /* renderva.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11518832B7500AFC227 /* renderva.cpp */; };
+		D1FCB16418832B7500AFC227 /* renderva.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11518832B7500AFC227 /* renderva.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; };
 		D1FCB16518832B7500AFC227 /* server.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11718832B7500AFC227 /* server.cpp */; };
 		D1FCB16618832B7500AFC227 /* serverbrowser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11818832B7500AFC227 /* serverbrowser.cpp */; };
 		D1FCB16718832B7500AFC227 /* shader.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D1FCB11918832B7500AFC227 /* shader.cpp */; };
@@ -110,7 +110,7 @@
 		34AF042FA4D04418A28F001F /* probes.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 34AF042FA4D04418A28F000F /* probes.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B50112A2 /* temporal.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B50112A1 /* temporal.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B5011232 /* sampling.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011231 /* sampling.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
-		4C5A02456D0041A1B5011242 /* shadows.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011241 /* shadows.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
+		4C5A02456D0041A1B5011242 /* visibility.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011241 /* visibility.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B5011252 /* sun.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011251 /* sun.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B5011262 /* point.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011261 /* point.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
 		4C5A02456D0041A1B5011272 /* spot.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011271 /* spot.cpp */; settings = {COMPILER_FLAGS = "-std=c++17"; }; };
@@ -130,6 +130,22 @@
 		4C5A02456D0041A1B501160B /* volumetrics.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B501160A /* volumetrics.cpp */; settings = {COMPILER_FLAGS = "-I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
 		4C5A02456D0041A1B5011701 /* shadows.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011700 /* shadows.cpp */; };
 		4C5A02456D0041A1B5011703 /* shadowgeometry.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4C5A02456D0041A1B5011702 /* shadowgeometry.cpp */; };
+		B76DCE40AE9D4A91A12F0001 /* blas.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0000 /* blas.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F0003 /* profiling.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0002 /* profiling.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F0005 /* updates.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0004 /* updates.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F0007 /* tlas.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0006 /* tlas.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F0009 /* materials.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0008 /* materials.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F000B /* debug.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F000A /* debug.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F000D /* temporal.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F000C /* temporal.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F000F /* spatial.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F000E /* spatial.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F0011 /* benchmark.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0010 /* benchmark.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F0013 /* trails.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0012 /* trails.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F0015 /* transparency.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0014 /* transparency.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F0017 /* composition.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0016 /* composition.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F0019 /* distortion.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F0018 /* distortion.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F001B /* profiler.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F001A /* profiler.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F001D /* cortao.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F001C /* cortao.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
+		B76DCE40AE9D4A91A12F001F /* profiler.cpp in Sources */ = {isa = PBXBuildFile; fileRef = B76DCE40AE9D4A91A12F001E /* profiler.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -I$(SRCROOT)/../engine -I$(SRCROOT)/../shared"; }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -294,7 +310,7 @@
 		34AF042FA4D04418A28F0021 /* lightmapinternal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lighting/baking/lightmapinternal.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B50112A1 /* temporal.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/temporal.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011231 /* sampling.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/sampling.cpp; sourceTree = "<group>"; };
-		4C5A02456D0041A1B5011241 /* shadows.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/shadows.cpp; sourceTree = "<group>"; };
+		4C5A02456D0041A1B5011241 /* visibility.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = visibility.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011251 /* sun.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/sun.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011261 /* point.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/point.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011271 /* spot.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = lighting/spot.cpp; sourceTree = "<group>"; };
@@ -324,6 +340,23 @@
 		4C5A02456D0041A1B5011704 /* shadows.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shadows/shadows.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011706 /* shadowresources.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shadows/shadowresources.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011708 /* sampling.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shadows/sampling.h; sourceTree = "<group>"; };
+		4C5A02456D0041A1B501170A /* modelbatches.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = modelbatches.h; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0000 /* blas.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = blas.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0002 /* profiling.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = profiling.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0004 /* updates.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = updates.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0006 /* tlas.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = tlas.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0008 /* materials.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = materials.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F000A /* debug.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = debug.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F000C /* temporal.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = temporal.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F000E /* spatial.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = spatial.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0010 /* benchmark.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = benchmark.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0012 /* trails.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = trails.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0014 /* transparency.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = transparency.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0016 /* composition.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = composition.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F0018 /* distortion.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = distortion.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F001A /* profiler.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = profiler.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F001C /* cortao.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = cortao.cpp; sourceTree = "<group>"; };
+		B76DCE40AE9D4A91A12F001E /* profiler.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = profiler.cpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -416,6 +449,8 @@
 		4C5A02456D0041A1B5011004 /* renderer */ = {
 			isa = PBXGroup;
 			children = (
+				B76DCE40AE9D4A91A12F001C /* cortao.cpp */,
+				B76DCE40AE9D4A91A12F001E /* profiler.cpp */,
 				4C5A02456D0041A1B5011002 /* skylight.cpp */,
 				4C5A02456D0041A1B5011003 /* skylight.h */,
 				4C5A02456D0041A1B5011011 /* impactfx.cpp */,
@@ -429,6 +464,9 @@
 				4C5A02456D0041A1B5011600 /* deferred.cpp */,
 				4C5A02456D0041A1B5011602 /* lightculling.cpp */,
 				4C5A02456D0041A1B5011604 /* renderer.cpp */,
+				D1FCB11018832B7500AFC227 /* renderlights.cpp */,
+				D1FCB11518832B7500AFC227 /* renderva.cpp */,
+				4C5A02456D0041A1B501170A /* modelbatches.h */,
 				4C5A02456D0041A1B5011606 /* bloom.cpp */,
 				4C5A02456D0041A1B5011608 /* tonemap.cpp */,
 				4C5A02456D0041A1B501160A /* volumetrics.cpp */,
@@ -457,7 +495,6 @@
 				34AF042FA4D04418A28F0021 /* lightmapinternal.h */,
 				4C5A02456D0041A1B50112A1 /* temporal.cpp */,
 				4C5A02456D0041A1B5011231 /* sampling.cpp */,
-				4C5A02456D0041A1B5011241 /* shadows.cpp */,
 				4C5A02456D0041A1B5011251 /* sun.cpp */,
 				4C5A02456D0041A1B5011261 /* point.cpp */,
 				4C5A02456D0041A1B5011271 /* spot.cpp */,
@@ -473,6 +510,16 @@
 		4C5A02456D0041A1B50111B0 /* raytracing */ = {
 			isa = PBXGroup;
 			children = (
+				4C5A02456D0041A1B5011241 /* visibility.cpp */,
+				B76DCE40AE9D4A91A12F0000 /* blas.cpp */,
+				B76DCE40AE9D4A91A12F0002 /* profiling.cpp */,
+				B76DCE40AE9D4A91A12F0004 /* updates.cpp */,
+				B76DCE40AE9D4A91A12F0006 /* tlas.cpp */,
+				B76DCE40AE9D4A91A12F0008 /* materials.cpp */,
+				B76DCE40AE9D4A91A12F000A /* debug.cpp */,
+				B76DCE40AE9D4A91A12F000C /* temporal.cpp */,
+				B76DCE40AE9D4A91A12F000E /* spatial.cpp */,
+				B76DCE40AE9D4A91A12F0010 /* benchmark.cpp */,
 				4C5A02456D0041A1B50111B1 /* raytracing.cpp */,
 				4C5A02456D0041A1B50111B3 /* bvh.cpp */,
 				4C5A02456D0041A1B50111B5 /* scene.cpp */,
@@ -487,6 +534,11 @@
 		4C5A02456D0041A1B50110FF /* particles */ = {
 			isa = PBXGroup;
 			children = (
+				B76DCE40AE9D4A91A12F0012 /* trails.cpp */,
+				B76DCE40AE9D4A91A12F0014 /* transparency.cpp */,
+				B76DCE40AE9D4A91A12F0016 /* composition.cpp */,
+				B76DCE40AE9D4A91A12F0018 /* distortion.cpp */,
+				B76DCE40AE9D4A91A12F001A /* profiler.cpp */,
 				4C5A02456D0041A1B5011021 /* particles.cpp */,
 				4C5A02456D0041A1B5011022 /* particles.h */,
 				4C5A02456D0041A1B5011101 /* pool.cpp */,
@@ -590,13 +642,11 @@
 				D1FCB10D18832B7500AFC227 /* pvs.cpp */,
 				D1FCB10E18832B7500AFC227 /* ragdoll.h */,
 				D1FCB10F18832B7500AFC227 /* rendergl.cpp */,
-				D1FCB11018832B7500AFC227 /* renderlights.cpp */,
 				D1FCB11118832B7500AFC227 /* rendermodel.cpp */,
 				D1FCB11218832B7500AFC227 /* renderparticles.cpp */,
 				4C5A02456D0041A1B5011013 /* particlerenderer.h */,
 				D1FCB11318832B7500AFC227 /* rendersky.cpp */,
 				D1FCB11418832B7500AFC227 /* rendertext.cpp */,
-				D1FCB11518832B7500AFC227 /* renderva.cpp */,
 				D1FCB11718832B7500AFC227 /* server.cpp */,
 				D1FCB11818832B7500AFC227 /* serverbrowser.cpp */,
 				D1FCB11918832B7500AFC227 /* shader.cpp */,
@@ -795,7 +845,23 @@
 				34AF042FA4D04418A28F001F /* probes.cpp in Sources */,
 				4C5A02456D0041A1B50112A2 /* temporal.cpp in Sources */,
 				4C5A02456D0041A1B5011232 /* sampling.cpp in Sources */,
-				4C5A02456D0041A1B5011242 /* shadows.cpp in Sources */,
+				4C5A02456D0041A1B5011242 /* visibility.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0001 /* blas.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0003 /* profiling.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0005 /* updates.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0007 /* tlas.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0009 /* materials.cpp in Sources */,
+				B76DCE40AE9D4A91A12F000B /* debug.cpp in Sources */,
+				B76DCE40AE9D4A91A12F000D /* temporal.cpp in Sources */,
+				B76DCE40AE9D4A91A12F000F /* spatial.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0011 /* benchmark.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0013 /* trails.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0015 /* transparency.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0017 /* composition.cpp in Sources */,
+				B76DCE40AE9D4A91A12F0019 /* distortion.cpp in Sources */,
+				B76DCE40AE9D4A91A12F001B /* profiler.cpp in Sources */,
+				B76DCE40AE9D4A91A12F001D /* cortao.cpp in Sources */,
+				B76DCE40AE9D4A91A12F001F /* profiler.cpp in Sources */,
 				4C5A02456D0041A1B5011252 /* sun.cpp in Sources */,
 				4C5A02456D0041A1B5011262 /* point.cpp in Sources */,
 				4C5A02456D0041A1B5011272 /* spot.cpp in Sources */,

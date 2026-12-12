@@ -2,6 +2,7 @@
 #include "lighting.h"
 #include "lights.h"
 #include "deferred.h"
+#include "../shadows/shadows.h"
 
 extern float giscale;
 

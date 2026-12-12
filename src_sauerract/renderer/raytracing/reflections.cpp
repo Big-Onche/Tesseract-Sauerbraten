@@ -1,5 +1,6 @@
 #include "../../engine/engine.h"
 #include "internal.h"
+#include "../lighting/deferred.h"
 #include "../profiler.h"
 #include "../renderer.h"
 

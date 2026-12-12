@@ -1,5 +1,6 @@
 #include "../../engine/engine.h"
 #include "internal.h"
+#include "../shadows/shadows.h"
 
 #include <algorithm>
 #include <cmath>

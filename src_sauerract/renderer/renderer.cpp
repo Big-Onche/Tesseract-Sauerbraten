@@ -1,4 +1,6 @@
 #include "hdr.h"
+#include "renderer.h"
+#include "shadows/shadows.h"
 #include "volumetrics.h"
 #include "lighting/deferred.h"
 #include "lighting/lighting.h"
@@ -58,10 +60,23 @@ namespace renderer
         glUniform2fv_(uniforms.atlasscale, 1, getglobalparam("shadowatlasscale")->fval);
     }
 
-    void updatetracedscene()
+    void beginframe()
     {
         raytracing::require(raytracing::REFLECTIONS, !mainmenu && raytracing::reflectionsneedscene());
         raytracing::update();
+        advanceshadowframe();
+    }
+
+    void initworldlighting()
+    {
+        clearshadowcache();
+        if(!lighting::raytracedlighting) loaddeferredlightshaders();
+    }
+
+    void clearworldlighting()
+    {
+        clearshadowcache();
+        cleardeferredlightshaders();
     }
 
     VARP(bloom, 0, 1, 1);

@@ -4,6 +4,7 @@
 #include "../renderer/lighting/lighting.h"
 #include "../renderer/profiler.h"
 #include "../renderer/particles/particles.h"
+#include "../renderer/renderer.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -2220,7 +2221,7 @@ void resetshaders()
 {
     clearchanges(CHANGE_SHADERS);
 
-    cleanuplights();
+    renderer::cleanupframe();
     cleanupmodels();
     cleanupshaders();
     setupshaders();

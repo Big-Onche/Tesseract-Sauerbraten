@@ -1,11 +1,13 @@
 // world.cpp: core map management stuff
 
 #include "engine.h"
+#include "../renderer/shadows/shadows.h"
 #include "../renderer/lighting/lights.h"
 #include "../renderer/lighting/lighting.h"
 #include "../renderer/particles/particles.h"
 #include "../renderer/skylight.h"
 #include "../renderer/raytracing/raytracing.h"
+#include "../renderer/renderer.h"
 
 VARR(mapversion, 1, MAPVERSION, 0);
 VARNR(mapscale, worldscale, 1, 0, 0);
@@ -1526,7 +1528,8 @@ void resetmap()
     clearoverrides();
     clearmapsounds();
     resetblendmap();
-    clearlights();
+    renderer::clearworldlighting();
+    resetsmoothgroups();
     clearpvs();
     clearslots();
     clearparticles();

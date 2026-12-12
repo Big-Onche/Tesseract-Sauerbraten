@@ -1,10 +1,12 @@
 // octarender.cpp: fill vertex arrays with different cube surfaces.
 
 #include "engine.h"
+#include "../renderer/shadows/shadows.h"
 #include "geometryprofile.h"
 #include "../renderer/raytracing/raytracing.h"
 #include "../renderer/skylight.h"
 #include "../renderer/hmm.h"
+#include "../renderer/renderer.h"
 #include "../renderer/lighting/baking/lightmap.h"
 
 #include <unordered_map>
@@ -1913,7 +1915,7 @@ void allchanged(bool load, bool authoredchanged)
         if(load)
         {
             geometryprofile::timer lighting(geometryprofile::LIGHT_SHADERS);
-            initlights();
+            renderer::initworldlighting();
         }
         {
             geometryprofile::timer display(geometryprofile::PROGRESS);

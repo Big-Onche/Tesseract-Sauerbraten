@@ -12,6 +12,7 @@
 #include "lighting/lights.h"
 #include "profiler.h"
 #include "volumetrics.h"
+#include "shadows/shadows.h"
 #include "particles/particles.h"
 #include "skylight.h"
 

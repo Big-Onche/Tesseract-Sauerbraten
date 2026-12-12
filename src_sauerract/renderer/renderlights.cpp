@@ -1,17 +1,18 @@
 #include "engine.h"
-#include "../renderer/lighting/deferred.h"
-#include "../renderer/lighting/lightprofile.h"
-#include "../renderer/lighting/lights.h"
-#include "../renderer/profiler.h"
-#include "../renderer/hmm.h"
-#include "../renderer/lighting/lighting.h"
-#include "../renderer/particles/particles.h"
-#include "../renderer/cortao.h"
-#include "../renderer/raytracing/raytracing.h"
-#include "../renderer/renderer.h"
-#include "../renderer/skylight.h"
-#include "../renderer/lighting/probes/probes.h"
-#include "../renderer/volumetrics.h"
+#include "lighting/deferred.h"
+#include "lighting/lightprofile.h"
+#include "lighting/lights.h"
+#include "profiler.h"
+#include "hmm.h"
+#include "lighting/lighting.h"
+#include "particles/particles.h"
+#include "cortao.h"
+#include "raytracing/raytracing.h"
+#include "renderer.h"
+#include "shadows/shadows.h"
+#include "skylight.h"
+#include "lighting/probes/probes.h"
+#include "volumetrics.h"
 
 namespace lightdebug
 {
@@ -1772,7 +1773,7 @@ void rendergbuffer(bool depthclear)
     endtimer(gcputimer);
 }
 
-void setuplights()
+void renderer::setupframe()
 {
     GLERROR;
     setupgbuffer();
@@ -1784,7 +1785,7 @@ void setuplights()
     GLERROR;
 }
 
-bool debuglights()
+bool renderer::debugview()
 {
     if(renderer::raytracing::reflectiondebugview() || renderer::raytracing::debugview()) return true;
     if(renderer::cortao::debugenabled()) viewao();
@@ -1801,12 +1802,12 @@ bool debuglights()
     return true;
 }
 
-void cleanuplights()
+void renderer::cleanupframe()
 {
     cleanupgbuffer();
+    raytracing::cleanupdebug();
     renderer::skylight::cleanup();
     cleanupao();
-    cleanupvolumetric();
     cleanupshadowatlas();
     cleanupradiancehints();
     lightsphere::cleanup();

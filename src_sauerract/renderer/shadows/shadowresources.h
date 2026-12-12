@@ -2,6 +2,7 @@
 #define SAUERRACT_SHADOWRESOURCES_H
 
 #include "../../engine/engine.h"
+#include "shadows.h"
 #include "../hmm.h"
 #include "../lighting/lighting.h"
 #include "../lighting/lighttypes.h"
@@ -17,7 +18,6 @@ struct shadowmapinfo
     renderer::hmm::shadowstate hmmstate;
 };
 
-// Phase D can narrow direct access to atlas dimensions and indexed records.
 // Deferred submission and light packing use the existing records in place.
 #define SHADOWATLAS_SIZE 4096
 
@@ -68,7 +68,6 @@ struct PackNode
 
 extern PackNode shadowatlaspacker;
 extern vector<shadowmapinfo> shadowmaps;
-extern GLenum shadowatlastarget;
 extern GLuint shadowcolortex, shadowblanktex, shadowfiltertex;
 extern int smfilter, smgather, smalpha, alphashadow, usetexgather;
 extern int smviscull, smquery, smnoshadow;

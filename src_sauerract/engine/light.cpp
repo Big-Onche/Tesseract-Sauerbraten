@@ -1,6 +1,5 @@
 #include "engine.h"
 #include "geometryprofile.h"
-#include "../renderer/lighting/lighting.h"
 
 static const surfaceinfo brightsurfaces[6] =
 {
@@ -417,17 +416,4 @@ ICOMMAND(calclight, "", (), mpcalclight(true));
 
 VAR(fullbright, 0, 0, 1);
 VAR(fullbrightlevel, 0, 160, 255);
-
-void clearlights()
-{
-    clearshadowcache();
-    cleardeferredlightshaders();
-    resetsmoothgroups();
-}
-
-void initlights()
-{
-    clearshadowcache();
-    if(!renderer::lighting::raytracedlighting) loaddeferredlightshaders();
-}
 

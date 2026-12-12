@@ -15,6 +15,7 @@ extern int shadowside, shadowspot, shadowtransparent;
 extern matrix4 shadowmatrix;
 
 extern void clearshadowcache();
+extern void advanceshadowframe();
 extern GLuint shadowatlastex;
 extern GLenum shadowatlastarget;
 extern uint bindreflectioncsm(int shadowunit, int &cascades);
@@ -91,6 +92,8 @@ extern void renderalphashadow(bool cullside = false);
 extern void rendershadowmodelbatches(bool dynmodel = true);
 extern void rendercubeshadowmodelbatches(int sidemask, const matrix4 *sidematrices, int x, int y, int size, int cullside);
 extern void shadowmaskbatchedmodels(bool dynshadow = true);
+extern int batcheddynamicmodels();
+extern int batcheddynamicmodelbounds(int mask, vec &bbmin, vec &bbmax);
 
 extern void clearshadowmeshes();
 extern void genshadowmeshes();

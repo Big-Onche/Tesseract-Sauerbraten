@@ -541,6 +541,13 @@ int shadowmapping = 0;
 
 vector<shadowmapinfo> shadowmaps;
 
+void advanceshadowframe()
+{
+    // Every lighting pass in this frame uses the same bounded PCSS seed.
+    static uint shadowframe = 0;
+    GLOBALPARAMF(localpcssframe, float(shadowframe++ & 4095));
+}
+
 void clearshadowcache()
 {
     shadowmaps.setsize(0);

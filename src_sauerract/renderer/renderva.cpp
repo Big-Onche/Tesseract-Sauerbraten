@@ -1,10 +1,11 @@
 // renderva.cpp: handles the occlusion and rendering of vertex arrays
 
 #include "engine.h"
-#include "varender.h"
-#include "../renderer/lighting/lights.h"
-#include "../renderer/profiler.h"
-#include "../renderer/hmm.h"
+#include "../engine/varender.h"
+#include "shadows/shadows.h"
+#include "lighting/lights.h"
+#include "profiler.h"
+#include "hmm.h"
 
 static inline void drawvaskytris(vtxarray *va)
 {
@@ -750,7 +751,6 @@ struct renderstate
 {
     bool colormask, depthmask;
     int alphaing;
-    bool shadowing;
     GLuint vbuf, ebuf;
     bool vattribs, vquery;
     vec colorscale;
@@ -815,8 +815,7 @@ enum
     RENDERPASS_GBUFFER_BLEND,
     RENDERPASS_SMALPHA,
     RENDERPASS_RSM,
-    RENDERPASS_RSM_BLEND,
-    RENDERPASS_SHADOW
+    RENDERPASS_RSM_BLEND
 };
 
 struct geombatch
@@ -981,7 +980,7 @@ static void changevbuf(renderstate &cur, int pass, GLuint vbuf, GLuint ebuf)
     gle::vertexpointer(sizeof(vertex), vdata->pos.v);
     gle::texcoord1pointer(sizeof(vertex), vdata->basepos.v, GL_FLOAT, 3);
 
-    if(pass==RENDERPASS_GBUFFER || pass==RENDERPASS_RSM || pass==RENDERPASS_SMALPHA || pass==RENDERPASS_SHADOW)
+    if(pass==RENDERPASS_GBUFFER || pass==RENDERPASS_RSM || pass==RENDERPASS_SMALPHA)
     {
         gle::normalpointer(sizeof(vertex), vdata->norm.v, GL_BYTE);
         gle::texcoord0pointer(sizeof(vertex), vdata->tc.v, GL_FLOAT, 3);
@@ -1051,12 +1050,12 @@ static inline void bindslottex(renderstate &cur, int type, Texture *tex, GLenum 
 
 static void changeslottmus(renderstate &cur, int pass, Slot &slot, VSlot &vslot)
 {
-    if(pass==RENDERPASS_GBUFFER || pass==RENDERPASS_RSM || pass==RENDERPASS_SMALPHA || pass==RENDERPASS_SHADOW)
+    if(pass==RENDERPASS_GBUFFER || pass==RENDERPASS_RSM || pass==RENDERPASS_SMALPHA)
     {
         Texture *diffuse = slot.sts.empty() ? notexture : slot.sts[0].t;
         bindslottex(cur, TEX_DIFFUSE, diffuse);
 
-        if(pass == RENDERPASS_GBUFFER || pass == RENDERPASS_SHADOW)
+        if(pass == RENDERPASS_GBUFFER)
         {
             if(msaasamples) GLOBALPARAMF(hashid, vslot.index);
 
@@ -1111,7 +1110,7 @@ static void changeslottmus(renderstate &cur, int pass, Slot &slot, VSlot &vslot)
         }
     }
 
-    if((pass == RENDERPASS_GBUFFER || pass == RENDERPASS_SHADOW) && vslot.detail)
+    if(pass == RENDERPASS_GBUFFER && vslot.detail)
     {
         VSlot &detail = lookupvslot(vslot.detail);
         loopvj(detail.slot->sts)
@@ -1179,9 +1178,7 @@ static inline void changeshader(renderstate &cur, int pass, geombatch &b)
 {
     VSlot &vslot = b.vslot;
     Slot &slot = *vslot.slot;
-    if(pass == RENDERPASS_SHADOW)
-        useshaderbyname("hmmworldshadow")->set();
-    else if(pass == RENDERPASS_SMALPHA)
+    if(pass == RENDERPASS_SMALPHA)
     {
         if(slot.texmask&(1<<TEX_ALPHA)) smalphaworldshader->setvariant(0, slot.texmask&(1<<TEX_NORMAL) ? 1 : 0, slot, vslot);
         else smalphaworldshader->set(slot, vslot);
@@ -1282,7 +1279,7 @@ static void renderbatches(renderstate &cur, int pass)
         curbatch = b.next;
 
         if(cur.vbuf != b.vbuf || cur.ebuf != b.ebuf) changevbuf(cur, pass, b.vbuf, b.ebuf);
-        if(pass == RENDERPASS_GBUFFER || pass == RENDERPASS_RSM || pass == RENDERPASS_SMALPHA || pass == RENDERPASS_SHADOW)
+        if(pass == RENDERPASS_GBUFFER || pass == RENDERPASS_RSM || pass == RENDERPASS_SMALPHA)
             changebatchtmus(cur, pass, b);
         if(cur.vslot != &b.vslot || cur.layertexture != b.es.layertexture || cur.layermask != b.es.layer)
         {
@@ -1304,7 +1301,7 @@ static void renderbatches(renderstate &cur, int pass)
     resetbatches();
 }
 
-void renderzpass(renderstate &cur, vtxarray *va)
+static void renderzpass(renderstate &cur, vtxarray *va)
 {
     if(!cur.vattribs)
     {
@@ -1352,7 +1349,7 @@ void renderzpass(renderstate &cur, vtxarray *va)
 
 VAR(batchgeom, 0, 1, 1);
 
-void renderva(renderstate &cur, vtxarray *va, int pass = RENDERPASS_GBUFFER, bool doquery = false)
+static void renderva(renderstate &cur, vtxarray *va, int pass = RENDERPASS_GBUFFER, bool doquery = false)
 {
     switch(pass)
     {
@@ -1399,10 +1396,6 @@ void renderva(renderstate &cur, vtxarray *va, int pass = RENDERPASS_GBUFFER, boo
             if(!batchgeom && geombatches.length()) renderbatches(cur, RENDERPASS_RSM);
             break;
 
-        case RENDERPASS_SHADOW:
-            mergetexs(cur, va);
-            if(!batchgeom && geombatches.length()) renderbatches(cur, pass);
-            break;
     }
 }
 

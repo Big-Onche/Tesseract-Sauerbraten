@@ -1,14 +1,19 @@
 #ifndef TESSELATE_RENDERER_H
 #define TESSELATE_RENDERER_H
 
-#include "engine.h"
+#include "../engine/engine.h"
 
 namespace renderer
 {
     extern float pbrroughnessscale, pbrspecularscale;
 
     void renderscenedirectshadows();
-    void updatetracedscene();
+    void beginframe();
+    void setupframe();
+    void cleanupframe();
+    bool debugview();
+    void initworldlighting();
+    void clearworldlighting();
     bool reflectionshadowatlasrect();
     unsigned int bindreflectionshadowinputs(int shadowunit, int &cascades, bool direct);
 
