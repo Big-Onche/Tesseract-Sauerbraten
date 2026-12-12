@@ -14,10 +14,11 @@ namespace renderer
 {
     namespace lighting
     {
-        static_assert(sizeof(GPULight) == 96 && alignof(GPULight) == 16 &&
+        static_assert(sizeof(GPULight) == 128 && alignof(GPULight) == 16 &&
                       offsetof(GPULight, positionRange) == 0 && offsetof(GPULight, directionOuter) == 16 &&
                       offsetof(GPULight, colorIntensity) == 32 && offsetof(GPULight, shapeInner) == 48 &&
-                      offsetof(GPULight, orientation) == 64 && offsetof(GPULight, metadata) == 80, "Invalid std430 GPULight layout");
+                      offsetof(GPULight, orientation) == 64 && offsetof(GPULight, metadata) == 80 &&
+                      offsetof(GPULight, rasterShape) == 96 && offsetof(GPULight, rasterAttenuation) == 112, "Invalid std430 GPULight layout");
 
         namespace
         {
@@ -176,6 +177,14 @@ namespace renderer
                 const bool sized = point || spotlight ? emissionradius > 0 : area || (type == CAPSULE && e.emitter.radius > 0);
                 GPULight primary = makelight(id, type, properties | (sized ? 0u : uint32_t(DELTA)), color, state.intensity);
                 setlocalrange(primary, state.o, range);
+                if(range > 0)
+                {
+                    if(!spotlight)
+                        setvalues(primary.rasterShape, vec(e.emitter.type, e.emitter.radius/range, 0.5f*e.emitter.width/range),
+                                  0.5f*e.emitter.height/range);
+                    setvalues(primary.rasterAttenuation, vec(e.attenuation.exponent, e.attenuation.mindistance/range, e.attenuation.edge),
+                              e.attenuation.enabled);
+                }
                 const bool hassecondary = e.secondary.radius > 0;
                 if(hassecondary) primary.metadata[2] |= HAS_SECONDARY;
                 if(range > 0 && state.intensity > 0 && (!color.iszero() || hassecondary) &&
@@ -322,6 +331,8 @@ namespace renderer
             light.metadata[2] = flags;
             const LightType intensitytype = (flags & POINT_RT) || ((flags & DELTA) && type != SUN) ? POINT : type;
             setvalues(light.colorIntensity, color, legacyintensity(intensitytype, intensity));
+            const float authored = max(intensity, 0.0f);
+            memcpy(&light.metadata[3], &authored, sizeof(authored));
             light.orientation[3] = 1;
             return light;
         }

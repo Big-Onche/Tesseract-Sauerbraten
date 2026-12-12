@@ -438,13 +438,21 @@ static inline void calclocalshadowprojection(const lightinfo &l, lightshaderpara
 void calclightparams(const lightinfo &l, lightshaderparams &p)
 {
     lightshape shape;
-    // Attached spotlights retain their existing cone and filtering.
+    // The raster lighting model uses the center for attached spotlights.
     if(localshapes && l.ent >= 0 && !l.spot) shape = entities::getents()[l.ent]->emitter;
     vec x(1, 0, 0), y(0, 1, 0);
     if(shape.type >= LIGHT_DISK) shape.axes(x, y);
     p.emitter = vec4(shape.type, shape.radius/l.radius, shape.width*0.5f/l.radius, shape.height*0.5f/l.radius);
     p.emitterx = vec4(x, 0);
     p.emittery = vec4(y, 0);
+    p.shadowshape = p.emitter;
+    if(localshapes && l.ent >= 0)
+    {
+        const extentity &e = *entities::getents()[l.ent];
+        if(l.spot) p.shadowshape = vec4(LIGHT_DISK, renderer::lighting::spotemissionradius(e)/l.radius, 0, 0);
+        else if(renderer::lighting::mappoint(e))
+            p.shadowshape = vec4(LIGHT_SPHERE, renderer::lighting::pointemissionradius(e)/l.radius, 0, 0);
+    }
     calclocalshadowfilter(l, p);
     p.attenuation = vec4(l.attenuation.exponent, l.attenuation.mindistance/l.radius, l.attenuation.edge, localattenuation && l.attenuation.enabled);
     p.position = vec4(l.o, 1).div(l.radius);
@@ -683,7 +691,7 @@ FVARP(csmpcssdist, 0, 512, 16384);
 FVARP(csmpcssfade, 0.01f, 1, 1);
 FVARP(csmpcssminradius, 0, 0, 128);
 FVARP(csmpcssmaxradius, 0, 8, 128);
-FVARP(csmpcsssoftness, 0, 0.2f, 16);
+FVARP(csmpcsssoftness, 0, 1, 16);
 FVARP(csmpcsscascadescale, 0, 0.5f, 1);
 
 extern float atmosundisksize, atmomoonsize, atmoalpha;
@@ -851,9 +859,10 @@ void cascadedshadowmap::bindparams()
     GLOBALPARAMF(csmz, splits[0].center.z*-splits[0].scale.z, splits[0].scale.z);
     if(usecsmpcss())
     {
-        // Use the active celestial disk's angular diameter; edits need no shader rebuild.
-        float disksize = moonlight.iszero() ? atmosundisksize : atmomoonsize;
-        GLOBALPARAMF(csmpcssparams, tanf(0.5f*disksize*RAD)*csmpcsssoftness, min(csmpcssminradius, csmpcssmaxradius),
+        const float radius = renderer::lighting::lightingsunangularradius*RAD;
+        const float halfsine = sinf(0.5f*radius);
+        GLOBALPARAMF(csmpcssangular, 2.0f*halfsine*halfsine, csmpcsssoftness);
+        GLOBALPARAMF(csmpcssparams, sinf(radius)/max(cosf(radius), 1e-4f)*csmpcsssoftness, min(csmpcssminradius, csmpcssmaxradius),
                      csmpcssmaxradius, 1.0f/max(fabsf(splits[0].scale.z), 1e-12f));
         GLOBALPARAMF(csmpcssdistance, csmpcssdist, 1.0f/max(csmpcssdist*csmpcssfade, 1e-4f), csmpcsscascadescale);
         GLOBALPARAMF(csmpcsscounts, csmpcssblockers, csmpcsssamples);

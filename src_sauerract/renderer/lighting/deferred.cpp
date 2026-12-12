@@ -11,8 +11,8 @@
 #include "../skylight.h"
 #include "../volumetrics.h"
 
-VARP(localshapes, 0, 1, 1);
-VARP(localattenuation, 0, 1, 1);
+VARFP(localshapes, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
+VARFP(localattenuation, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
 VAR(lightpassesused, 1, 0, 0);
 VAR(lightparamcalculations, 1, 0, 0);
 VAR(lightparamreuses, 1, 0, 0);
@@ -371,6 +371,8 @@ static vec2 shadowoffsetv[8];
 
 static LocalShaderParam emitterparams("emitterparams"), emitterx("emitterx"), emittery("emittery"), emitterpcss("emitterpcss");
 static vec4 emitterparamsv[8], emitterxv[8], emitteryv[8], emitterpcssv[8];
+static LocalShaderParam shadowshape("shadowshape");
+static vec4 shadowshapev[8];
 static LocalShaderParam emitterdistance("emitterdistance");
 static vec2 emitterdistancev[8];
 static LocalShaderParam emittersoft("emittersoft"), emittersoftdistance("emittersoftdistance");
@@ -437,6 +439,7 @@ static inline void setlightparams(int i, const lightinfo &l)
     emitterxv[i] = p.emitterx;
     emitteryv[i] = p.emittery;
     emitterpcssv[i] = p.pcss;
+    shadowshapev[i] = p.shadowshape;
     emitterdistancev[i] = p.distance;
     emittersoftv[i] = p.soft;
     emittersoftdistancev[i] = p.softdistance;
@@ -473,6 +476,7 @@ static inline void setlightshader(Shader *s, int n, bool baselight, bool shadowm
     if(spotlight) spotparams.setv(spotparamsv, n);
     if(shadowmap)
     {
+        shadowshape.setv(shadowshapev, n);
         shadowparams.setv(shadowparamsv, n);
         shadowoffset.setv(shadowoffsetv, n);
     }

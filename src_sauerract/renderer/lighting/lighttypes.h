@@ -9,7 +9,7 @@ extern int smminradius;
 // Cached for this collected view, shared by tiled, transparent, avatar and volumetric passes.
 struct lightshaderparams
 {
-    vec4 emitter, emitterx, emittery, pcss, soft, attenuation, position, color, secondary, spot, shadow;
+    vec4 emitter, emitterx, emittery, shadowshape, pcss, soft, attenuation, position, color, secondary, spot, shadow;
     vec2 distance, softdistance, shadowoffset;
     int shadowmap;
     bool ready;

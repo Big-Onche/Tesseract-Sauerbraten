@@ -37,7 +37,7 @@ static inline void calclocalshadowfilter(const lightinfo &l, lightshaderparams &
     float lod = clamp((distance - max(l.dist-l.radius, 0.0f))*p.distance.y, 0.0f, 1.0f);
     lod *= clamp((pixels-minpixels)/max(minpixels, 1.0f), 0.0f, 1.0f);
     int mode = shadow.mode;
-    if(!uselocalpcss() || mode != LIGHT_SHADOW_PCSS || drawtex == DRAWTEX_MINIMAP || l.spot || l.shadowmap < 0) lod = 0;
+    if(!uselocalpcss() || mode != LIGHT_SHADOW_PCSS || drawtex == DRAWTEX_MINIMAP || l.shadowmap < 0) lod = 0;
     p.pcss = vec4(lod, penumbra, max(1.0f, floorf(min(blockers, 8 << quality)*lod)),
                          max(1.0f, floorf(min(samples, 16 << quality)*lod)));
     float softdistance = shadow.softdistance < 0 ? localsoftshadowdist : shadow.softdistance,
@@ -46,7 +46,7 @@ static inline void calclocalshadowfilter(const lightinfo &l, lightshaderparams &
     p.softdistance = vec2(softdistance, 1.0f/max(softdistance*0.25f, 1.0f));
     float softlod = softdistance > 0 ? clamp((softdistance-max(l.dist-l.radius, 0.0f))*p.softdistance.y, 0.0f, 1.0f) : 1;
     if(softminpixels > 0) softlod *= clamp((pixels-softminpixels)/max(softminpixels, 1.0f), 0.0f, 1.0f);
-    if(!localshapes || !localsoftshadow || drawtex == DRAWTEX_MINIMAP || l.spot || l.shadowmap < 0) softlod = 0;
+    if(!localshapes || !localsoftshadow || drawtex == DRAWTEX_MINIMAP || l.shadowmap < 0) softlod = 0;
     p.soft = vec4(mode == LIGHT_SHADOW_SOFT ? softness*softlod : -1,
                           shadow.softradius < 0 ? localsoftshadowmaxradius : shadow.softradius,
                           shadow.softsamples < 0 ? localsoftshadowsamples : shadow.softsamples, 0);

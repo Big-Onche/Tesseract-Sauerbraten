@@ -6,6 +6,7 @@
 #include "../skylight.h"
 #include "deferred.h"
 #include "lighting.h"
+#include "lighttypes.h"
 #include "gi/gi.h"
 #include "baking/lightmap.h"
 #include "probes/probes.h"
@@ -632,6 +633,7 @@ namespace renderer
                 drawcheckerboard(reconstruction, index, buffer.width, buffer.height, samplecount, visibility.shader,
                                  offsetreceiver, lightingframe, debug);
             };
+            const float sunvisibility = sunactive ? getdirectionallightvisibility() : 1.0f;
             const auto trace = [&](Shader &program, int stream, profiling::Pass drawpass)
             {
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -646,6 +648,8 @@ namespace renderer
                     LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, tracegridbase);
                     if(usevisibility) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
                     LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
+                    LOCALPARAMI(physicalRasterOptions, localshapes, localattenuation);
+                    LOCALPARAMF(physicalSunVisibility, sunvisibility);
                     LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
                     LOCALPARAMI(physicalFullbright, fullbrightview);
                     if(temporal)
