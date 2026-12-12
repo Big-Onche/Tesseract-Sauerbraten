@@ -49,7 +49,7 @@ namespace renderer
                 const int indirect = (pass == 6 || pass == 9 || (pass == 8 && layout.mode == RESOLVE)) ? layout.indirect : 0;
                 defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d_%d_%d%s%s", layout.mode, layout.depthformat,
                                 int(layout.packednormal), variant, sundebug, coverageSlots, localdebug, pass, int(layout.bluenoise),
-                                hmmreceiver ? "_hmm" : "", indirect == 2 ? "_probes" : indirect ? "_gi" : "");
+                                hmmreceiver ? "_hmm" : "", indirect == 2 ? "_probes" : indirect ? "_baked" : "");
                 Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d %d %d %d %d", name, layout.mode,
                                              int(layout.packednormal), flavor, mode <= 2 ? mode : 0, sundebug, int(mode != 0),
                                              int(hmmreceiver), coverageSlots, localdebug, int(skydebug), pass, int(layout.bluenoise), int(indirect));
@@ -126,7 +126,7 @@ namespace renderer
             if(statistics && (!glGetBufferSubData_ || !glMemoryBarrier_)) return selection;
 
             GLint blocks, units, combined;
-            const int sky = int(!diagnostics);
+            const int sky = int(skydebug);
             const int skyTextures = sky*2;
             glGetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &blocks);
             if(blocks < 5 + int(statistics) + sky) return selection;
@@ -138,11 +138,14 @@ namespace renderer
             const int coverageSlots = coverage <= 0 ? 0 : coverage <= 4 ? 4 : coverage <= 8 ? 8 : raytracing::MATERIAL_TEXTURE_UNITS;
             const bool composes = layout.capture == NO_CAPTURE || layout.capture == REDUCED_COMPOSE ||
                                   (layout.capture == TEMPORAL_CAPTURE && layout.mode == RESOLVE);
-            const int extra = int(layout.bluenoise) + (diagnostics ? 0 : layout.indirect + int(composes)) +
-                              int(layout.capture == REDUCED_COMPOSE); // AO is active in the fused program.
-            const int resolvetextures = layout.capture == TEMPORAL_CAPTURE || layout.capture == REDUCED_COMPOSE ? 2 : 0;
-            if(units < coverageSlots + 4 + int(hmmreceiver) + skyTextures + extra + resolvetextures ||
-               combined < int(coverageunit) + coverageSlots + (sky ? 3 + resolvetextures : layout.bluenoise ? 2 : 0))
+            const bool composition = !diagnostics && !skydebug && composes;
+            const int extra = int(layout.bluenoise) + (composition ? OPAQUE_COMPOSITE_TEXTURES + layout.indirect : 0);
+            const int resolvetextures = !diagnostics && !skydebug &&
+                                        (layout.capture == TEMPORAL_CAPTURE || layout.capture == REDUCED_COMPOSE) ? 1 : 0;
+            const int required = 3 + int(hmmreceiver) + skyTextures + extra + resolvetextures;
+            if(units < required || (composition && combined < RADIANCE_HINT_UNIT + RADIANCE_HINT_TEXTURES)) return selection;
+            if(units < coverageSlots + required ||
+               combined < int(coverageunit) + coverageSlots + (sky ? 3 : resolvetextures ? 4 : layout.bluenoise ? 2 : 0))
                 coverage = -1;
             const int shaderMode = min(mode, 3);
             Shader *shader = nullptr;

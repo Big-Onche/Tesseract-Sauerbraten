@@ -429,7 +429,8 @@ namespace renderer
             sky.enabled = realtime && sky.available;
             // Procedural scattering has no CPU alias table. Use a hemisphere PDF with full support.
             const bool build = sky.available && !sky.atmosphere &&
-                               ((realtime && !probes::active() && lightingskyimportance == 1) || (!sky.constant && gi::environmentimportance())) &&
+                               ((realtime && lightingskydebug && !probes::active() && lightingskyimportance == 1) ||
+                                (!sky.constant && gi::environmentimportance())) &&
                                sky.resolution != lightingskydistributionres;
             if(build)
             {
@@ -465,7 +466,7 @@ namespace renderer
             return sky.radiance.empty() ? 0 : sky.texture;
         }
 
-        bool skyactive()
+        bool physicalskysourceactive()
         {
             return sky.enabled && !probes::active();
         }
@@ -490,7 +491,7 @@ namespace renderer
             return sky.revision;
         }
 
-        bool skyvisibilityrequested()
+        bool skydebugvisibilityrequested()
         {
             return !probes::active() && lightingsky && lightingskyvisibility && lightingskyintensity > 0 && !(editmode && fullbright);
         }

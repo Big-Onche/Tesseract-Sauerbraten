@@ -1,7 +1,6 @@
 #include "../engine/engine.h"
 #include "profiler.h"
 #include "lighting/lighting.h"
-#include "lighting/gi/gi.h"
 #include "raytracing/raytracing.h"
 
 #include <algorithm>
@@ -58,15 +57,6 @@ namespace renderer
                 "Native direct specular capture", "Native direct specular + sky capture",
                 "Direct checkerboard shared sampling + trace", "Native direct material shading + sky capture",
                 "Probe: checkerboard native specular fallback",
-                "GI path tracing", "GI progressive accumulation", "GI adaptive accumulation", "GI geometry-guided upsampling",
-                "GI native material composition",
-                "GI temporal reconstruction", "GI post-target preview trace", "GI atmosphere distribution build (GPU)",
-                "GI emissive candidate collection (CPU)", "GI emissive distribution build (GPU)",
-                "GI comparison full trace", "GI comparison environment without visibility", "GI comparison emissive without visibility",
-                "GI comparison without environment NEE", "GI comparison without emissive NEE",
-                "GI SVGF variance", "GI a-trous step 1", "GI a-trous step 2", "GI a-trous step 4", "GI a-trous step 8",
-                "GI a-trous step 16", "GI a-trous step 32", "GI spatial filtering (sum)", "GI reconstruction (sum)",
-                "GI packed path tracing", "GI checkerboard reconstruction", "GI GPU workload (sum)",
                 "GI world-space trace and accumulation", "GI world-space display", "GI world-space atmosphere distribution (GPU)",
                 "GI world-space emitter candidates (CPU)", "GI world-space emitter distribution (GPU)",
                 "Lightmap authored surfaces (CPU)", "Lightmap UV generation (CPU)", "Lightmap atlas packing (CPU)", "Lightmap UV rasterization (CPU)",
@@ -160,14 +150,6 @@ namespace renderer
                         }
                     }
                     valid &= ~frame.incomplete;
-                    PassSet spatial, reconstruction;
-                    for(int i = GI_SPATIAL_1; i <= GI_SPATIAL_32; ++i) spatial.set(i);
-                    reconstruction = spatial;
-                    reconstruction.set(GI_TEMPORAL).set(GI_VARIANCE).set(GI_UPSAMPLE).set(GI_CHECKERBOARD_RECONSTRUCT);
-                    PassSet gi = reconstruction;
-                    gi.set(GI_TRACE).set(GI_PACKED_TRACE).set(GI_PREVIEW_TRACE).set(GI_ACCUMULATE).set(GI_ADAPTIVE_ACCUMULATE)
-                      .set(GI_COMPOSE).set(GI_ENVIRONMENT_DISTRIBUTION).set(GI_EMITTER_DISTRIBUTION);
-                    for(int i = GI_PROFILE_FULL; i <= GI_PROFILE_EMITTER_OFF; ++i) gi.set(i);
                     const auto sum = [&](Pass pass, const PassSet &components)
                     {
                         const PassSet measured = valid & components;
@@ -177,9 +159,6 @@ namespace renderer
                         elapsed[pass] = ms;
                         valid.set(pass);
                     };
-                    sum(GI_SPATIAL_TOTAL, spatial);
-                    sum(GI_RECONSTRUCTION_TOTAL, reconstruction);
-                    sum(GI_TOTAL, gi);
                     sum(SKYBAKE_TOTAL, skybakepasses);
                     sum(GIBAKE_TOTAL, gibakepasses);
                     sum(LIGHTMAP_VISIBLE_TOTAL, ondemandpasses);
@@ -262,12 +241,6 @@ namespace renderer
         {
             if(!recordingframe || drawtex) return 0;
             activepasses.set(pass);
-            if(pass >= GI_SPATIAL_1 && pass <= GI_SPATIAL_32) activepasses.set(GI_SPATIAL_TOTAL);
-            if(pass == GI_TEMPORAL || pass == GI_VARIANCE || pass == GI_UPSAMPLE || pass == GI_CHECKERBOARD_RECONSTRUCT ||
-               (pass >= GI_SPATIAL_1 && pass <= GI_SPATIAL_32))
-                activepasses.set(GI_RECONSTRUCTION_TOTAL);
-            if(pass >= GI_TRACE && pass <= GI_CHECKERBOARD_RECONSTRUCT && pass != GI_EMITTER_CANDIDATES_CPU)
-                activepasses.set(GI_TOTAL);
             if(skybakepasses[pass]) activepasses.set(SKYBAKE_TOTAL);
             if(gibakepasses[pass]) activepasses.set(GIBAKE_TOTAL);
             if(ondemandpasses[pass]) activepasses.set(LIGHTMAP_VISIBLE_TOTAL);
@@ -287,8 +260,6 @@ namespace renderer
                 sample.ms[pass] = float(ms);
                 sample.valid.set(pass);
             }
-            if(pass == GI_TRACE || pass == GI_PACKED_TRACE || pass == GI_ACCUMULATE || pass == GI_ADAPTIVE_ACCUMULATE)
-                lighting::gi::recordprogressiveprofile(frame, ms, pass == GI_ACCUMULATE || pass == GI_ADAPTIVE_ACCUMULATE);
             if(pass == FRAME)
             {
                 latestframe = frame;

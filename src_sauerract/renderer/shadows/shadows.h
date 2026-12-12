@@ -36,6 +36,7 @@ extern void beginshadowqueries();
 extern void renderqueryshadows(SunShadowDemand sunlight);
 extern void renderrsmgeom(bool dyntex = false);
 extern bool useradiancehints();
+extern int getradiancehinttextures(unsigned int *textures);
 extern void renderradiancehints();
 extern void clearradiancehintscache();
 

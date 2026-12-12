@@ -955,13 +955,13 @@ namespace renderer
         int temporalrequests()
         {
             if(editmode && fullbright) return 0;
-            return (lightingtemporal ? TEMPORAL_DIRECT : 0) | (skylightingtemporal && lightingsky && skyactive() ? TEMPORAL_SKY : 0);
+            return lightingtemporal ? TEMPORAL_DIRECT : 0;
         }
 
         int spatialrequests()
         {
             if(editmode && fullbright) return 0;
-            return (lightingspatial ? TEMPORAL_DIRECT : 0) | (skylightingspatial && lightingsky && skyactive() ? TEMPORAL_SKY : 0);
+            return lightingspatial ? TEMPORAL_DIRECT : 0;
         }
 
         Shader *loadspatialshader(const DirectLayout &layout, bool prepared)

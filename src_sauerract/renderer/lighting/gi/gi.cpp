@@ -9,7 +9,6 @@
 #include "gi.h"
 #include "../probes/probes.h"
 
-#include <inttypes.h>
 #include <set>
 
 namespace renderer
@@ -20,16 +19,17 @@ namespace renderer
         {
             namespace
             {
-                constexpr int GBUFFER_UNIT = 16, SKY_UNIT = 19, BASE_UNIT = 22;
+                constexpr int SKY_UNIT = 19;
                 constexpr int ADAPTIVE_UNIT = 23;
-                constexpr int INCIDENT_UNIT = 25;
                 constexpr int STATS_BINDING = 13, STATS_WORDS = 36, SKY_ROWS = 32, SKY_COLUMNS = 64;
                 constexpr size_t DISTRIBUTION_HEADER = sizeof(uint)*(STATS_WORDS + SKY_ROWS*(SKY_COLUMNS + 1));
                 constexpr const char *shaderfile = "sauerract/config/glsl/raytracing/gi/render.cfg";
 
+                bool shaderaliases, bakealiases;
+
                 struct Target
                 {
-                    GLuint texture = 0, auxiliary = 0, statistics = 0, fbo = 0;
+                    GLuint texture = 0, auxiliary = 0, fbo = 0;
                     GLenum auxiliaryattachment = GL_NONE, auxiliaryformat = GL_RGBA32F;
                     GLenum format = GL_RGBA32F;
                     int width = 0, height = 0;
@@ -39,7 +39,6 @@ namespace renderer
                         if(fbo) glDeleteFramebuffers_(1, &fbo);
                         if(texture) glDeleteTextures(1, &texture);
                         if(auxiliary) glDeleteTextures(1, &auxiliary);
-                        if(statistics) glDeleteTextures(1, &statistics);
                         *this = {};
                     }
 
@@ -87,23 +86,6 @@ namespace renderer
                         return true;
                     }
 
-                    bool setstatistics(bool enabled)
-                    {
-                        if(enabled == bool(statistics)) return true;
-                        bind();
-                        if(enabled)
-                        {
-                            attach(statistics, GL_COLOR_ATTACHMENT2, width, height);
-                            return statistics && glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-                        }
-                        glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_RECTANGLE, 0, 0);
-                        const GLenum outputs[] = { GL_COLOR_ATTACHMENT0, auxiliaryattachment };
-                        glDrawBuffers_(auxiliaryattachment == GL_COLOR_ATTACHMENT1 ? 2 : 1, outputs);
-                        glDeleteTextures(1, &statistics);
-                        statistics = 0;
-                        return true;
-                    }
-
                     void bind() const
                     {
                         glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, fbo);
@@ -113,7 +95,7 @@ namespace renderer
                     uint64_t bytes() const
                     {
                         const int extrabytes = auxiliary ? (auxiliaryformat == GL_RG32F ? 8 : 16) : 0;
-                        return uint64_t(width)*height*((format == GL_R32F ? 4 : 16) + extrabytes + (statistics ? 16 : 0));
+                        return uint64_t(width)*height*((format == GL_R32F ? 4 : 16) + extrabytes);
                     }
                 };
 
@@ -233,102 +215,6 @@ namespace renderer
                     }
                 };
 
-                struct HistoryKey
-                {
-                    matrix4 view, projection;
-                    uint scene, staticgeometry, materialcontent, statics, dynamics, atmosphere;
-                    int animatedtime, width, height, nativewidth, nativeheight, samples, depth, bounces, validation;
-                    bool packednormal, basereceiver, staticreference, checkerboard;
-                    float skyrotation, roughness, specular;
-                    vec2 sampleposition;
-
-                    bool changingtransport(const HistoryKey &other) const
-                    {
-                        return scene != other.scene || dynamics != other.dynamics ||
-                               animatedtime != other.animatedtime || skyrotation != other.skyrotation;
-                    }
-
-                    const char *invalidation(const HistoryKey &other, bool reproject) const
-                    {
-                        if(validation != other.validation) return "analytical validation mode";
-                        if(width != other.width || height != other.height || nativewidth != other.nativewidth || nativeheight != other.nativeheight)
-                            return "render dimensions";
-                        if(validation) return validation == 3 && bounces != other.bounces ? "validation depth" : nullptr;
-                        if(staticreference != other.staticreference) return "static reference mode";
-                        if(checkerboard != other.checkerboard) return "checkerboard layout";
-                        if(memcmp(projection.a.v, other.projection.a.v, sizeof(matrix4))) return "projection";
-                        if(!reproject && memcmp(view.a.v, other.view.a.v, sizeof(matrix4))) return "camera";
-                        if(staticgeometry != other.staticgeometry) return "static geometry";
-                        if(materialcontent != other.materialcontent) return "traced material records";
-                        if(statics != other.statics) return "static lights or sky source";
-                        if(atmosphere != other.atmosphere) return "atmosphere";
-                        if(!reproject)
-                        {
-                            if(scene != other.scene) return "dynamic scene geometry or pose";
-                            if(dynamics != other.dynamics) return "dynamic light records";
-                            if(animatedtime != other.animatedtime) return "animated traced material time";
-                            if(skyrotation != other.skyrotation) return "sky rotation";
-                        }
-                        if(bounces != other.bounces) return "bounce depth";
-                        if(samples != other.samples || depth != other.depth ||
-                           packednormal != other.packednormal || basereceiver != other.basereceiver ||
-                           roughness != other.roughness || specular != other.specular || !(sampleposition == other.sampleposition))
-                            return "render or integrator settings";
-                        return nullptr;
-                    }
-                };
-
-                Target traces[2], history[2], resolved, diagnostic, upsampled, composed, variance;
-                int lasttrace, lastparity;
-                uint checkerboardframe;
-                bool checkerboardvalid;
-                matrix4 checkerboardprojection, checkerboardworld;
-                SpatialBuffers spatial;
-                int spatialwidth, spatialheight;
-                bool spatialguided, momentsvalid;
-                GLuint varianceseed, lastspatialfbo;
-                HistoryKey previous;
-                matrix4 previousprojection;
-                bool historyvalid, statssubmitted, shaderaliases, bakealiases, diagnosticshaders;
-                int historyindex;
-                uint nextsample, nominalcount, paritysamples[2], resetcount;
-                uint firstprofileframe, lastprofileframe, profilesubmitted, traceprofilecompleted, accumulateprofilecompleted;
-                double traceprofilemillis, accumulateprofilemillis;
-                const char *status = "disabled", *lastreset = "startup";
-                bool resultvalid, diagnosticvalid, adaptivevalid;
-                uint adaptiveframe;
-                string failedtrace;
-
-                void reset(const char *reason)
-                {
-                    lastreset = reason;
-                    ++resetcount;
-                    historyvalid = false;
-                    momentsvalid = false;
-                    lastspatialfbo = 0;
-                    resultvalid = diagnosticvalid = adaptivevalid = false;
-                    checkerboardvalid = false;
-                    checkerboardframe = 0;
-                    adaptiveframe = 0;
-                    nominalcount = 0;
-                    paritysamples[0] = paritysamples[1] = 0;
-                    firstprofileframe = lastprofileframe = profilesubmitted = traceprofilecompleted = accumulateprofilecompleted = 0;
-                    traceprofilemillis = accumulateprofilemillis = 0;
-                    statssubmitted = false;
-                }
-
-                Shader *loadtrace(bool bindless, bool msaa, bool packed, bool base, bool stats, bool debug, bool importance, bool profile,
-                                  bool adaptive, bool checkerboard, uint stack, bool &pending)
-                {
-                    defformatstring(name, "ptgi_trace_%d_%d_%d_%d_%d_%d_%d_%d_%d_%d_%d_%u", bindless, msaa, packed, base, stats, debug,
-                                    importance, profile, adaptive, checkerboard, gdepthformat, stack);
-                    if(!strcmp(failedtrace, name)) return nullptr;
-                    Shader *program = queueshader(name, pending, "ptgitraceshader %s %d %d %d %d %d %u %d %d %d %d %d", name, bindless, msaa,
-                                                   packed, base, stats, stack, debug, importance, profile, adaptive, checkerboard);
-                    if(!pending && (!program || program == nullshader)) copystring(failedtrace, name);
-                    return program;
-                }
-
                 bool capabledrawing(bool &bindless, bool &statistics, bool &importance)
                 {
                     if(glslversion < 430 || !raytracing::supported() || !glBindSampler_ || !glDrawBuffers_) return false;
@@ -340,28 +226,8 @@ namespace renderer
                                SDL_GL_ExtensionSupported("GL_ARB_bindless_texture") && SDL_GL_ExtensionSupported("GL_NV_gpu_shader5");
                     statistics = bindings > STATS_BINDING && blocks >= (bindless ? 8 : 7);
                     importance = statistics && glMemoryBarrier_;
-                    return units > SIGNAL_UNIT && hwtexunits >= (bindless ? 7 : 23) && blocks >= 6 &&
+                    return units > ADAPTIVE_UNIT + 1 && hwtexunits >= (bindless ? 7 : 23) && blocks >= 6 &&
                            bindings > raytracing::MATERIAL_BINDING;
-                }
-
-                void setstatus(const char *next)
-                {
-                    if(!strcmp(status, next)) return;
-                    status = next;
-                    conoutf("PTGI %s", status);
-                }
-
-                Result unavailable(const char *reason)
-                {
-                    if(historyvalid || resultvalid || strcmp(status, reason)) reset(reason);
-                    setstatus(reason);
-                    return {};
-                }
-
-                void bindreceiver(const HistoryKey &key)
-                {
-                    LOCALPARAMF(giSamplePosition, key.sampleposition.x, key.sampleposition.y);
-                    LOCALPARAMF(physicalMaterialScale, key.roughness, key.specular);
                 }
 
                 void bindtransport(GLuint program, bool bindless, bool statics, const LightStorage &storage)
@@ -385,46 +251,6 @@ namespace renderer
                 {
                     const profiling::Scope timer(pass);
                     screenquad();
-                }
-
-                GLuint denoise(GLuint signal, GLuint guide, const HistoryKey &key, const OpaqueInputs &inputs, GLenum gtarget, Shader *estimate, Shader *filter,
-                               int iterations, bool guided)
-                {
-                    const Textures normal(gtarget, 1, 1), reconstruction(GL_TEXTURE_RECTANGLE, 8, 5);
-                    normal.bind(0, inputs.normal);
-                    reconstruction.bind(2, guide);
-                    if(estimate)
-                    {
-                        variance.bind();
-                        reconstruction.bind(0, signal);
-                        reconstruction.bind(1, 0);
-                        reconstruction.bind(3, 0);
-                        reconstruction.bind(4, 0);
-                        estimate->set();
-                        setdenoisegeometry(key.width, key.height, projmatrix, true);
-                        LOCALPARAMI(physicalVarianceSignals, TEMPORAL_DIRECT);
-                        LOCALPARAMI(physicalSpatialSeeds, filter && guided ? TEMPORAL_DIRECT : 0);
-                        draw(profiling::GI_VARIANCE);
-                        if(filter && guided) signal = spatial.radiance[0];
-                    }
-                    if(!filter) return signal;
-
-                    filter->set();
-                    setdenoisegeometry(key.width, key.height, projmatrix, true);
-                    LOCALPARAMI(physicalSpatialGeometryOnly, !guided);
-                    LOCALPARAMF(physicalSpatialTime, totalmillis*0.001f);
-                    loopi(iterations)
-                    {
-                        const int destination = (i + 1) & 1;
-                        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, spatial.fbo[destination]);
-                        reconstruction.bind(0, signal);
-                        reconstruction.bind(1, guided ? (i ? spatial.variance[destination ^ 1] : variance.texture) : 0);
-                        LOCALPARAMI(physicalSpatialStep, 1 << i, 0);
-                        draw(profiling::Pass(profiling::GI_SPATIAL_1 + i));
-                        signal = spatial.radiance[destination];
-                        lastspatialfbo = spatial.fbo[destination];
-                    }
-                    return signal;
                 }
 
                 struct Importance
@@ -472,7 +298,7 @@ namespace renderer
                     }
 
                     void refresh(uint sceneversion, uint geometryversion, uint64_t materialversion, bool statics,
-                                 profiling::Pass pass = profiling::GI_EMITTER_CANDIDATES_CPU)
+                                 profiling::Pass pass)
                     {
                         const bool refreshstatic = geometry != geometryversion || materials != materialversion;
                         if(!refreshstatic && scene == sceneversion && staticonly == statics) return;
@@ -567,7 +393,7 @@ namespace renderer
                         return true;
                     }
 
-                    void buildemitters(bool bindless, profiling::Pass pass = profiling::GI_EMITTER_DISTRIBUTION)
+                    void buildemitters(bool bindless, profiling::Pass pass)
                     {
                         if(!leaves) return;
                         if(!emitterdirty) return;
@@ -619,7 +445,7 @@ namespace renderer
                     }
 
                     bool buildsky(uint revision, float rotation, const SkyBindings &bindings, const Target &trace,
-                                  profiling::Pass pass = profiling::GI_ENVIRONMENT_DISTRIBUTION, bool bake = false)
+                                  profiling::Pass pass, bool bake = false)
                     {
                         if(!revision) return false;
                         const uint source = skysourcerevision();
@@ -657,7 +483,7 @@ namespace renderer
                         skymillis = totalmillis;
                         return skyvalid = true;
                     }
-                } importance, bakeimportance;
+                } bakeimportance;
 
                 struct WorldHistory
                 {
@@ -729,156 +555,35 @@ namespace renderer
                     identflags = flags;
                     return bakealiases = loaded && !strcmp(getalias("lightmapbakeshaderabi"), "7");
                 }
-
-                void inspectpixel(int x, int y)
-                {
-                    const Target &raw = traces[lasttrace];
-                    if(!resultvalid || x < 0 || x >= previous.width || y < 0 || y >= previous.height)
-                    {
-                        conoutf("PTGI pixel requires a rendered trace and coordinates in [0,%d) x [0,%d).", previous.width, previous.height);
-                        return;
-                    }
-
-                    // Explicit inspection of the full-precision trace grid before display conversion.
-                    GLint framebuffer, packbuffer;
-                    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &framebuffer);
-                    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &packbuffer);
-                    glBindBuffer_(GL_PIXEL_PACK_BUFFER, 0);
-                    const GLenum packsettings[] = { GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_SWAP_BYTES };
-                    GLint previouspack[sizeof(packsettings)/sizeof(*packsettings)];
-                    loopi(sizeof(packsettings)/sizeof(*packsettings))
-                    {
-                        glGetIntegerv(packsettings[i], &previouspack[i]);
-                        glPixelStorei(packsettings[i], 0);
-                    }
-                    const auto inspect = [&](const char *label, GLuint fbo, GLenum attachment, int samplex)
-                    {
-                        GLfloat value[4];
-                        glBindFramebuffer_(GL_READ_FRAMEBUFFER, fbo);
-                        glReadBuffer(attachment);
-                        glReadPixels(samplex, y, 1, 1, GL_RGBA, GL_FLOAT, value);
-                        conoutf("PTGI %s (%d, %d): RGB %.9g %.9g %.9g, alpha %.9g", label, x, y, value[0], value[1], value[2], value[3]);
-                        glReadBuffer(GL_COLOR_ATTACHMENT0);
-                    };
-                    if(!previous.checkerboard || (x & 1) == ((y & 1) ^ lastparity))
-                        inspect("raw", raw.fbo, GL_COLOR_ATTACHMENT0, previous.checkerboard ? x/2 : x);
-                    else conoutf("PTGI raw (%d, %d): inactive checkerboard parity", x, y);
-                    if(historyvalid) inspect("accumulated", history[historyindex].fbo, GL_COLOR_ATTACHMENT0, x);
-                    if(previous.checkerboard && resolved.fbo) inspect("checkerboard resolve", resolved.fbo, GL_COLOR_ATTACHMENT0, x);
-                    if(lastspatialfbo) inspect("spatial", lastspatialfbo, GL_COLOR_ATTACHMENT0, x);
-                    const Target &guide = momentsvalid ? history[historyindex] : previous.checkerboard ? resolved : raw;
-                    if(guide.statistics) inspect("SVGF (depth, mean, mean square, signed frames)", guide.fbo, GL_COLOR_ATTACHMENT2, x);
-                    if(adaptivevalid) inspect("adaptive (M2, positives, peak, converged)", history[historyindex].fbo, GL_COLOR_ATTACHMENT1, x);
-                    if(diagnosticvalid) inspect("diagnostic", diagnostic.fbo, GL_COLOR_ATTACHMENT0, x);
-                    loopi(sizeof(packsettings)/sizeof(*packsettings)) glPixelStorei(packsettings[i], previouspack[i]);
-                    glBindBuffer_(GL_PIXEL_PACK_BUFFER, packbuffer);
-                    glBindFramebuffer_(GL_READ_FRAMEBUFFER, framebuffer);
-                }
             }
 
-            namespace { void cleanuprealtime(); }
-
-            VARFP(ptgi, 0, 0, 1, { if(!ptgi) cleanuprealtime(); request(raytracedlighting != 0); });
             VARP(ptgibounces, 1, 4, 16);
-            VARP(ptgisamples, 1, 1, 64);
-            FVARP(ptgiresolution, 0.25f, 0.25f, 1.0f);
-            VARFP(gicheckerboard, 0, 0, 1, reset("checkerboard configuration changed"));
-            VARFP(ptgiaccumulate, 0, 1, 1, reset("progressive accumulation changed"));
-            VARFP(ptgitemporal, 0, 0, 1, reset("temporal accumulation changed"));
-            VARFP(ptgitemporalframes, 1, 128, 128, { if(ptgitemporal) reset("temporal history limit changed"); });
-            VARP(gispatial, 0, 1, 1);
-            VARP(gispatialiterations, 1, 5, 6);
-            VARP(givariance, 0, 1, 1);
-            FVARP(ptgiintensity, 0.0f, 1.0f, 16.0f);
-            VARFP(gienvimportance, 0, 1, 1, reset("environment importance sampling changed"));
-            VARFP(giemissiveimportance, 0, 1, 1, reset("emissive importance sampling changed"));
-            VARFP(girussianroulette, 0, 1, 1, reset("Russian roulette changed"));
-            VARFP(girussianroulettestart, 1, 3, 16, { if(girussianroulette) reset("Russian roulette start changed"); });
-            VARFP(giadaptive, 0, 0, 1, reset("adaptive sampling changed"));
-            VARFP(giadaptiveminsamples, 2, 64, 16777216, { if(giadaptive) reset("adaptive minimum samples changed"); });
-            FVARFP(giadaptivethreshold, 0.0f, 0.02f, 1.0f, { if(giadaptive) reset("adaptive relative threshold changed"); });
-            FVARFP(giadaptiveabsthreshold, 0.0f, 0.0001f, 16.0f, { if(giadaptive) reset("adaptive absolute threshold changed"); });
-            VARP(ptgidebug, 0, 0, 50);
-            VAR(ptgidebugbounce, 0, 1, 16);
-            VAR(ptgidebugsource, 0, 0, 5);
-            VAR(ptgivalidate, 0, 0, 4);
-            VARF(ptgiestimator, 0, 0, 2, reset("GI estimator changed"));
-            VARF(ptgiprofile, 0, 0, 5, reset("GI profiling comparison changed"));
-            VAR(ptgistatic, 0, 0, 1);
-            VAR(ptgitargetspp, 0, 0, 16777216);
-            VARF(ptgistats, 0, 0, 1,
-            {
-                if(ptgistats) conoutf("PTGI counters enabled for the next trace. Use ptgireport to read them.");
-            });
-
-            ICOMMAND(gireset, "", (),
-            {
-                failedtrace[0] = 0;
-                nextsample = 0;
-                reset("manual reset");
-            });
-
-            bool enabled()
-            {
-                return !probes::active() && !baking::lightmapautomaticdisplay() && (ptgi || probes::fallbackenabled());
-            }
+            VARP(gispatialiterations, 1, 5, 6); // Also controls baked GI atlas filtering.
+            VARP(gienvimportance, 0, 1, 1);
+            VARP(giemissiveimportance, 0, 1, 1);
+            VARP(girussianroulette, 0, 1, 1);
+            VARP(girussianroulettestart, 1, 3, 16);
+            VAR(ptgiestimator, 0, 0, 2);
+            // Compatibility with saved configurations. Diffuse tracing is bake/debug only.
+            VAR(ptgi, 0, 0, 1);
 
             bool environmentimportance()
             {
                 return (baking::gibakeenvironmentimportance &&
                         (baking::lightmapbakerunning(baking::INDIRECT_BAKE) || baking::lightmapbakeautomatic(baking::INDIRECT_BAKE))) ||
-                       (gienvimportance && (enabled() || baking::lightmapbakerunning(baking::SKY_BAKE) ||
+                       (gienvimportance && (baking::lightmapbakerunning(baking::SKY_BAKE) ||
                                            baking::lightmapbakeautomatic(baking::SKY_BAKE) ||
                                            (baking::giworlddebug && baking::worldreceiver.selected && (baking::giworldsignals & 1))));
             }
 
-            void recordprogressiveprofile(unsigned int frame, double milliseconds, bool accumulation)
+            void requestworlddebug(bool physical)
             {
-                if(!firstprofileframe || frame < firstprofileframe || frame > lastprofileframe) return;
-                if(accumulation)
-                {
-                    accumulateprofilemillis += milliseconds;
-                    ++accumulateprofilecompleted;
-                }
-                else
-                {
-                    traceprofilemillis += milliseconds;
-                    ++traceprofilecompleted;
-                }
-            }
-
-            void request(bool physical)
-            {
-                raytracing::require(raytracing::DIFFUSE_GI, physical && (enabled() || baking::giworlddebug));
-            }
-
-            namespace
-            {
-                void cleanuprealtime()
-                {
-                    loopi(2) traces[i].cleanup();
-                    resolved.cleanup();
-                    loopi(2) history[i].cleanup();
-                    diagnostic.cleanup();
-                    upsampled.cleanup();
-                    composed.cleanup();
-                    variance.cleanup();
-                    varianceseed = 0;
-                    if(spatial.fbo[0] || spatial.failed) spatial.cleanup();
-                    spatialwidth = spatialheight = 0;
-                    importance.cleanup();
-                    status = "disabled";
-                    failedtrace[0] = 0;
-                    diagnosticshaders = false;
-                    nextsample = 0;
-                    reset("GI cleanup");
-                }
+                raytracing::require(raytracing::GI_WORLD_DEBUG, physical && baking::giworlddebug && baking::worldreceiver.selected);
             }
 
             void deactivate()
             {
-                request(false);
-                cleanuprealtime();
+                requestworlddebug(false);
                 worlddebug.cleanup();
             }
 
@@ -892,7 +597,7 @@ namespace renderer
             void worlddebugchanged()
             {
                 if(!baking::giworlddebug) worlddebug.cleanup();
-                request(raytracedlighting != 0);
+                requestworlddebug(raytracedlighting != 0);
             }
 
             bool preparelightmapbakeshaders()
@@ -1087,7 +792,7 @@ namespace renderer
                 }
 
                 const bool indirect = (giworldsignals & 1) != 0, staticonly = giworldstatic != 0;
-                const float rotation = skyactive() ? getskyboxrotation() : 0;
+                const float rotation = physicalskysourceactive() ? getskyboxrotation() : 0;
                 WorldHistory key = {};
                 key.receiver = worldreceiver.revision;
                 key.geometry = raytracing::staticgeneration();
@@ -1168,7 +873,7 @@ namespace renderer
                 const Textures allocation(GL_TEXTURE_RECTANGLE, 0, 1);
                 const Textures historytextures(GL_TEXTURE_RECTANGLE, ADAPTIVE_UNIT, 2);
                 const SceneBindings scene(bindless, distribution);
-                const SkyBindings sky(skyactive(), SKY_UNIT, false);
+                const SkyBindings sky(physicalskysourceactive(), SKY_UNIT, false);
                 if(!target.setup(1, 1, GL_COLOR_ATTACHMENT1))
                 {
                     worlddebug.setstatus("could not allocate HDR history");
@@ -1245,555 +950,6 @@ namespace renderer
                 draw_textf("%s", left, y + size + FONTH, count);
             }
 
-            void bindparams(const Result &result)
-            {
-                LOCALPARAMI(physicalGIState, result.texture != 0, result.debug);
-            }
-
-            Result render(const OpaqueInputs &inputs, int samples)
-            {
-                if(!enabled()) return {};
-                lastspatialfbo = 0;
-                if(editmode && fullbright) return unavailable("fullbright");
-                if(!raytracing::prepare() || raytracing::scenepending()) return unavailable("waiting for the traced scene");
-
-                bool bindless, statsSupported, distribution;
-                if(!capabledrawing(bindless, statsSupported, distribution)) return unavailable("OpenGL GI limits unavailable");
-                if(!raytracing::preparereflectionmaterials()) return unavailable("waiting for traced materials");
-                bindless = bindless && raytracing::preparebindlessmaterials();
-                // A single conventional batch still sees the entire traced scene.
-                if(!bindless && (hwtexunits < 23 || raytracing::preparereflectionbatches() != 1))
-                    return unavailable("this material set requires bindless texture access");
-
-                const bool comparison = ptgiprofile && !ptgivalidate;
-                const int display = comparison ? 2 : ptgivalidate && ptgidebug != 11 ? 3 : ptgidebug;
-                const bool pathdebug = (display >= 4 && display <= 10) || (display >= 12 && display <= 27);
-                const bool countdebug = display == 11, adaptivedebug = display >= 28 && display <= 30;
-                const bool momentdebug = display >= 31 && display <= 34;
-                const bool spatialdebug = display >= 35 && display <= 41;
-                const bool checkerboarddebug = display >= 42;
-                const bool debugtrace = pathdebug || ptgivalidate;
-                statsSupported = statsSupported && glMemoryBarrier_ && glGetBufferSubData_;
-                const bool stats = ptgistats && statsSupported && !comparison && !checkerboarddebug;
-                const bool msaa = samples > 0;
-                const LightStorage storage = lightstorage();
-                HistoryKey key = {};
-                key.view = cammatrix;
-                key.projection = nojittermatrix;
-                key.scene = ptgistatic ? 0 : raytracing::generation();
-                key.staticgeometry = raytracing::staticgeneration();
-                key.materialcontent = raytracing::tracedmaterialcontentgeneration();
-                lightstoragerevisions(key.statics, key.dynamics);
-                if(ptgistatic) key.dynamics = 0;
-                key.atmosphere = skyatmosphererevision();
-                key.animatedtime = !ptgistatic && raytracing::animatedtracedmaterials() ? lastmillis : 0;
-                key.width = max(1, int(ceilf(vieww*ptgiresolution)));
-                key.height = max(1, int(ceilf(viewh*ptgiresolution)));
-                key.nativewidth = vieww;
-                key.nativeheight = viewh;
-                key.samples = samples;
-                key.depth = gdepthformat;
-                key.bounces = ptgibounces;
-                key.validation = ptgivalidate;
-                key.packednormal = usepacknorm();
-                key.basereceiver = inputs.shadowoffset != 0;
-                key.staticreference = ptgistatic != 0;
-                key.skyrotation = skyactive() ? getskyboxrotation() : 0;
-                key.roughness = pbrroughnessscale;
-                key.specular = pbrspecularscale;
-                key.sampleposition = msaa && msaapositions.length() ? msaapositions[0] : vec2(0.5f, 0.5f);
-
-                const bool temporal = ptgitemporal && !ptgistatic && !ptgivalidate && !comparison;
-                const bool usehistory = !comparison && (temporal || ptgiaccumulate);
-                const bool adaptive = giadaptive && usehistory && !temporal && !ptgivalidate;
-                const bool checkerboard = gicheckerboard && !ptgistatic && !ptgivalidate && !comparison && !pathdebug && display != 2;
-                if(checkerboarddebug && !checkerboard) return unavailable("checkerboard debug requires active GI checkerboard");
-                key.checkerboard = checkerboard;
-                const bool reconstruct = !ptgistatic && !ptgivalidate && !comparison && (temporal || !usehistory);
-                const bool wantsfilter = reconstruct && gispatial && (display <= 1 || spatialdebug);
-                const bool wantsvariance = (wantsfilter && givariance) || (reconstruct && display == 31);
-                const bool trackmoments = reconstruct && temporal && gispatial;
-                if(adaptive && hwtexunits < (bindless ? 9 : 25)) return unavailable("adaptive sampling texture units unavailable");
-                if(historyvalid || checkerboardvalid)
-                    if(const char *reason = key.invalidation(previous, temporal || checkerboardvalid)) reset(reason);
-                const bool hadhistory = historyvalid;
-                const bool changing = temporal && hadhistory && key.changingtransport(previous);
-                const bool complementary = checkerboardvalid && !key.changingtransport(previous);
-                const int parity = int(checkerboardframe & 1u);
-                const int traceindex = checkerboard && !usehistory ? parity : 0;
-                Target &raw = traces[traceindex];
-                const Target &previousraw = traces[traceindex ^ 1];
-                const bool reduced = key.width != vieww || key.height != viewh;
-                const GLenum gtarget = msaa ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
-
-                if(!loadaliases()) return unavailable("GI shaders unavailable");
-                if((debugtrace || countdebug || adaptivedebug || momentdebug) && !diagnosticshaders)
-                {
-                    diagnosticshaders = execfile("sauerract/config/glsl/raytracing/gi/debug.cfg");
-                    if(!diagnosticshaders) return unavailable("GI diagnostic shaders unavailable");
-                }
-                bool pending = false;
-                Shader *trace = loadtrace(bindless, msaa, key.packednormal, key.basereceiver, stats, debugtrace, distribution, comparison, adaptive,
-                                          checkerboard, max(64u, raytracing::traversalstackwords()), pending);
-                if(pending)
-                {
-                    setstatus("waiting for GI trace shader");
-                    return {};
-                }
-                if(!trace || trace == nullshader) return unavailable("GI trace shader failed");
-                Shader *accumulate = nullptr, *upsample = nullptr, *compose = nullptr, *count = nullptr, *moments = nullptr;
-                if(temporal)
-                {
-                    defformatstring(name, "ptgi_temporal_%d_%d_%d_%d_%d", msaa, gdepthformat, key.packednormal, stats, checkerboard);
-                    accumulate = generateshader(name, "ptgitemporalshader %s %d %d %d %d", name, msaa, key.packednormal, stats, checkerboard);
-                }
-                else if(usehistory)
-                {
-                    defformatstring(name, "ptgi_accumulate_%d_%d_%d", stats, adaptive, checkerboard);
-                    accumulate = generateshader(name, "ptgiaccumulateshader %s %d %d %d", name, stats, adaptive, checkerboard);
-                }
-                Shader *checker = nullptr;
-                if(checkerboard)
-                {
-                    defformatstring(name, "ptgi_checkerboard_%d_%d_%d_%d_%d", msaa, gdepthformat, key.packednormal, stats, checkerboarddebug);
-                    checker = generateshader(name, "ptgicheckerboardshader %s %d %d %d %d", name, msaa, key.packednormal, stats, checkerboarddebug);
-                    if(!checker || checker == nullshader) return unavailable("GI checkerboard shader failed");
-                }
-                if(reduced && !(checker && checkerboarddebug))
-                {
-                    defformatstring(name, "ptgi_upsample_%d_%d", msaa, gdepthformat);
-                    upsample = generateshader(name, "ptgiupsampleshader %s %d", name, msaa);
-                }
-                if(display <= 1)
-                {
-                    const uint stack = max(64u, raytracing::traversalstackwords());
-                    defformatstring(name, "ptgi_compose_%d_%d_%d_%d_%d_%u", msaa, gdepthformat, key.packednormal, bindless, key.basereceiver, stack);
-                    compose = queueshader(name, pending, "ptgicomposeshader %s %d %d %d %d %u", name, msaa, key.packednormal, bindless,
-                                          key.basereceiver, stack);
-                    if(pending)
-                    {
-                        setstatus("waiting for GI composition shader");
-                        return {};
-                    }
-                }
-                if(countdebug) count = generateshader("ptgi_count", "ptgicountshader ptgi_count");
-                if(adaptivedebug) count = generateshader("ptgi_adaptive_debug", "ptgiadaptivedebugshader ptgi_adaptive_debug");
-                if(momentdebug) moments = generateshader("ptgi_moments_debug", "ptgimomentsdebugshader ptgi_moments_debug");
-                if(moments == nullshader) moments = nullptr;
-                const DirectLayout layout = { msaa ? RESOLVE : SINGLE, gdepthformat, key.packednormal };
-                Shader *filter = wantsfilter ? loadspatialshader(layout) : nullptr;
-                Shader *estimate = wantsvariance ? loadvarianceshader(layout) : nullptr;
-                if(givariance && !estimate) filter = nullptr;
-                if(usehistory && (!accumulate || accumulate == nullshader))
-                    return unavailable(temporal ? "GI temporal shader failed" : "GI accumulation shader failed");
-                if(reduced && !(checker && checkerboarddebug) && (!upsample || upsample == nullshader))
-                    return unavailable("GI upsampling shader failed");
-                if(display <= 1 && (!compose || compose == nullshader)) return unavailable("GI composition shader failed");
-                if((countdebug || adaptivedebug) && (!count || count == nullshader)) return unavailable("GI sampling display shader failed");
-                const DrawState drawstate;
-                const int sourcecount = checkerboard ? 6 : temporal ? (trackmoments || momentdebug ? 5 : 3) : adaptive ? 4 : 2;
-                const Textures sources(GL_TEXTURE_RECTANGLE, 0, sourcecount);
-                const Textures gbuffer(gtarget, GBUFFER_UNIT, 3);
-                const Textures base(gtarget, BASE_UNIT, key.basereceiver ? 1 : 0);
-                const SceneBindings scene(bindless, stats || distribution);
-                const GLenum historyaux = temporal || adaptive ? GL_COLOR_ATTACHMENT1 : GL_NONE;
-                const GLenum traceaux = checkerboard ? GL_COLOR_ATTACHMENT1 : adaptive ? GL_COLOR_ATTACHMENT2 : GL_NONE;
-                if(!raw.setup(checkerboard ? (key.width + 1)/2 : key.width, key.height, traceaux, GL_RGBA32F,
-                              checkerboard ? GL_RG32F : GL_RGBA32F) ||
-                   (usehistory && (!history[0].setup(key.width, key.height, historyaux) || !history[1].setup(key.width, key.height, historyaux))) ||
-                   ((pathdebug || count || moments) && !diagnostic.setup(key.width, key.height)) ||
-                   (checker && !checkerboarddebug && !resolved.setup(key.width, key.height)) ||
-                   (((checker && checkerboarddebug) || upsample) && !upsampled.setup(vieww, viewh)) || (compose && !composed.setup(vieww, viewh)))
-                    return unavailable("GI framebuffer allocation failed");
-                if(!checkerboard || usehistory) traces[1].cleanup();
-                if(!checker || checkerboarddebug) resolved.cleanup();
-                if(!usehistory) loopi(2) history[i].cleanup();
-                if(!upsample && !(checker && checkerboarddebug)) upsampled.cleanup();
-                if(!compose) composed.cleanup();
-
-                if(!reconstruct || !gispatial || spatialwidth != key.width || spatialheight != key.height || spatialguided != bool(givariance))
-                {
-                    if(varianceseed || spatialwidth != key.width || spatialheight != key.height)
-                    {
-                        variance.cleanup();
-                        varianceseed = 0;
-                    }
-                    if(spatial.fbo[0] || spatial.failed) spatial.cleanup();
-                    spatialwidth = key.width;
-                    spatialheight = key.height;
-                    spatialguided = givariance != 0;
-                }
-                if(filter && !spatial.setup(key.width, key.height, spatialguided)) filter = nullptr;
-                if(estimate && !filter && display != 31) estimate = nullptr;
-                if(estimate && variance.setup(key.width, key.height, GL_NONE, GL_R32F))
-                {
-                    const GLuint seed = filter && spatialguided ? spatial.radiance[0] : 0;
-                    if(seed != varianceseed)
-                    {
-                        variance.bind();
-                        glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_RECTANGLE, seed, 0);
-                        const GLenum outputs[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
-                        glDrawBuffers_(seed ? 2 : 1, outputs);
-                        if(glCheckFramebufferStatus_(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) estimate = nullptr;
-                        varianceseed = seed;
-                    }
-                }
-                else estimate = nullptr;
-                if(!estimate)
-                {
-                    variance.cleanup();
-                    varianceseed = 0;
-                }
-                if(spatialguided && !estimate) filter = nullptr;
-
-                bool statistics = reconstruct && (filter || moments || trackmoments);
-                if(checkerboard && adaptive && !raw.setstatistics(true)) return unavailable("GI adaptive packed moments allocation failed");
-                Target &batchguide = checkerboard ? resolved : raw;
-                if(statistics && (temporal ? (!history[0].setstatistics(true) || !history[1].setstatistics(true) ||
-                                              (!checkerboard && !raw.setstatistics(true))) : !batchguide.setstatistics(true)))
-                    statistics = false;
-                if(!statistics)
-                {
-                    if(!adaptive || !checkerboard) raw.setstatistics(false);
-                    if(checkerboard) resolved.setstatistics(false);
-                    loopi(2) history[i].setstatistics(false);
-                    filter = estimate = nullptr;
-                    momentsvalid = false;
-                }
-
-                raw.bind();
-                if(!checkerboard)
-                    glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_RECTANGLE, pathdebug ? diagnostic.texture : 0, 0);
-                const bool traceextra = pathdebug || checkerboard;
-                const GLenum attachments[] = { GL_COLOR_ATTACHMENT0, traceextra ? GLenum(GL_COLOR_ATTACHMENT1) : GL_NONE, GL_COLOR_ATTACHMENT2 };
-                glDrawBuffers_(adaptive || (!checkerboard && statistics) ? 3 : traceextra ? 2 : 1, attachments);
-                if(!pathdebug && !count && !moments) diagnostic.cleanup();
-                const bool emitters = giemissiveimportance && distribution && !ptgivalidate;
-                if(emitters) importance.refresh(key.scene, key.staticgeometry, key.materialcontent, ptgistatic != 0);
-                if((stats || distribution) && !importance.bind(emitters)) return unavailable("GI distribution and statistics allocation failed");
-                if(stats)
-                {
-                    glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
-                    const uint zero[STATS_WORDS] = {};
-                    glBufferSubData_(GL_SHADER_STORAGE_BUFFER, 0, sizeof(zero), zero);
-                }
-                gbuffer.bind(0, inputs.color);
-                gbuffer.bind(1, inputs.normal);
-                gbuffer.bind(2, inputs.depth);
-                if(key.basereceiver) base.bind(0, inputs.shadowoffset);
-
-                // Fixed sampling retains the post-target raw preview. Adaptive sampling caps each pixel in the trace.
-                const uint cap = ptgitargetspp ? uint(ptgitargetspp) : 16777216u;
-                const bool progressive = usehistory && !temporal;
-                const uint accumulatedsamples = checkerboard ? paritysamples[parity] : nominalcount;
-                const uint remaining = progressive && accumulatedsamples < cap ? cap - accumulatedsamples : 0;
-                const bool accept = adaptive || !progressive || remaining != 0;
-                const int updatesamples = progressive && !adaptive && accept ? min(ptgisamples, int(remaining)) : ptgisamples;
-                {
-                    const Textures materials(GL_TEXTURE_2D, 0, bindless ? 0 : raytracing::MATERIAL_TEXTURE_UNITS);
-                    const SkyBindings sky(skyactive(), SKY_UNIT, false);
-                    if(emitters && importance.leaves)
-                    {
-                        if(!bindless) raytracing::bindreflectionmaterials();
-                        importance.buildemitters(bindless);
-                    }
-                    const bool atmosphere = distribution && gienvimportance && !ptgivalidate &&
-                                            importance.buildsky(key.atmosphere, key.skyrotation, sky, raw);
-                    const Textures adaptivehistory(GL_TEXTURE_RECTANGLE, ADAPTIVE_UNIT, adaptive ? 2 : 0);
-                    raw.bind();
-                    trace->set();
-                    const GLuint program = trace->program;
-                    bindtransport(program, bindless, ptgistatic != 0, storage);
-                    bindreceiver(key);
-                    LOCALPARAMI(giSize, key.width, key.height);
-                    if(checkerboard) LOCALPARAMI(giParity, parity);
-                    LOCALPARAMI(giSettings, updatesamples, ptgibounces);
-                    if(!adaptive) LOCALPARAMI(giReconstruction, statistics);
-                    LOCALPARAMI(giRoulette, girussianroulette, girussianroulettestart);
-                    if(adaptive)
-                    {
-                        adaptivehistory.bind(0, historyvalid ? history[historyindex].texture : 0);
-                        adaptivehistory.bind(1, historyvalid ? history[historyindex].auxiliary : 0);
-                        // Keep each resampling phase available to both checkerboard parities.
-                        const uint phase = (adaptiveframe++ >> int(checkerboard)) & 31u;
-                        LOCALPARAMI(giAdaptiveTrace, historyvalid, int(cap), int(phase));
-                    }
-                    glUniform1ui_(glGetUniformLocation_(program, "giSampleBase"), comparison ? 0u : nextsample);
-                    if(!comparison) nextsample += uint(updatesamples);
-                    if(comparison) LOCALPARAMI(giProfile, ptgiprofile);
-                    LOCALPARAMI(giEstimator, ptgiestimator);
-                    LOCALPARAMI(giEnvironmentImportance, gienvimportance);
-                    LOCALPARAMI(giAtmosphereDistribution, atmosphere);
-                    if(distribution)
-                        glUniform2ui_(glGetUniformLocation_(program, "giEmitterLayout"),
-                                      emitters && importance.leaves ? importance.uploaded : 0u, importance.leaves);
-                    if(debugtrace)
-                    {
-                        LOCALPARAMI(giDebug, display);
-                        LOCALPARAMI(giDebugBounce, ptgidebugbounce);
-                        LOCALPARAMI(giDebugSource, ptgidebugsource);
-                        LOCALPARAMF(giDebugWorldSize, float(worldsize));
-                        LOCALPARAMI(giValidation, ptgivalidate);
-                    }
-                    if(stats) LOCALPARAMI(giStatsAccumulate, usehistory);
-                    sky.bind(gienvimportance != 0);
-                    if(progressive && accept && profiling::renderprofiler && profiling::recordingframe && !drawtex)
-                    {
-                        lastprofileframe = profiling::recordingframe;
-                        if(!firstprofileframe) firstprofileframe = lastprofileframe;
-                        ++profilesubmitted;
-                    }
-                    const profiling::Pass tracepass = comparison ? profiling::Pass(profiling::GI_PROFILE_FULL + ptgiprofile - 1) :
-                                                     checkerboard ? profiling::GI_PACKED_TRACE :
-                                                     accept ? profiling::GI_TRACE : profiling::GI_PREVIEW_TRACE;
-                    draw(tracepass);
-                }
-
-                GLuint signal = raw.texture;
-                if(accumulate)
-                {
-                    if(stats) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
-                    const int next = historyindex ^ 1;
-                    history[next].bind();
-                    sources.bind(0, raw.texture);
-                    sources.bind(1, historyvalid ? history[historyindex].texture : 0);
-                    accumulate->set();
-                    if(checkerboard) LOCALPARAMI(giParity, parity);
-                    if(temporal)
-                    {
-                        const GLenum outputs[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
-                        glDrawBuffers_(statistics ? 3 : 2, outputs);
-                        sources.bind(2, historyvalid ? history[historyindex].auxiliary : 0);
-                        if(statistics)
-                        {
-                            if(!checkerboard) sources.bind(3, raw.statistics);
-                            sources.bind(4, momentsvalid ? history[historyindex].statistics : 0);
-                        }
-                        LOCALPARAMI(giReconstruction, statistics, historyvalid && momentsvalid, ptgitemporalframes);
-                        if(checkerboard) LOCALPARAMI(giSize, key.width, key.height);
-                        bindreceiver(key);
-                        if(historyvalid) LOCALPARAM(giPreviousProjection, previousprojection);
-                        const bool sameview = historyvalid && !memcmp(previousprojection.a.v, camprojmatrix.a.v, sizeof(matrix4));
-                        LOCALPARAMI(giTemporalSettings, historyvalid, ptgitemporalframes*ptgisamples, sameview, changing);
-                    }
-                    else
-                    {
-                        LOCALPARAMI(giHistoryValid, historyvalid);
-                        LOCALPARAMI(giAcceptSamples, accept);
-                        if(adaptive)
-                        {
-                            sources.bind(2, checkerboard ? raw.statistics : raw.auxiliary);
-                            sources.bind(3, historyvalid ? history[historyindex].auxiliary : 0);
-                            LOCALPARAMF(giAdaptiveMinSamples, float(giadaptiveminsamples));
-                            LOCALPARAMF(giAdaptiveThresholds, giadaptiveabsthreshold, giadaptivethreshold);
-                        }
-                    }
-                    draw(temporal ? profiling::GI_TEMPORAL : (adaptive ? profiling::GI_ADAPTIVE_ACCUMULATE : profiling::GI_ACCUMULATE));
-                    if(temporal) previousprojection = camprojmatrix;
-                    historyindex = next;
-                    historyvalid = true;
-                    momentsvalid = temporal && statistics;
-                    if(temporal) nominalcount = min(nominalcount + uint(ptgisamples), uint(ptgitemporalframes*ptgisamples));
-                    else if(accept)
-                    {
-                        const uint accepted = min(remaining, uint(updatesamples));
-                        if(checkerboard)
-                        {
-                            paritysamples[parity] += accepted;
-                            nominalcount = min(paritysamples[0], paritysamples[1]);
-                        }
-                        else nominalcount += accepted;
-                    }
-                    signal = history[next].texture;
-                }
-                else nominalcount = uint(updatesamples);
-
-                const GLuint sampled = signal;
-                if(checker)
-                {
-                    if(stats && accumulate) glMemoryBarrier_(GL_SHADER_STORAGE_BARRIER_BIT);
-                    (checkerboarddebug ? upsampled : resolved).bind();
-                    if(!checkerboarddebug)
-                    {
-                        const GLenum outputs[] = { GL_COLOR_ATTACHMENT0, GL_NONE, GL_COLOR_ATTACHMENT2 };
-                        glDrawBuffers_(!usehistory && statistics ? 3 : 1, outputs);
-                    }
-                    checker->set();
-                    sources.bind(0, raw.texture);
-                    sources.bind(1, raw.auxiliary);
-                    sources.bind(2, usehistory ? sampled : 0);
-                    sources.bind(3, complementary ? previousraw.texture : 0);
-                    sources.bind(4, complementary ? previousraw.auxiliary : 0);
-                    sources.bind(5, temporal ? history[historyindex].auxiliary : 0);
-                    bindreceiver(key);
-                    LOCALPARAMI(physicalLightingSize, key.width, key.height);
-                    LOCALPARAMI(physicalCheckerboard, parity, complementary, 0, display);
-                    LOCALPARAMI(giCheckerboardResolve, temporal ? 2 : int(usehistory), !usehistory && statistics,
-                                temporal ? hadhistory : checkerboardvalid);
-                    LOCALPARAMF(physicalCheckerboardFar, float(farplane));
-                    LOCALPARAM(giCurrentWorld, linearworldmatrix);
-                    if(temporal) LOCALPARAM(giCurrentView, cammatrix);
-                    if(complementary)
-                    {
-                        LOCALPARAM(giPreviousWorld, checkerboardworld);
-                        LOCALPARAM(physicalPreviousProjection, checkerboardprojection);
-                        LOCALPARAMI(physicalCheckerboardStationary,
-                                    !memcmp(checkerboardprojection.a.v, camprojmatrix.a.v, sizeof(matrix4)));
-                    }
-                    draw(profiling::GI_CHECKERBOARD_RECONSTRUCT);
-                    signal = checkerboarddebug ? upsampled.texture : resolved.texture;
-                }
-                const GLuint guide = temporal ? history[historyindex].statistics : batchguide.statistics;
-                if(filter || estimate)
-                {
-                    const int iterations = display >= 35 && display <= 40 ? display - 34 : gispatialiterations;
-                    signal = denoise(signal, guide, key, inputs, gtarget, estimate, filter, iterations, spatialguided);
-                }
-                if(display == 2) signal = raw.texture;
-                else if(pathdebug) signal = diagnostic.texture;
-                else if(count)
-                {
-                    diagnostic.bind();
-                    sources.bind(0, checkerboard && usehistory ? sampled : signal);
-                    count->set();
-                    if(adaptivedebug)
-                    {
-                        sources.bind(1, adaptive ? history[historyindex].auxiliary : 0);
-                        LOCALPARAMI(giDebug, display);
-                        LOCALPARAMI(giAdaptiveAvailable, adaptive);
-                    }
-                    screenquad();
-                    signal = diagnostic.texture;
-                }
-                else if(moments)
-                {
-                    diagnostic.bind();
-                    sources.bind(0, guide);
-                    sources.bind(1, estimate ? variance.texture : 0);
-                    moments->set();
-                    LOCALPARAMI(giMomentDebug, display, statistics && (display != 31 || estimate));
-                    screenquad();
-                    signal = diagnostic.texture;
-                }
-                if(upsample)
-                {
-                    upsampled.bind();
-                    sources.bind(0, signal);
-                    upsample->set();
-                    draw(profiling::GI_UPSAMPLE);
-                    signal = upsampled.texture;
-                }
-                if(compose)
-                {
-                    const Textures materials(GL_TEXTURE_2D, 0, bindless ? 0 : raytracing::MATERIAL_TEXTURE_UNITS);
-                    const Textures incident(GL_TEXTURE_RECTANGLE, INCIDENT_UNIT, 1);
-                    const SkyBindings sky(skyactive(), SKY_UNIT, false);
-                    composed.bind();
-                    incident.bind(0, signal);
-                    compose->set();
-                    const GLuint program = compose->program;
-                    bindtransport(program, bindless, ptgistatic != 0, storage);
-                    bindreceiver(key);
-                    LOCALPARAMI(giFallbackDepth, ptgivalidate ? 0 : ptgibounces);
-                    LOCALPARAMI(giRoulette, girussianroulette, girussianroulettestart);
-                    LOCALPARAMI(giEstimator, ptgiestimator);
-                    LOCALPARAMI(giEnvironmentImportance, gienvimportance);
-                    LOCALPARAMI(giAtmosphereDistribution, 0);
-                    glUniform1ui_(glGetUniformLocation_(program, "giFallbackSample"), nextsample);
-                    LOCALPARAMF(giIntensity, ptgiintensity);
-                    sky.bind(gienvimportance != 0);
-                    draw(profiling::GI_COMPOSE);
-                    signal = composed.texture;
-                }
-
-                setstatus(temporal ? (bindless ? "active (bindless, temporal)" : "active (single material batch, temporal)") :
-                                     (bindless ? "active (bindless)" : "active (single material batch)"));
-                statssubmitted = stats;
-                checkerboardvalid = checkerboard && !usehistory;
-                if(checkerboardvalid)
-                {
-                    checkerboardworld = linearworldmatrix;
-                    checkerboardprojection = camprojmatrix;
-                }
-                if(checkerboard) ++checkerboardframe;
-                lasttrace = traceindex;
-                lastparity = parity;
-                previous = key;
-                resultvalid = true;
-                diagnosticvalid = pathdebug || count || moments;
-                adaptivevalid = adaptive;
-                return { signal, display };
-            }
-
-            ICOMMAND(ptgireport, "", (),
-            {
-                const Target &raw = traces[lasttrace];
-                const uint64_t bytes = traces[0].bytes() + traces[1].bytes() + resolved.bytes() +
-                                       history[0].bytes() + history[1].bytes() + diagnostic.bytes() + upsampled.bytes() +
-                                       composed.bytes() + variance.bytes() + importance.capacity + importance.skybuild.bytes() +
-                                       (spatial.fbo[0] ? uint64_t(spatialwidth)*spatialheight*(spatialguided ? 40 : 32) : 0);
-                const char *reportstatus = !ptgi ? "disabled" : !raytracedlighting ? "requires raytracedlighting 1" :
-                                           !physical() ? "waiting for Physical lighting in the main view" : status;
-                conoutf("PTGI %s, logical %d x %d, trace %d x %d, depth limit %d, nominal spp %u, %" PRIu64 " bytes",
-                        reportstatus, resultvalid ? previous.width : 0, resultvalid ? previous.height : 0,
-                        raw.width, raw.height, ptgibounces, nominalcount, bytes);
-                if(resultvalid && previous.checkerboard) conoutf("PTGI checkerboard parity %d", lastparity);
-                conoutf("PTGI last reset #%u: %s", resetcount, lastreset);
-                if(adaptivevalid)
-                    conoutf("PTGI adaptive sampling active, %" PRIu64 " bytes for progressive moments",
-                            16*(2*uint64_t(previous.width)*previous.height + uint64_t(raw.width)*raw.height));
-                if(profilesubmitted)
-                    conoutf("PTGI progressive GPU time: trace %.3f ms (%u/%u resolved), accumulation %.3f ms (%u/%u resolved)",
-                            traceprofilemillis, traceprofilecompleted, profilesubmitted,
-                            accumulateprofilemillis, accumulateprofilecompleted, profilesubmitted);
-                conoutf("PTGI emissive candidates %u surfaces, %u triangles, %u in active table. GI distribution buffers %" PRIu64 " bytes.",
-                        importance.surfaces, uint(importance.candidates.size()),
-                        giemissiveimportance && importance.leaves ? importance.uploaded : 0u,
-                        uint64_t(importance.capacity + importance.skybuild.bytes()));
-                if(ptgitemporal && !ptgistatic && !ptgivalidate) conoutf("PTGI temporal history limit %d frames", ptgitemporalframes);
-                if(!statssubmitted)
-                {
-                    if(ptgistats) conoutf("PTGI counters are waiting for an instrumented trace or are unavailable on this GPU.");
-                    return;
-                }
-                // Explicit console readback only. Normal rendering never waits for these counters.
-                GLint previousbuffer;
-                glGetIntegerv(GL_COPY_READ_BUFFER_BINDING, &previousbuffer);
-                glMemoryBarrier_(GL_BUFFER_UPDATE_BARRIER_BIT);
-                glBindBuffer_(GL_COPY_READ_BUFFER, importance.buffer);
-                uint counters[STATS_WORDS];
-                glGetBufferSubData_(GL_COPY_READ_BUFFER, 0, sizeof(counters), counters);
-                glBindBuffer_(GL_COPY_READ_BUFFER, previousbuffer);
-                uint64_t work[5];
-                loopi(5) work[i] = (uint64_t(counters[i + 5]) << 32) | counters[i];
-                const uint64_t accumulated = (uint64_t(counters[12]) << 32) | counters[11];
-                const uint64_t eligible = previous.checkerboard ? counters[32] : work[0];
-                conoutf("PTGI eligible %" PRIu64 ", paths %" PRIu64 ", ClosestHit %" PRIu64 ", AnyHit %" PRIu64
-                        ", mean path length %.2f (max %u), mean eligible spp %.2f",
-                        eligible, work[1], work[2], work[3], double(work[4])/max(uint64_t(1), work[1]), counters[10],
-                        double(accumulated)/max(uint64_t(1), historyvalid ? eligible : uint64_t(counters[30])));
-                const uint64_t roulette = (uint64_t(counters[28]) << 32) | counters[26];
-                const uint64_t depth = (uint64_t(counters[29]) << 32) | counters[27];
-                conoutf("PTGI roulette terminations %" PRIu64 ", depth-limit terminations %" PRIu64
-                        ", active sampling pixels %u, converged pixels %u",
-                        roulette, depth, counters[30], counters[31]);
-                uint64_t sampling[6];
-                loopi(6) sampling[i] = (uint64_t(counters[20 + i]) << 32) | counters[14 + i];
-                loopi(2)
-                {
-                    const uint64_t samples = sampling[3*i];
-                    const uint64_t visible = sampling[3*i + 1];
-                    const uint64_t queries = sampling[3*i + 2];
-                    conoutf("PTGI %s samples %" PRIu64 ", visible %" PRIu64 ", occluded %" PRIu64 ", AnyHit %" PRIu64,
-                            i == 0 ? "environment" : "emissive", samples, visible, queries - visible, queries);
-                }
-                if(ptgitemporal && !ptgistatic && !ptgivalidate)
-                    conoutf("PTGI temporal history reused at %u receivers", counters[13]);
-                if(previous.checkerboard)
-                    conoutf("PTGI checkerboard complementary %u, spatial %u, history rejected %u", counters[33], counters[34], counters[35]);
-            });
-
-            ICOMMAND(ptgipixel, "ii", (int *x, int *y), inspectpixel(*x, *y));
         }
     }
 }

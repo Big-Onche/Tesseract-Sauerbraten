@@ -236,7 +236,7 @@ namespace renderer::lighting::baking
             {
                 if(page == nextpage) return true;
                 const GLuint sky = display == 2 || display == 3 ? displaybakedtexture(SKY_BAKE, nextpage) : 0;
-                const GLuint gi = display == 1 || display == 3 || display == 10 ? bakedtexture(INDIRECT_BAKE, nextpage) : 0;
+                const GLuint gi = display == 1 || display == 3 || display == 10 ? displaybakedtexture(INDIRECT_BAKE, nextpage, true) : 0;
                 if(!sky && !gi && !diagnostic && !collect) return false;
                 if(streaming) flushpage();
                 const bool synthetic = diagnostic != 0 && diagnostic != 6 && diagnostic != 8 && diagnostic != 13 &&
@@ -247,13 +247,10 @@ namespace renderer::lighting::baking
                 glBindTexture(GL_TEXTURE_2D, gi);
                 if(fillmissing)
                 {
-                    const GLuint rawsky = sky ? bakedtexture(SKY_BAKE, nextpage) : 0;
-                    const GLuint rawgi = gi ? bakedtexture(INDIRECT_BAKE, nextpage) : 0;
+                    const GLuint rawsky = sky ? displaybakedtexture(SKY_BAKE, nextpage, true) : 0;
                     glActiveTexture_(GL_TEXTURE6);
                     glBindTexture(GL_TEXTURE_2D, rawsky != sky ? rawsky : 0);
-                    glActiveTexture_(GL_TEXTURE7);
-                    glBindTexture(GL_TEXTURE_2D, rawgi != gi ? rawgi : 0);
-                    LOCALPARAMI(bakeRawAvailable, rawsky != sky && rawsky != 0, rawgi != gi && rawgi != 0);
+                    LOCALPARAMI(bakeRawAvailable, rawsky != sky && rawsky != 0, 0);
                 }
                 if(diagnostic == coverageview)
                 {
@@ -781,7 +778,7 @@ namespace renderer::lighting::baking
         if(drawtex) return 0;
         if(const int debugmode = lightmapbakesignaldebugmode()) return debugmode;
         return lightmapvisibilityactive() || lightmapautomaticdisplay() || probes::active() ||
-               (!probes::fallbackenabled() && lightmapbakepreviewactive()) ? 3 : 0;
+               lightmapbakepreviewactive() ? 3 : 0;
     }
 
     GLuint renderlightmapbakesignal(const OpaqueInputs &inputs, bool multisampled, int display)
@@ -796,8 +793,8 @@ namespace renderer::lighting::baking
         if(!depth || (layout.charts.empty() && (!coverage || layout.triangles.empty()))) return 0;
         bool available = lightmapsignaldebug != 0 || collect;
         for(uint i = 0; i < layout.pages.size() && !available; ++i)
-            available = ((display == 2 || display == 3) && bakedtexture(SKY_BAKE, i)) ||
-                        (display != 2 && bakedtexture(INDIRECT_BAKE, i));
+            available = ((display == 2 || display == 3) && displaybakedtexture(SKY_BAKE, i)) ||
+                        (display != 2 && displaybakedtexture(INDIRECT_BAKE, i, true));
         if(!available) return 0;
 
         const bool debug = visibilitydebug || lightmapbakesignaldebugmode() != 0;

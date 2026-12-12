@@ -1152,6 +1152,14 @@ bool useradiancehints()
            !getdirectionallightcolor().iszero() && csmshadowmap && gi && giscale && gidist;
 }
 
+int getradiancehinttextures(unsigned int *textures)
+{
+    if(!useradiancehints() || !rhfbo) return 0;
+    loopi(4) textures[i] = rhtex[i];
+    rh.bindparams();
+    return rhsplits;
+}
+
 void bindvolumetriclighting(int shadowunit, int rhunit, int skyunit, int &csmcount, int &rhcount)
 {
     csmcount = csm.rendered ? csmsplits : 0;

@@ -612,11 +612,6 @@ namespace renderer::lighting::probes
         return frameactive && !drawtex && !(editmode && fullbright);
     }
 
-    bool fallbackenabled()
-    {
-        return giprobes != 0;
-    }
-
     void resavesidecar()
     {
         if(state == COMPLETE) savepending = true;
@@ -632,7 +627,7 @@ namespace renderer::lighting::probes
     void beginview()
     {
         frameactive = false;
-        if(!giprobes || state != COMPLETE || !volume || baking::lightmapprobesource() != source) return;
+        if(!giprobes || state != COMPLETE || !volume || baking::lightmapdisplayprobesource() != source) return;
         Shader *shader = sampleshader(msaasamples != 0);
         if(!shader || shader == nullshader) return;
         GLint combined = 0;
@@ -643,7 +638,7 @@ namespace renderer::lighting::probes
     void update()
     {
         if(state == IDLE || drawtex) return;
-        const uint64_t current = baking::lightmapprobesource();
+        const uint64_t current = state == COMPLETE ? baking::lightmapdisplayprobesource() : baking::lightmapprobesource();
         if(source && source != current)
         {
             releasevolume();
@@ -946,9 +941,11 @@ namespace renderer::lighting::probes
                 (unsigned long long)gpu, (unsigned long long)screen,
                 (unsigned long long)(cells.capacity()*sizeof(Cell) + (positions.capacity() + debugpositions.capacity())*sizeof(Probe)),
                 (unsigned long long)cache);
-        if(physical() && fallbackenabled())
-            conoutf(active() ? "Baked-only lighting active" : baking::lightmapautomaticdisplay() ? "Baked world lighting without model probes" :
-                                                     "Dynamic PTGI fallback selected");
+        if(physical() && giprobes)
+        {
+            const bool worldbaked = baking::lightmapbakepreviewactive() || baking::lightmapautomaticdisplay();
+            conoutf(active() ? "Baked model probes active" : worldbaked ? "Baked world lighting active" : "Legacy ambient lighting selected");
+        }
         std::vector<Probe> result;
         if(readprobes(result))
         {

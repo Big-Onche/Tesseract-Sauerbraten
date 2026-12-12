@@ -11,7 +11,6 @@ namespace renderer::lighting
     {
         void beginview();
         bool active();
-        bool fallbackenabled();
         bool loadsavedprobes();
         void resavesidecar();
         void update();

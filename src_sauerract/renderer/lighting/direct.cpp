@@ -2,6 +2,9 @@
 #include "../profiler.h"
 #include "../raytracing/raytracing.h"
 #include "../renderer.h"
+#include "../shadows/shadows.h"
+#include "../skylight.h"
+#include "deferred.h"
 #include "lighting.h"
 #include "gi/gi.h"
 #include "baking/lightmap.h"
@@ -13,7 +16,7 @@ namespace renderer
     {
         namespace
         {
-            enum { SIGNAL_COUNT = 3, CURRENT_DIRECT_TAIL = 2, AO_UNIT = 27 };
+            enum { SIGNAL_COUNT = 3, CURRENT_DIRECT_TAIL = 2, BAKED_UNIT = 26, AO_UNIT = 27 };
             const GLenum signalattachments[SIGNAL_COUNT] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
             struct SignalBuffers
             {
@@ -179,14 +182,15 @@ namespace renderer
 
                 ScopedSignalTextures(GLenum target, int first, int count, const GLuint *signals) : target(target), first(first), count(count)
                 {
-                    const GLenum binding = target == GL_TEXTURE_RECTANGLE ? GL_TEXTURE_BINDING_RECTANGLE : GL_TEXTURE_BINDING_2D_MULTISAMPLE;
+                    const GLenum binding = target == GL_TEXTURE_3D ? GL_TEXTURE_BINDING_3D :
+                                           target == GL_TEXTURE_RECTANGLE ? GL_TEXTURE_BINDING_RECTANGLE : GL_TEXTURE_BINDING_2D_MULTISAMPLE;
                     loopi(count)
                     {
                         glActiveTexture_(GL_TEXTURE0 + first + i);
                         glGetIntegerv(binding, &textures[i]);
                         glGetIntegeri_v_(GL_SAMPLER_BINDING, first + i, &samplers[i]);
                         glBindSampler_(first + i, 0);
-                        glBindTexture(target, signals[i]);
+                        if(signals) glBindTexture(target, signals[i]);
                     }
                     glActiveTexture_(GL_TEXTURE0);
                 }
@@ -213,7 +217,7 @@ namespace renderer
             void displaysignals(Shader &program, DirectLayout layout, int samplecount, bool temporal, bool statistics,
                                 const TemporalOutput &history, const SpatialOutput &filtered, bool spatialdebug, GLuint reflections,
                                 int scaled, int upscale, bool compact, const GLuint *reconstructed,
-                                const gi::Result &indirect, const vec &aoparams, bool probeinput)
+                                GLuint bakedtexture, int bakemode, const vec &aoparams, bool probeinput, int hints)
             {
                 if(layout.mode == RESOLVE_MASKED_SIGNALS || layout.mode == RESOLVE_PER_SAMPLE_SIGNALS) layout.mode = RESOLVE;
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -243,7 +247,8 @@ namespace renderer
                         loopi(2) if(scaled & (1 << i)) results[i] = reconstructed[i];
                     const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, debug ? 3 : temporal ? 2 : 0, results);
                     program.set();
-                    if(layout.indirect) gi::bindparams(indirect);
+                    if(layout.indirect) LOCALPARAMI(physicalGIState, bakedtexture != 0, bakemode);
+                    LOCALPARAMI(physicalRadianceHintCount, hints);
                     if(layout.indirect == 2) LOCALPARAMI(physicalProbeInput, probeinput);
                     LOCALPARAM(physicalAOParams, aoparams);
                     if(spatialdebug)
@@ -398,7 +403,7 @@ namespace renderer
 
         int compactlightingmask(int scaled, int reconstruction)
         {
-            if(!scaled || (!(scaled & TEMPORAL_SKY) && skyactive()) || (reconstruction & ~scaled)) return 0;
+            if(!scaled || (reconstruction & ~scaled)) return 0;
             // A missing reduced sky estimate can produce a native sky sample in the second target.
             return 1 | (scaled & TEMPORAL_SKY);
         }
@@ -448,7 +453,7 @@ namespace renderer
         {
             const int pass = layout.traceshaderpass();
             defformatstring(name, "physicallighting_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal), pass,
-                            int(layout.bluenoise), layout.indirect == 2 ? "_probes" : layout.indirect ? "_gi" : "");
+                            int(layout.bluenoise), layout.indirect == 2 ? "_probes" : layout.indirect ? "_baked" : "");
             if(Shader *shader = lookupshaderbyname(name)) return shader;
 
             if(glslversion < 430 || !lightstoragesupported() || !glBindBufferRange_ || !glGetIntegeri_v_ || !glGetInteger64i_v_ ||
@@ -462,8 +467,10 @@ namespace renderer
             glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
             const bool fused = layout.capture == REDUCED_COMPOSE;
             const int resolveunits = layout.capture == TEMPORAL_CAPTURE || fused ? 10 : 8;
-            const int textureunits = fused ? 9 + int(layout.bluenoise) + layout.indirect : layout.capture ? resolveunits : 6 + int(layout.bluenoise);
-            const int combinedunits = fused ? (layout.indirect == 2 ? probes::SIGNAL_UNIT : AO_UNIT) + 1 : resolveunits;
+            const bool composes = !layout.capture || fused || (layout.capture == TEMPORAL_CAPTURE && layout.mode == RESOLVE);
+            const int combinedunits = composes ? RADIANCE_HINT_UNIT + RADIANCE_HINT_TEXTURES : resolveunits;
+            const int textureunits = 3 + int(layout.bluenoise) + (composes ? OPAQUE_COMPOSITE_TEXTURES + layout.indirect : 0) +
+                                     int(layout.capture == TEMPORAL_CAPTURE || fused);
             if(hwtexunits < textureunits || units < combinedunits ||
                blocks < 4 || (layout.mode != SINGLE && !hasTMS) ||
                ((layout.mode == MASKED_SAMPLES || layout.mode == RESOLVE_MASKED_SIGNALS) && !glSampleMaski_))
@@ -493,7 +500,7 @@ namespace renderer
         {
             const int indirect = debug ? 0 : layout.indirect;
             defformatstring(name, "physicallighting_compose_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal),
-                            debug, indirect == 2 ? "_probes" : indirect ? "_gi" : "");
+                            debug, indirect == 2 ? "_probes" : indirect ? "_baked" : "");
             const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d 0 %d";
             Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), debug ? 2 + debug : 7, int(indirect));
             if(shader && shader != nullshader) return shader;
@@ -526,12 +533,7 @@ namespace renderer
             const VisibilityBindings visibility(visibilityshader);
             const bool usevisibility = visibility.shader != nullptr;
             if(diagnostic && visibilityshader.shader && !usevisibility) return false;
-            const bool evaluatesky = skyactive() && (!diagnostic || skydebug);
-            if(!evaluatesky)
-            {
-                temporalsignals &= ~TEMPORAL_SKY;
-                scaled &= ~TEMPORAL_SKY;
-            }
+            const bool evaluatesky = skydebug && physicalskysourceactive();
             int checkerboard = 0;
             loopi(2) if((scaled & (1 << i)) && checkerboardshader && packedcapture[i][0].fbo && packedcapture[i][1].fbo)
                 checkerboard |= 1 << i;
@@ -550,7 +552,8 @@ namespace renderer
                 if(inputs.packedstencil) glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, target, 0, 0);
             }
 
-            gi::Result indirect;
+            GLuint bakedtexture = 0;
+            int bakemode = 0;
             GLuint models = 0;
             if(!diagnostic && layout.capture != DEBUG_CAPTURE)
             {
@@ -560,18 +563,29 @@ namespace renderer
                 {
                     const int mode = baking::lightmapsignaldebug || (collect && baking::lightmapvisibilitydebug) || baked == 10 ? -2 : -1;
                     const GLuint texture = baking::renderlightmapbakesignal(inputs, samplecount != 0, baked);
-                    if(!fullbrightview || mode == -2) indirect = { texture, mode };
+                    if(!fullbrightview || mode == -2)
+                    {
+                        bakedtexture = texture;
+                        bakemode = mode;
+                    }
                     if(!fullbrightview && layout.indirect == 2 && baked == 3 && mode == -1)
                         models = probes::rendermultisample(inputs, samplecount);
                 }
-                else if(!baked)
-                {
-                    gi::renderworlddebug(storage);
-                    if(layout.indirect) indirect = gi::render(inputs, samplecount);
-                }
+                gi::renderworlddebug(storage);
             }
             const ScopedSignalTextures probebinding(GL_TEXTURE_2D_MULTISAMPLE, probes::SIGNAL_UNIT, models ? 1 : 0, &models);
-            const ScopedSignalTextures gibinding(GL_TEXTURE_RECTANGLE, gi::SIGNAL_UNIT, indirect.texture ? 1 : 0, &indirect.texture);
+            const ScopedSignalTextures bakedbinding(GL_TEXTURE_RECTANGLE, BAKED_UNIT, bakedtexture ? 1 : 0, &bakedtexture);
+            const bool legacyambient = !diagnostic && layout.capture != DEBUG_CAPTURE && !fullbrightview;
+            GLuint hinttextures[RADIANCE_HINT_TEXTURES];
+            const int hints = legacyambient ? getradiancehinttextures(hinttextures) : 0;
+            const ScopedSignalTextures legacybinding(GL_TEXTURE_3D, LEGACY_SKY_UNIT, legacyambient ? 1 : 0, nullptr);
+            const ScopedSignalTextures hintbinding(GL_TEXTURE_3D, RADIANCE_HINT_UNIT, hints ? RADIANCE_HINT_TEXTURES : 0, hinttextures);
+            if(legacyambient)
+            {
+                skylight::binddeferred(hints != 0, LEGACY_SKY_UNIT);
+                if(hints) setdirectionallightglobals();
+                glActiveTexture_(GL_TEXTURE0);
+            }
             vec aoparams(0, 0, 1);
             const GLuint aotexture = diagnostic ? 0 : ambientocclusiontexture(aoparams);
             const ScopedSignalTextures aobinding(GL_TEXTURE_RECTANGLE, AO_UNIT, aotexture ? 1 : 0, &aotexture);
@@ -637,7 +651,8 @@ namespace renderer
                 {
                     const SamplingBindings sampling(layout.bluenoise ? samplingtexture() : 0, skyunit + 1);
                     program.set();
-                    if(layout.indirect) gi::bindparams(indirect);
+                    if(layout.indirect) LOCALPARAMI(physicalGIState, bakedtexture != 0, bakemode);
+                    LOCALPARAMI(physicalRadianceHintCount, hints);
                     if(layout.indirect == 2) LOCALPARAMI(physicalProbeInput, models != 0);
                     LOCALPARAM(physicalAOParams, aoparams);
                     LOCALPARAMI(physicalLightCounts, fullbrightview ? 0 : storage.staticcount, fullbrightview ? 0 : storage.dynamiccount);
@@ -674,7 +689,7 @@ namespace renderer
                         LOCALPARAM(physicalSceneMin, lo);
                         LOCALPARAM(physicalSceneMax, hi);
                     }
-                    if(!diagnostic || skydebug) sky.bind();
+                    if(skydebug) sky.bind();
                     const auto draw = [&](profiling::Pass measured)
                     {
                         profiling::Scope timer(measured);
@@ -708,7 +723,6 @@ namespace renderer
                                     if(!(checkerboard & TEMPORAL_DIRECT)) probe(1, profiling::PHYSICAL_DIFFUSE_PROBE);
                                     probe(2, profiling::PHYSICAL_SPECULAR_PROBE);
                                 }
-                                if(evaluatesky && !(scaled & TEMPORAL_SKY)) probe(3, profiling::PHYSICAL_SKY_PROBE);
                             }
                         }
                         LOCALPARAMI(physicalTraceProbe, 0);
@@ -772,9 +786,9 @@ namespace renderer
             }
             else if(capture) glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, nativecapture.fbo);
             {
-                const int resolvetextures = scaled ? 2 : 0;
+                const int resolvetextures = scaled ? 1 : 0;
                 const ScopedSignalTextures resolve(GL_TEXTURE_RECTANGLE, skyunit + 3, resolvetextures, reconstructed);
-                const bool currentonly = (scaled & TEMPORAL_DIRECT) && (!evaluatesky || (scaled & TEMPORAL_SKY));
+                const bool currentonly = (scaled & TEMPORAL_DIRECT) != 0;
                 const profiling::Pass nativepass = samplemap ?
                                                     (currentonly ? profiling::PHYSICAL_NATIVE_MATERIAL : profiling::PHYSICAL_NATIVE_MATERIAL_SKY) :
                                                     (checkerboard & TEMPORAL_DIRECT) ?
@@ -814,7 +828,7 @@ namespace renderer
                 else if(!scaled || !lightingresolutiondebug ||
                         !displayresolutiondebug(samplecount, histories, reconstructed, scaled, checkerboard, upscale))
                     displaysignals(*compositor, layout, samplecount, temporal != nullptr, variancedebug, history, filtered, spatialdebug != nullptr,
-                                   reflections, scaled, upscale, compact, reconstructed, indirect, aoparams, models != 0);
+                                   reflections, scaled, upscale, compact, reconstructed, bakedtexture, bakemode, aoparams, models != 0, hints);
             }
             else if(!reducedcompose) invalidatelightinghistory();
             loopi(2) if(checkerboard & (1 << i)) finishcheckerboard(i, lightingframe);

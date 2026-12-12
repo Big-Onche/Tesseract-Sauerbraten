@@ -16,7 +16,7 @@ namespace renderer
 
         static Storage world;
         static int consumers;
-        constexpr int hierarchyconsumers = SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS | LIGHT_VISIBILITY | DIFFUSE_GI | SKY_BAKE | PROBE_BAKE;
+        constexpr int hierarchyconsumers = SURFACE_QUERIES | SURFACE_DEBUG | REFLECTIONS | LIGHT_VISIBILITY | GI_WORLD_DEBUG | SKY_BAKE | PROBE_BAKE;
         static uint revision, staticrevision, requested = 1, submitted;
         static uint geometryrevision, surfacerevision, modelrevision, mapmodelrevision;
         static int editmillis, retrymillis;

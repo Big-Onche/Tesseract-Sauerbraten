@@ -13,7 +13,7 @@ namespace renderer
         void invalidate();
         void invalidate(const ivec &bbmin, const ivec &bbmax);
         void invalidatecubetints();
-        void binddeferred(bool directional);
+        void binddeferred(bool directional, int unit = 12);
         void bindvolumetric(int unit);
         vec ambientcolor();
     }

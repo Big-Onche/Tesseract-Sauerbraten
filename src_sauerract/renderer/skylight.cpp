@@ -494,7 +494,6 @@ namespace renderer
         static void bindtexture(int unit)
         {
             glActiveTexture_(GL_TEXTURE0 + unit);
-            // Physical opaque lighting never binds this texture. Build it on demand for remaining users.
             if(lighting::raytracedlighting || !visibilitytexture) setup();
             glBindTexture(GL_TEXTURE_3D, visibilitytexture);
         }
@@ -515,9 +514,9 @@ namespace renderer
             }
         }
 
-        void binddeferred(bool directional)
+        void binddeferred(bool directional, int unit)
         {
-            bindtexture(12);
+            bindtexture(unit);
             bindocclusionparams();
             vec colors[6];
             vec2 front;

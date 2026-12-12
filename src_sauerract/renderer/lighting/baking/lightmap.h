@@ -150,6 +150,7 @@ namespace renderer
             bool lightmapbakeautomatic(BakeSignal signal);
             bool lightmapbakepreviewactive();
             uint64_t lightmapprobesource();
+            uint64_t lightmapdisplayprobesource();
             bool lightmapprobeinputsready();
             void lightmapbakewaiting(BakeSignal signal, const char *reason);
             void lightmapbakebatch(BakeSignal signal, Shader &trace, bool sparse);

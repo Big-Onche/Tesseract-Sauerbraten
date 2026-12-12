@@ -15,6 +15,8 @@ namespace renderer
     {
         struct GPULight;
         constexpr unsigned int SKY_LIGHT_ID = 2;
+        constexpr int LEGACY_SKY_UNIT = 29, RADIANCE_HINT_UNIT = 30, RADIANCE_HINT_TEXTURES = 4;
+        constexpr int OPAQUE_COMPOSITE_TEXTURES = 3 + RADIANCE_HINT_TEXTURES; // Reflections, AO and legacy sky visibility.
         // Borrowed G-buffer inputs. The renderer binds the shared HDR target and viewport.
         struct OpaqueInputs
         {
@@ -61,7 +63,7 @@ namespace renderer
             bool packednormal;
             SignalCapture capture = NO_CAPTURE;
             bool bluenoise = false;
-            int indirect = 0; // 1 uses the shared GI signal, 2 adds an exact per-sample probe signal.
+            int indirect = 0; // 1 uses baked world lighting, 2 adds an exact per-sample probe signal.
 
             int traceshaderpass() const
             {
@@ -149,13 +151,13 @@ namespace renderer
         bool visibilitydiagnosticsrequested();
         void cleanupvisibility();
         extern int lightingskydebug;
-        bool skyvisibilityrequested();
+        bool skydebugvisibilityrequested();
         bool skytracedebug();
         Shader *loadskydebugshader(const DirectLayout &layout);
         void cleanupsky();
         bool updatesky(bool sunactive, GPULight &light);
         unsigned int skytexture();
-        bool skyactive();
+        bool physicalskysourceactive();
         bool bakeskyactive();
         float gibakeskyintensity();
         unsigned int skyatmosphererevision();

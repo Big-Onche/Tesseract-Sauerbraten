@@ -122,7 +122,7 @@ namespace renderer
             probes::beginview();
             const DirectLayout current = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
                                            gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0,
-                                           probes::active() && samples ? 2 : int(gi::enabled() || baking::lightmapbakesignalmode() != 0) };
+                                           probes::active() && samples ? 2 : int(baking::lightmapbakesignalmode() != 0) };
             if(!requested || !(layout == current))
             {
                 initializationstart = shadercompileprofile ? SDL_GetPerformanceCounter() : 0;
@@ -143,7 +143,7 @@ namespace renderer
             variancedisplay = false;
             temporalsignals = scaledsignals = 0;
             statistics = {};
-            gi::request(directshader != nullptr);
+            gi::requestworlddebug(directshader != nullptr);
             if(!directshader)
             {
                 updatevisibility(false);
@@ -152,16 +152,14 @@ namespace renderer
             }
             bool mappedlocals = false;
             const bool shadows = needsvisibility(mappedlocals);
-            const bool sky = skyvisibilityrequested();
             // Mapped local emitters also use the HMM receiver normal in the visibility permutation.
             const bool hmmvisibility = hmmreceiver && mappedlocals;
-            const bool skydebug = !lightingdebug && !probes::active() && skytracedebug();
+            const bool skydebug = !lightingdebug && skydebugvisibilityrequested() && skytracedebug();
             const bool diagnostics = !lightingdebug && visibilitydiagnosticsrequested();
-            updatevisibility(shadows || sky || hmmvisibility || skydebug || diagnostics);
-            const bool skyvisibility = sky && (raytracing::ready() || raytracing::scenepending());
-            if(shadows || sky || hmmvisibility) visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
+            updatevisibility(shadows || hmmvisibility || skydebug || diagnostics);
+            if(shadows || hmmvisibility) visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
             // Choose the backend before G-buffer and atlas work. Legacy keeps its shadows while RT is queued.
-            if(((shadows || skyvisibility) && !visibilityshader.shader) || visibilityshader.pending)
+            if((shadows && !visibilityshader.shader) || visibilityshader.pending)
             {
                 selectphysical(false);
                 return;
@@ -173,13 +171,12 @@ namespace renderer
 
         static void setupcapture(int direct)
         {
-            const bool sky = skyactive();
-            const int available = editmode && fullbright ? 0 : (TEMPORAL_DIRECT | (sky ? TEMPORAL_SKY : 0));
-            const int scaledrequests = available & ((direct ? TEMPORAL_DIRECT : 0) | (sky ? TEMPORAL_SKY : 0) | scaleddiagnosticrequests());
+            const int available = editmode && fullbright ? 0 : TEMPORAL_DIRECT;
+            const int scaledrequests = available & ((direct ? TEMPORAL_DIRECT : 0) | scaleddiagnosticrequests());
             const int samples = samplecount;
             const int scaled = setupscaledlighting(samples, !lightingdebug && maxdrawbufs >= 3 ? scaledrequests : 0);
             // Delta is evaluated natively unless checkerboard stores it in the reduced signal or a full grid supplies incident records.
-            const int radiance = (sky ? TEMPORAL_SKY : 0) | ((direct & DIRECT_DIFFUSE) ? TEMPORAL_DIRECT : 0) | scaled;
+            const int radiance = ((direct & DIRECT_DIFFUSE) ? TEMPORAL_DIRECT : 0) | scaled;
             const int selected = 1 << lightingtemporalsignal;
             const bool momentssupported = maxdrawbufs >= 5 && hwtexunits >= 13 && !amd_eal_bug;
             const int debugsignal = 1 << lightingspatialsignal;
@@ -307,7 +304,7 @@ namespace renderer
         {
             if(!lightingdebug)
             {
-                if(!probes::active() && lightingskydebug && (!skytracedebug() || !visibilityshader.shader))
+                if(!probes::active() && lightingskydebug && (!diagnosticshader.shader || !diagnosticshader.skydebug))
                 {
                     if(Shader *debug = loadskydebugshader(layout))
                     {

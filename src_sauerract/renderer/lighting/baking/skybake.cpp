@@ -118,9 +118,6 @@ namespace renderer::lighting::baking
         constexpr uint sidecarversion = 1;
         constexpr uint64_t hashseed = 14695981039346656037ull;
         constexpr uint64_t sidecarheadersize = 36, sidecarfootersize = 8;
-        uint restoredlights = 0, restoredsky = 0, restoredatmosphere = 0;
-        bool restoredchecked = false;
-        vec restoredparameters(0);
         string savedmap = "";
         uint savedmapcrc = 0;
 
@@ -149,6 +146,35 @@ namespace renderer::lighting::baking
             }
         };
 
+        uint64_t cachechartkey(const LightmapLayout &layout, uint64_t key)
+        {
+            const auto append = [&](const auto &values) { key = hashbytes(key, &values, sizeof(values)); };
+            for(const auto &chart : layout.charts)
+            {
+                const uint range[] = { chart.page, chart.surface, chart.firsttriangle, chart.triangles };
+                append(range);
+                for(const LightmapRect &rect : { chart.tile, chart.samples, chart.atlas })
+                {
+                    const int rectangle[] = { rect.x, rect.y, rect.w, rect.h };
+                    append(rectangle);
+                }
+            }
+            for(const auto &triangle : layout.triangles)
+            {
+                const uint indices[] = { triangle.texture, triangle.layertexture, triangle.firstchart, triangle.charts };
+                append(indices);
+                for(uint index : triangle.index) append(triangle.array->vdata[index].pos);
+            }
+            return key;
+        }
+
+        uint64_t displaylayoutkey(const LightmapLayout &layout)
+        {
+            const uint sizes[] = { uint(layout.size), uint(layout.padding), uint(layout.pages.size()),
+                                   uint(layout.charts.size()), uint(layout.triangles.size()) };
+            return cachechartkey(layout, hashbytes(hashbytes(hashseed, sizes, sizeof(sizes)), &layout.density, sizeof(layout.density)));
+        }
+
         uint64_t cachelayoutkey(const LightmapLayout &layout)
         {
             uint64_t key = hashseed;
@@ -175,22 +201,7 @@ namespace renderer::lighting::baking
             LightKey lightkey(key);
             writeLightTransfer(lightkey);
             key = lightkey.key;
-            for(const auto &chart : layout.charts)
-            {
-                const uint range[] = { chart.page, chart.surface, chart.firsttriangle, chart.triangles };
-                append(range);
-                for(const LightmapRect &rect : { chart.tile, chart.samples, chart.atlas })
-                {
-                    const int rectangle[] = { rect.x, rect.y, rect.w, rect.h };
-                    append(rectangle);
-                }
-            }
-            for(const auto &triangle : layout.triangles)
-            {
-                const uint indices[] = { triangle.texture, triangle.layertexture, triangle.firstchart, triangle.charts };
-                append(indices);
-                for(uint index : triangle.index) append(triangle.array->vdata[index].pos);
-            }
+            key = cachechartkey(layout, key);
             for(const char *name : { "sauerract/config/default_map_settings.cfg", static_cast<const char *>(cfgname),
                                      static_cast<const char *>(sauerractcfgname) })
             {
@@ -254,6 +265,7 @@ namespace renderer::lighting::baking
             double seconds = 0;
             Uint64 lastsubmit = 0;
             std::vector<Page> pages;
+            std::vector<std::array<GLuint, 2>> previousdisplay;
             VisibleWork visible;
 
             bool indirect() const
@@ -293,7 +305,9 @@ namespace renderer::lighting::baking
             }
 
             void endpoll();
-            void resetpages();
+            void releasepreviousdisplay();
+            void resetpages(bool keepdisplay = false);
+            GLuint displaytexture(uint page, bool raw) const;
             void stop(Run state);
             void start();
             bool environment(const BakeEnvironment &key, bool automatic = false);
@@ -310,7 +324,7 @@ namespace renderer::lighting::baking
             void updateatlas();
         };
         Bake sky = { SKY_BAKE }, gi = { INDIRECT_BAKE };
-        uint64_t publicationrevision = 0, compatibleprobes = 0;
+        uint64_t publicationrevision = 0, compatibleprobes = 0, previousdisplayprobes = 0, retaineddisplaylayout = 0;
 
         Bake &bake(BakeSignal signal)
         {
@@ -571,8 +585,32 @@ namespace renderer::lighting::baking
             readback = 0;
         }
 
-        void Bake::resetpages()
+        void Bake::releasepreviousdisplay()
         {
+            if(previousdisplay.empty()) return;
+            previousdisplayprobes = 0;
+            for(const auto &textures : previousdisplay) glDeleteTextures(GLsizei(textures.size()), textures.data());
+            previousdisplay.clear();
+        }
+
+        void Bake::resetpages(bool keepdisplay)
+        {
+            if(!keepdisplay) releasepreviousdisplay();
+            else if(previousdisplay.empty() && lastpublish && !publicationfailed)
+            {
+                if(!previousdisplayprobes) previousdisplayprobes = lightmapprobesource();
+                previousdisplay.resize(pages.size());
+                for(uint i = 0; i < pages.size(); ++i)
+                {
+                    Page &page = pages[i];
+                    if(!page.published) continue;
+                    GLuint &raw = lightmapbaketexture(signal, i);
+                    const GLuint filtered = !indirect() && probebakedtexture(signal, i) != raw ? page.filtered : 0;
+                    previousdisplay[i] = { raw, filtered };
+                    raw = 0;
+                    if(filtered) page.filtered = 0;
+                }
+            }
             endpoll();
             visible.release();
             compatibleprobes = 0;
@@ -600,7 +638,6 @@ namespace renderer::lighting::baking
             restored = false;
             if(pairedoutput.file) pairedoutput.close(true);
             persistedkey = persistedsource = failedsource = 0;
-            restoredchecked = false;
             currentpage = firsttexel = submittedpages = sweep = 0;
             confirmedsamples = 0;
             sweeptexels = 0;
@@ -627,7 +664,7 @@ namespace renderer::lighting::baking
         {
             bakestate = state;
             lastsubmit = 0;
-            raytracing::require(raytracing::SKY_BAKE, gibakeondemand || sky.bakestate == RUNNING || gi.bakestate == RUNNING);
+            raytracing::require(raytracing::SKY_BAKE, sky.bakestate == RUNNING || gi.bakestate == RUNNING);
         }
 
         bool preparestart(bool enablelighting = false)
@@ -653,8 +690,8 @@ namespace renderer::lighting::baking
         void Bake::start()
         {
             if(visible.stage != VisibleWork::FINISHING) visible.release();
-            compatibleprobes = 0;
-            if(restored) resetpages();
+            if(restored) resetpages(true);
+            else compatibleprobes = 0;
             if(indirect() && bakestate == COMPLETE && adapt()) probe = true;
             if(confirmedexhausted)
             {
@@ -1118,6 +1155,8 @@ namespace renderer::lighting::baking
             if(pending) bytes += completionwords*sizeof(uint);
             if(readback) bytes += completionwords*sizeof(uint);
             if(!indirect() && output.buffer) bytes += size_t(layout.size)*layout.size*8;
+            for(const auto &textures : previousdisplay)
+                bytes += size_t(layout.size)*layout.size*8*((textures[0] != 0) + (textures[1] != 0));
 
             const size_t valid = layout.texels.size();
             const char *states[] = { "idle", "running", "paused", "cancelled", "complete" };
@@ -1273,9 +1312,9 @@ namespace renderer::lighting::baking
         {
             if(haveenvironment && previous.key() != key.key())
             {
-                resetpages();
+                resetpages(true);
                 if(bakestate == COMPLETE) stop(CANCELLED);
-                wait("discarded samples after a change to the bake inputs");
+                wait("restarted sampling after a change to the bake inputs");
             }
             previous = key;
             haveenvironment = true;
@@ -1841,6 +1880,13 @@ namespace renderer::lighting::baking
             publish();
             publishvisible();
             denoise();
+            if(previousdisplay.empty() || bakestate != COMPLETE || swept || !lastpublish || publicationfailed) return;
+            const int iterations = denoiseiterations();
+            if(iterations && !filterfailed && (filterpending || filteriterations != iterations)) return;
+            const LightmapLayout &layout = lightmaplayout();
+            if(pages.size() != layout.pages.size()) return;
+            for(uint i = 0; i < pages.size(); ++i) if(layout.pages[i].valid && !pages[i].published) return;
+            releasepreviousdisplay();
         }
 
         void Bake::denoise()
@@ -2215,17 +2261,20 @@ namespace renderer::lighting::baking
         {
             *savedmap = 0;
             savedmapcrc = 0;
+            retaineddisplaylayout = 0;
         }
         for(Bake *job : { &sky, &gi })
         {
             if(unload) clear(*job);
             else
             {
-                job->resetpages();
+                job->resetpages(true);
                 job->haveenvironment = false;
                 if(job->bakestate == COMPLETE) job->stop(CANCELLED);
             }
         }
+        if(!unload && (!sky.previousdisplay.empty() || !gi.previousdisplay.empty()))
+            retaineddisplaylayout = displaylayoutkey(lightmaplayout());
         releaseplacement();
         if(unload)
         {
@@ -2235,10 +2284,31 @@ namespace renderer::lighting::baking
         }
     }
 
+    bool hasretainedlightmapdisplay()
+    {
+        return retaineddisplaylayout != 0;
+    }
+
+    void checkretainedlightmapdisplay()
+    {
+        if(!retaineddisplaylayout) return;
+        if(retaineddisplaylayout != displaylayoutkey(lightmaplayout()))
+        {
+            sky.releasepreviousdisplay();
+            gi.releasepreviousdisplay();
+        }
+        retaineddisplaylayout = 0;
+    }
+
     bool lightmapbakepreviewactive()
     {
         // Published atlases remain usable after the bake stops scheduling work.
-        return lightmapbakepreview && (sky.lastpublish || gi.lastpublish);
+        const auto available = [](const Bake &job)
+        {
+            return !job.previousdisplay.empty() ||
+                   (job.lastpublish && !job.publicationfailed && (lightmapbakepreview || job.restored || job.bakestate == COMPLETE));
+        };
+        return available(sky) || available(gi);
     }
 
     uint64_t lightmapprobesource()
@@ -2252,6 +2322,11 @@ namespace renderer::lighting::baking
         };
         if(!ready(sky) || !ready(gi)) return 0;
         return (max(sky.publication, gi.publication) << 2) | (uint(gi.filterfailed) << 1) | uint(sky.filterfailed);
+    }
+
+    uint64_t lightmapdisplayprobesource()
+    {
+        return previousdisplayprobes ? previousdisplayprobes : lightmapprobesource();
     }
 
     bool lightmapprobeinputsready()
@@ -2298,9 +2373,20 @@ namespace renderer::lighting::baking
         return bakedtexture(signal, page);
     }
 
-    GLuint displaybakedtexture(BakeSignal signal, uint page)
+    GLuint Bake::displaytexture(uint page, bool raw) const
     {
-        return lightmapbakeraw ? bakedtexture(signal, page) : probebakedtexture(signal, page);
+        if(page < previousdisplay.size())
+        {
+            const auto &textures = previousdisplay[page];
+            return !raw && textures[1] ? textures[1] : textures[0];
+        }
+        if(publicationfailed || page >= pages.size() || !pages[page].published) return 0;
+        return raw ? bakedtexture(signal, page) : probebakedtexture(signal, page);
+    }
+
+    GLuint displaybakedtexture(BakeSignal signal, uint page, bool raw)
+    {
+        return bake(signal).displaytexture(page, raw || lightmapbakeraw);
     }
 
     GLuint bakestatstexture(BakeSignal signal, uint page)
@@ -2460,7 +2546,6 @@ namespace renderer::lighting::baking
         }
         persistedsource = lightmapprobesource();
         persistedkey = hash;
-        restoredchecked = false;
         conoutf("Loaded baked sky and GI lightmaps from %s.", name);
         return true;
     }
@@ -2567,30 +2652,6 @@ namespace renderer::lighting::baking
             if(indirect) lightmapbakewaiting(INDIRECT_BAKE, reason);
             return;
         }
-        if(bake(SKY_BAKE).restored || bake(INDIRECT_BAKE).restored)
-        {
-            uint statics, dynamics;
-            lightstoragerevisions(statics, dynamics);
-            const uint skyrevision = skysourcerevision(), atmosphere = skyatmosphererevision();
-            const vec parameters(gibakeskyintensity(), pbrroughnessscale, pbrspecularscale);
-            if(restoredchecked &&
-               (restoredlights != statics || restoredsky != skyrevision || restoredatmosphere != atmosphere || restoredparameters != parameters))
-            {
-                if(bake(SKY_BAKE).restored) clear(bake(SKY_BAKE));
-                if(bake(INDIRECT_BAKE).restored) clear(bake(INDIRECT_BAKE));
-                probes::cleanup();
-                conoutf("Baked lighting sidecars invalidated after a static lighting change.");
-                return;
-            }
-            restoredlights = statics;
-            restoredsky = skyrevision;
-            restoredatmosphere = atmosphere;
-            restoredparameters = parameters;
-            restoredchecked = true;
-        }
-        if(!tracing && (!bake(SKY_BAKE).restored || !bake(INDIRECT_BAKE).restored) && raytracing::ready() && !raytracing::scenepending())
-            raytracing::preparereflectionmaterials(true);
-
         const LightStorage storage = lightstorage();
         BakeEnvironment key;
         key.geometry = raytracing::staticgeneration();
@@ -2604,8 +2665,12 @@ namespace renderer::lighting::baking
         if(sky && !bake(SKY_BAKE).restored)
         {
             Bake &job = bake(SKY_BAKE);
-            key.materials = raytracing::staticmaterialsignature(true);
-            const bool trace = job.environment(key, autosky);
+            bool trace = false;
+            if(job.bakestate == RUNNING || autosky)
+            {
+                key.materials = raytracing::staticmaterialsignature(true);
+                trace = job.environment(key, autosky);
+            }
             job.updateatlas();
             if(trace)
             {
@@ -2617,14 +2682,18 @@ namespace renderer::lighting::baking
         if(indirect && !bake(INDIRECT_BAKE).restored)
         {
             Bake &job = bake(INDIRECT_BAKE);
-            key.materials = raytracing::staticmaterialsignature(false);
-            uint dynamics;
-            lightstoragerevisions(key.lights, dynamics);
-            key.bounces = gibakebounces;
-            key.roughness = pbrroughnessscale;
-            key.specular = pbrspecularscale;
-            key.intensity = gibakeskyintensity();
-            const bool trace = job.environment(key, autogi);
+            bool trace = false;
+            if(job.bakestate == RUNNING || autogi)
+            {
+                key.materials = raytracing::staticmaterialsignature(false);
+                uint dynamics;
+                lightstoragerevisions(key.lights, dynamics);
+                key.bounces = gibakebounces;
+                key.roughness = pbrroughnessscale;
+                key.specular = pbrspecularscale;
+                key.intensity = gibakeskyintensity();
+                trace = job.environment(key, autogi);
+            }
             job.updateatlas();
             if(trace)
             {
