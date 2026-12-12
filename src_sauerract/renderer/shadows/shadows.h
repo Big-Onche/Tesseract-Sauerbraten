@@ -16,7 +16,6 @@ extern matrix4 shadowmatrix;
 
 extern void clearshadowcache();
 extern void advanceshadowframe();
-extern GLuint shadowatlastex;
 extern GLenum shadowatlastarget;
 extern uint bindreflectioncsm(int shadowunit, int &cascades);
 extern int csmshadowmap, csmsplits;

@@ -134,7 +134,7 @@ struct lightinfo
     }
 };
 
-extern int lightparamcalculations, lightparamreuses;
+extern int localshapes, localattenuation, lightparamcalculations, lightparamreuses;
 void calclightparams(const lightinfo &l, lightshaderparams &p);
 
 inline const lightshaderparams &getlightparams(const lightinfo &l)

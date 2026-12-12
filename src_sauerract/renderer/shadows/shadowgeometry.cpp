@@ -39,7 +39,7 @@ int calcspheresidemask(const vec &p, float radius, float bias)
     return mask;
 }
 
-int calctrisidemask(const vec &p1, const vec &p2, const vec &p3, float bias)
+static int calctrisidemask(const vec &p1, const vec &p2, const vec &p3, float bias)
 {
     // p1, p2, p3 are in the cubemap's local coordinate system
     // bias = border/(size - border)
@@ -467,7 +467,7 @@ int dynamicshadowvas()
     return vis;
 }
 
-int hmmshadowvas()
+static int hmmshadowvas()
 {
     if(!hmmshadowmaps) return 0;
     int vis = 0;
@@ -595,7 +595,6 @@ static void flushshadowmeshdraws(shadowmesh &m, int sides, shadowdrawinfo draws[
 
 static inline void addshadowmeshtri(shadowmesh &m, int sides, shadowdrawinfo draws[6], const vec &v0, const vec &v1, const vec &v2)
 {
-    extern int smcullside;
     vec l0 = vec(v0).sub(shadoworigin);
     vec normal = vec().cross(vec(v1).sub(v0), vec(v2).sub(v0));
     float side = l0.dot(normal), margin = vec(normal).abs().dot(m.movement);

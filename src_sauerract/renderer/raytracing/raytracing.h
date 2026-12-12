@@ -117,19 +117,9 @@ namespace renderer
         const char *reflectionresolutionprofile(ReflectionSurface surface = REFLECTION_OPAQUE, bool details = false);
         const char *reflectionworkprofile();
         const char *reflectionmaterialprofile();
-        void resetreflections();
         void cleanupreflections();
         void cleanupdebug();
         unsigned int candelabluenoisetexture();
-        void cleanupcandelabluenoise();
-        bool queuereflectiontemporal(ReflectionSurface surface, bool debug);
-        bool preparereflectiontemporal(ReflectionSurface surface, int w, int h, bool debug);
-        void resetreflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);
-        void invalidatereflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);
-        unsigned int accumulatereflections(ReflectionSurface surface, unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
-                                           int sampling, bool rough, int debug, bool timed);
-        unsigned long long reflectiontemporalbytes(ReflectionSurface surface);
-        void cleanupreflectiontemporal();
     }
 }
 

@@ -15,7 +15,7 @@ void batchlights();
 void calctilesize();
 void viewlightscissor();
 extern int debuglightscissor;
-extern int lighttilebatch, batchsunlight, lightpassesused, localshapes;
+extern int lighttilebatch, batchsunlight, lightpassesused;
 extern int spotlights, nospeclights, smalphalights;
 
 void renderlights(float bsx1 = -1, float bsy1 = -1, float bsx2 = 1, float bsy2 = 1, const uint *tilemask = NULL,

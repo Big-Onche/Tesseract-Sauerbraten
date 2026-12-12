@@ -640,7 +640,7 @@ engine/main.o engine/octarender.o engine/rendergl.o engine/shader.o engine/world
 engine/rendermodel.o renderer/shadows/shadowgeometry.o: renderer/modelbatches.h renderer/raytracing/raytracing.h
 engine/grass.o engine/octaedit.o engine/octarender.o engine/rendergl.o engine/rendermodel.o engine/rendersky.o engine/world.o \
 renderer/hmm.o renderer/renderlights.o renderer/renderva.o renderer/renderer.o renderer/volumetrics.o \
-renderer/lighting/deferred.o renderer/lighting/lightculling.o renderer/lighting/sun.o renderer/raytracing/tlas.o \
+renderer/lighting/deferred.o renderer/lighting/lightculling.o renderer/lighting/sun.o \
 renderer/shadows/shadowgeometry.o renderer/shadows/shadows.o: renderer/shadows/shadows.h
 renderer/raytracing/reflections.o: renderer/lighting/deferred.h
 renderer/cortao.o renderer/renderlights.o: renderer/cortao.h

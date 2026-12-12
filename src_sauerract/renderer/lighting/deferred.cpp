@@ -285,26 +285,13 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
         glActiveTexture_(GL_TEXTURE16);
         glBindTexture(msaapass ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, shadowoffset);
     }
-    glActiveTexture_(GL_TEXTURE4);
-    glBindTexture(shadowatlastarget, shadowatlastex);
-    if(usesmcomparemode()) setsmcomparemode(); else setsmnoncomparemode();
+    binddeferredshadowatlas();
     if(ao)
     {
         glActiveTexture_(GL_TEXTURE5);
         glBindTexture(GL_TEXTURE_RECTANGLE, cortaoactive ? renderer::cortao::outputtexture() : (aotex[2] ? aotex[2] : aotex[0]));
     }
-    if(useradiancehints()) loopi(4)
-    {
-        glActiveTexture_(GL_TEXTURE6 + i);
-        glBindTexture(GL_TEXTURE_3D, rhtex[i]);
-    }
-    if(smalpha && alphashadow)
-    {
-        glActiveTexture_(GL_TEXTURE10);
-        glBindTexture(GL_TEXTURE_RECTANGLE, renderedcsmstate() > 1 ? (smfilter ? shadowfiltertex : shadowcolortex) : shadowblanktex);
-        glActiveTexture_(GL_TEXTURE11);
-        glBindTexture(GL_TEXTURE_RECTANGLE, smfilter ? shadowfiltertex : shadowcolortex);
-    }
+    binddeferredshadowauxtextures();
     renderer::skylight::binddeferred(renderedcsmstate() != 0);
     renderer::particles::bindshadowmap();
     const GLuint reflections = !drawtex && !transparent ? renderer::raytracing::reflectiontexture() : 0;
@@ -324,8 +311,7 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
 static inline void setlightglobals(bool transparent = false)
 {
     GLOBALPARAMF(pbrparams, renderer::pbrroughnessscale, renderer::pbrspecularscale);
-    GLOBALPARAMF(localpcssadaptive, localpcssadaptive);
-    GLOBALPARAMF(shadowatlasscale, 1.0f/shadowatlaspacker.w, 1.0f/shadowatlaspacker.h);
+    setdeferredshadowglobals();
 
     if(ao)
     {
@@ -369,25 +355,6 @@ static LocalShaderParam lightattenuationparam("lightattenuation");
 static vec4 lightattenuationv[8];
 static LocalShaderParam lightsecondaryparam("lightsecondary");
 static vec4 lightsecondaryv[8];
-
-void calclightparams(const lightinfo &l, lightshaderparams &p)
-{
-    lightshape shape;
-    // Attached spotlights retain their existing cone and filtering.
-    if(localshapes && l.ent >= 0 && !l.spot) shape = entities::getents()[l.ent]->emitter;
-    vec x(1, 0, 0), y(0, 1, 0);
-    if(shape.type >= LIGHT_DISK) shape.axes(x, y);
-    p.emitter = vec4(shape.type, shape.radius/l.radius, shape.width*0.5f/l.radius, shape.height*0.5f/l.radius);
-    p.emitterx = vec4(x, 0);
-    p.emittery = vec4(y, 0);
-    calclocalshadowfilter(l, p);
-    p.attenuation = vec4(l.attenuation.exponent, l.attenuation.mindistance/l.radius, l.attenuation.edge, localattenuation && l.attenuation.enabled);
-    p.position = vec4(l.o, 1).div(l.radius);
-    p.color = vec4(vec(l.color).mul(2*ldrscaleb), l.nospec() ? 0 : 1);
-    p.secondary = vec4(vec(l.secondarycolor).mul(2*ldrscaleb), l.secondaryradius/l.radius);
-    if(l.spot > 0) p.spot = vec4(vec(l.dir).neg(), 1/(1 - cos360(l.spot)));
-    calclocalshadowprojection(l, p);
-}
 
 void renderer::particles::collectlighting(bool forward, bool local)
 {

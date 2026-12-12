@@ -10,10 +10,24 @@
 #include "raytracing/raytracing.h"
 
 extern int volumetric;
+extern int rhrect, smgather;
 extern GlobalShaderParamState *getglobalparam(const char *name);
 
 namespace renderer
 {
+    void setlightingdriverdefaults(bool amd, bool nvidia, bool intel, bool mesa)
+    {
+        if(amd)
+        {
+            if(glversion < 400) rhrect = 1; // Avoid the 3D framebuffer stalls on legacy Catalyst.
+        }
+        else if(!nvidia && intel)
+        {
+            if(mesa) batchsunlight = 0; // Avoid the combined sun batch slowdown on Mesa.
+            else smgather = 1; // Native comparison filtering is slow on the proprietary Intel driver.
+        }
+    }
+
     static SunShadowDemand sunshadowdemand(bool early)
     {
         if(!csmshadowmap || getdirectionallightcolor().iszero()) return SunShadowDemand::None;

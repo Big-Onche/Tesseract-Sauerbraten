@@ -249,6 +249,16 @@ namespace renderer
         void bindreflectionmaterials();
         void bindreflectionbatch(int range, unsigned int batch);
         void releasereflectionmaterials();
+        void resetreflections();
+        void cleanupcandelabluenoise();
+        bool queuereflectiontemporal(ReflectionSurface surface, bool debug);
+        bool preparereflectiontemporal(ReflectionSurface surface, int w, int h, bool debug);
+        void resetreflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);
+        void invalidatereflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);
+        unsigned int accumulatereflections(ReflectionSurface surface, unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
+                                           int sampling, bool rough, int debug, bool timed);
+        unsigned long long reflectiontemporalbytes(ReflectionSurface surface);
+        void cleanupreflectiontemporal();
         unsigned int upscalereflections(unsigned int input, bool rough, int weight, bool timed);
         unsigned int debugreflectioncomposition(unsigned int input, const vec2 &pixeloffset);
         unsigned long long reflectionupscalebytes();

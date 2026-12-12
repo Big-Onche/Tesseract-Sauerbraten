@@ -1,6 +1,5 @@
 #include "../../engine/engine.h"
 #include "internal.h"
-#include "../shadows/shadows.h"
 
 #include <algorithm>
 #include <cmath>
@@ -40,7 +39,7 @@ namespace renderer
 
         bool beginpose(const void *key, const model &m, bool mapmodel)
         {
-            if(!key || !rtanimationtriangles || shadowmapping || drawtex || !trackingmodels() || !m.name) return false;
+            if(!key || !rtanimationtriangles || drawtex || !trackingmodels() || !m.name) return false;
             auto &records = mapmodel ? maptracked : (collecting ? incoming : tracked);
             auto found = records.find(key);
             if(found == records.end()) return false;

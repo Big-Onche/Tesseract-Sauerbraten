@@ -9,6 +9,53 @@
 
 CVAR1R(shadowmapambient, 0x191919);
 
+#define SHADOWATLAS_SIZE 4096
+
+struct PackNode
+{
+    PackNode *child1, *child2;
+    ushort x, y, w, h;
+    int available;
+
+    PackNode(ushort x, ushort y, ushort w, ushort h) : child1(0), child2(0), x(x), y(y), w(w), h(h), available(min(w, h)) {}
+
+    void discardchildren()
+    {
+        DELETEP(child1);
+        DELETEP(child2);
+    }
+
+    void forceempty()
+    {
+        discardchildren();
+        available = 0;
+    }
+
+    void reset()
+    {
+        discardchildren();
+        available = min(w, h);
+    }
+
+    bool resize(int nw, int nh)
+    {
+        if(w == nw && h == nw) return false;
+        discardchildren();
+        w = nw;
+        h = nh;
+        available = min(w, h);
+        return true;
+    }
+
+    ~PackNode()
+    {
+        discardchildren();
+    }
+
+    bool insert(ushort &tx, ushort &ty, ushort tw, ushort th);
+    void reserve(ushort tx, ushort ty, ushort tw, ushort th);
+};
+
 bool PackNode::insert(ushort &tx, ushort &ty, ushort tw, ushort th)
 {
     if((available < tw && available < th) || w < tw || h < th)
@@ -114,7 +161,7 @@ void PackNode::reserve(ushort tx, ushort ty, ushort tw, ushort th)
 #define RH_MAXSPLITS 4
 #define RH_MAXGRID 64
 
-GLuint rhtex[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, rhrb[4] = { 0, 0, 0, 0 }, rhfbo = 0;
+static GLuint rhtex[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }, rhrb[4] = { 0, 0, 0, 0 }, rhfbo = 0;
 uint rhclearmasks[2][RH_MAXSPLITS][(RH_MAXGRID+2+31)/32];
 GLuint rsmdepthtex = 0, rsmcolortex = 0, rsmnormaltex = 0, rsmfbo = 0;
 
@@ -302,7 +349,7 @@ void viewrh()
     }
 }
 
-PackNode shadowatlaspacker(0, 0, SHADOWATLAS_SIZE, SHADOWATLAS_SIZE);
+static PackNode shadowatlaspacker(0, 0, SHADOWATLAS_SIZE, SHADOWATLAS_SIZE);
 
 extern int smminradius;
 
@@ -350,21 +397,70 @@ struct shadowcache : hashtable<shadowcachekey, shadowcacheval>
     }
 };
 
-extern int smcache, smfilter, smgather, smalpha, smalphaprec, alphashadow;
+extern int smcache, smalphaprec;
 
 #define SHADOWCACHE_EVICT 2
 
-GLuint shadowatlastex = 0, shadowatlasfbo = 0;
-GLuint shadowcolortex = 0, shadowblanktex = 0;
-GLuint shadowfiltertex = 0, shadowfilterfbo = 0;
+static GLuint shadowatlastex = 0, shadowatlasfbo = 0;
+static GLuint shadowcolortex = 0, shadowblanktex = 0;
+static GLuint shadowfiltertex = 0, shadowfilterfbo = 0;
+
+static inline void calclocalshadowprojection(const lightinfo &l, lightshaderparams &p)
+{
+    if(l.shadowmap >= 0)
+    {
+        shadowmapinfo &sm = shadowmaps[l.shadowmap];
+        float smnearclip = SQRT3 / l.radius, smfarclip = SQRT3,
+              bias = (smfilter > 2 || shadowatlaspacker.w > SHADOWATLAS_SIZE ? smbias2 : smbias) *
+                     (smcullside ? 1 : -1) * smnearclip * (1024.0f / sm.size);
+        int border = smfilter > 2 ? smborder2 : smborder;
+        if(l.spot > 0)
+        {
+            p.shadow = vec4(
+                -0.5f * sm.size * cotan360(l.spot),
+                (-smnearclip * smfarclip / (smfarclip - smnearclip) - 0.5f*bias),
+                1 / (1 + fabs(l.dir.z)),
+                0.5f + 0.5f * (smfarclip + smnearclip) / (smfarclip - smnearclip));
+        }
+        else
+        {
+            p.shadow = vec4(
+                -0.5f * (sm.size - border),
+                -smnearclip * smfarclip / (smfarclip - smnearclip) - 0.5f*bias,
+                sm.size,
+                0.5f + 0.5f * (smfarclip + smnearclip) / (smfarclip - smnearclip));
+        }
+        p.shadowoffset = vec2(sm.x + 0.5f*sm.size, sm.y + 0.5f*sm.size);
+    }
+}
+
+void calclightparams(const lightinfo &l, lightshaderparams &p)
+{
+    lightshape shape;
+    // Attached spotlights retain their existing cone and filtering.
+    if(localshapes && l.ent >= 0 && !l.spot) shape = entities::getents()[l.ent]->emitter;
+    vec x(1, 0, 0), y(0, 1, 0);
+    if(shape.type >= LIGHT_DISK) shape.axes(x, y);
+    p.emitter = vec4(shape.type, shape.radius/l.radius, shape.width*0.5f/l.radius, shape.height*0.5f/l.radius);
+    p.emitterx = vec4(x, 0);
+    p.emittery = vec4(y, 0);
+    calclocalshadowfilter(l, p);
+    p.attenuation = vec4(l.attenuation.exponent, l.attenuation.mindistance/l.radius, l.attenuation.edge, localattenuation && l.attenuation.enabled);
+    p.position = vec4(l.o, 1).div(l.radius);
+    p.color = vec4(vec(l.color).mul(2*ldrscaleb), l.nospec() ? 0 : 1);
+    p.secondary = vec4(vec(l.secondarycolor).mul(2*ldrscaleb), l.secondaryradius/l.radius);
+    if(l.spot > 0) p.spot = vec4(vec(l.dir).neg(), 1/(1 - cos360(l.spot)));
+    calclocalshadowprojection(l, p);
+}
+
 static GLuint csmpcsssampler = 0;
 static GLuint reflectionshadowsampler = 0;
 GLenum shadowatlastarget = GL_NONE;
-vector<uint> shadowcolorclears, shadowcolorblurs;
-int smalign = 0;
-shadowcache shadowcache;
-bool shadowcachefull = false;
-int evictshadowcache = 0;
+static vector<uint> shadowcolorclears, shadowcolorblurs;
+static int smalign = 0;
+static shadowcache shadowcache;
+static bool shadowcachefull = false;
+static int evictshadowcache = 0;
 Shader *smalphaworldshader = NULL;
 
 void loadsmshaders()
@@ -2405,6 +2501,35 @@ FVARP(localsoftshadowmaxradius, 0, 16, 256);
 VARP(localsoftshadowsamples, 1, 4, 8);
 FVARP(localsoftshadowdist, 0, 256, 16384);
 FVARP(localsoftshadowminpixels, 0, 12, 1024);
+
+void binddeferredshadowatlas()
+{
+    glActiveTexture_(GL_TEXTURE4);
+    glBindTexture(shadowatlastarget, shadowatlastex);
+    if(usesmcomparemode()) setsmcomparemode(); else setsmnoncomparemode();
+}
+
+void binddeferredshadowauxtextures()
+{
+    if(useradiancehints()) loopi(4)
+    {
+        glActiveTexture_(GL_TEXTURE6 + i);
+        glBindTexture(GL_TEXTURE_3D, rhtex[i]);
+    }
+    if(smalpha && alphashadow)
+    {
+        glActiveTexture_(GL_TEXTURE10);
+        glBindTexture(GL_TEXTURE_RECTANGLE, renderedcsmstate() > 1 ? (smfilter ? shadowfiltertex : shadowcolortex) : shadowblanktex);
+        glActiveTexture_(GL_TEXTURE11);
+        glBindTexture(GL_TEXTURE_RECTANGLE, smfilter ? shadowfiltertex : shadowcolortex);
+    }
+}
+
+void setdeferredshadowglobals()
+{
+    GLOBALPARAMF(localpcssadaptive, localpcssadaptive);
+    GLOBALPARAMF(shadowatlasscale, 1.0f/shadowatlaspacker.w, 1.0f/shadowatlaspacker.h);
+}
 
 void binddeferredpcsssampler()
 {

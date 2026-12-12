@@ -7,6 +7,7 @@ namespace renderer
 {
     extern float pbrroughnessscale, pbrspecularscale;
 
+    void setlightingdriverdefaults(bool amd, bool nvidia, bool intel, bool mesa);
     void renderscenedirectshadows();
     void beginframe();
     void setupframe();

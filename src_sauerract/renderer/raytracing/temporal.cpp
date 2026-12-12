@@ -1,5 +1,5 @@
 #include "../../engine/engine.h"
-#include "raytracing.h"
+#include "internal.h"
 #include "../profiler.h"
 #include "../renderer.h"
 

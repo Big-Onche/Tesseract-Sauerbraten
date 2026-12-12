@@ -11,7 +11,6 @@
 #include "../renderer/profiler.h"
 #include "../renderer/raytracing/raytracing.h"
 #include "../renderer/renderer.h"
-#include "../renderer/volumetrics.h"
 
 #include <deque>
 
@@ -1140,7 +1139,8 @@ void gl_checkextensions()
         if(dbgexts) conoutf(CON_INIT, "Using GL_EXT_texture_storage extension.");
     }
 
-    extern int gdepthstencil, gstencil, glineardepth, msaadepthstencil, msaalineardepth, batchsunlight, smgather, rhrect, tqaaresolvegather;
+    extern int gdepthstencil, gstencil, glineardepth, msaadepthstencil, msaalineardepth, tqaaresolvegather;
+    ::renderer::setlightingdriverdefaults(amd, nvidia, intel, mesa);
     if(amd)
     {
         msaalineardepth = glineardepth = 1; // reading back from depth-stencil still buggy on newer cards, and requires stencil for MSAA
@@ -1149,7 +1149,6 @@ void gl_checkextensions()
         if(glversion < 400)
         {
             amd_eal_bug = 1; // explicit_attrib_location broken when used with blend_func_extended on legacy Catalyst
-            rhrect = 1; // bad cpu stalls on Catalyst 13.x when trying to use 3D textures previously bound to FBOs
         }
     }
     else if(nvidia)
@@ -1159,14 +1158,12 @@ void gl_checkextensions()
     {
         if(mesa)
         {
-            batchsunlight = 0; // causes massive slowdown in linux driver
             if(!checkmesaversion(version, 10, 0, 3))
                 mesa_texrectoffset_bug = 1; // mesa i965 driver has buggy textureOffset with texture rectangles
             msaalineardepth = 1; // MSAA depth texture access is buggy and resolves are slow
         }
         else
         {
-            smgather = 1; // native shadow filter is slow
             // causes massive slowdown in windows driver if reading depth-stencil texture
             if(checkdepthtexstencilrb())
             {

@@ -4,7 +4,6 @@
 #include "shadowresources.h"
 
 extern int localpcss;
-extern int localpcssadaptive;
 extern int localpcssquality;
 extern int localpcssblockers;
 extern int localpcsssamples;
@@ -17,7 +16,6 @@ extern float localsoftshadowsoftness;
 extern float localsoftshadowmaxradius;
 extern float localsoftshadowdist;
 extern float localsoftshadowminpixels;
-extern int localshapes;
 
 static inline bool uselocalpcss()
 {
@@ -52,35 +50,6 @@ static inline void calclocalshadowfilter(const lightinfo &l, lightshaderparams &
     p.soft = vec4(mode == LIGHT_SHADOW_SOFT ? softness*softlod : -1,
                           shadow.softradius < 0 ? localsoftshadowmaxradius : shadow.softradius,
                           shadow.softsamples < 0 ? localsoftshadowsamples : shadow.softsamples, 0);
-}
-
-static inline void calclocalshadowprojection(const lightinfo &l, lightshaderparams &p)
-{
-    if(l.shadowmap >= 0)
-    {
-        shadowmapinfo &sm = shadowmaps[l.shadowmap];
-        float smnearclip = SQRT3 / l.radius, smfarclip = SQRT3,
-              bias = (smfilter > 2 || shadowatlaspacker.w > SHADOWATLAS_SIZE ? smbias2 : smbias) *
-                     (smcullside ? 1 : -1) * smnearclip * (1024.0f / sm.size);
-        int border = smfilter > 2 ? smborder2 : smborder;
-        if(l.spot > 0)
-        {
-            p.shadow = vec4(
-                -0.5f * sm.size * cotan360(l.spot),
-                (-smnearclip * smfarclip / (smfarclip - smnearclip) - 0.5f*bias),
-                1 / (1 + fabs(l.dir.z)),
-                0.5f + 0.5f * (smfarclip + smnearclip) / (smfarclip - smnearclip));
-        }
-        else
-        {
-            p.shadow = vec4(
-                -0.5f * (sm.size - border),
-                -smnearclip * smfarclip / (smfarclip - smnearclip) - 0.5f*bias,
-                sm.size,
-                0.5f + 0.5f * (smfarclip + smnearclip) / (smfarclip - smnearclip));
-        }
-        p.shadowoffset = vec2(sm.x + 0.5f*sm.size, sm.y + 0.5f*sm.size);
-    }
 }
 
 #endif

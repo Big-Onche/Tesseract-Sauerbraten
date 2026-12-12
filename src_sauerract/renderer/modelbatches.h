@@ -51,7 +51,7 @@ namespace renderer::modelbatches
 
         using namespace renderer::raytracing;
         const void *key = b.mapentity ? static_cast<const void *>(b.mapentity) : static_cast<const void *>(b.d);
-        const bool capture = !(anim & ANIM_NORENDER) && beginpose(key, *m, b.mapentity != NULL);
+        const bool capture = !shadowmapping && !(anim & ANIM_NORENDER) && beginpose(key, *m, b.mapentity != NULL);
         if(poseonly)
         {
             if(!capture) return;
