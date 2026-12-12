@@ -29,7 +29,7 @@ namespace renderer::lighting::baking
 
     void invalidatelightmaps()
     {
-        if(!layout.size) return;
+        if(!layout.size && !displaylayout.size) return;
         probes::layoutchanged();
         resetlightmapbakes(false);
         cleanuplightmapgeometry();
@@ -56,14 +56,14 @@ namespace renderer::lighting::baking
     {
         if(lightmaps && !layout.size) pending = true;
     });
-    FVARFP(lightmapdensity, 1.0f, 8.0f, 256.0f, invalidatelightmaps());
+    FVARP(lightmapdensity, 1.0f, 8.0f, 256.0f);
     ICOMMAND(lightmaptexelsize, "fN", (float *size, int *numargs),
     {
         if(*numargs && *size != lightmapdensity) setfvar("lightmapdensity", *size);
         floatret(lightmapdensity);
     });
-    VARFP(lightmapatlassize, 64, 512, 2048, invalidatelightmaps());
-    VARFP(lightmappadding, 0, 2, 16, invalidatelightmaps());
+    VARP(lightmapatlassize, 64, 512, 2048);
+    VARP(lightmappadding, 0, 2, 16);
     VARFP(lightmapdebug, 0, 0, 9, cleanuplightmapdebug());
     VARFP(lightmapdebugpage, 0, 0, INT_MAX, cleanuplightmapdebug());
 
@@ -186,6 +186,15 @@ namespace renderer::lighting::baking
 
         void lightmapstats()
         {
+            if(lightmapbakepreviewactive())
+            {
+                const LightmapLayout &active = retainedmapping.atlas.size ? retainedmapping.atlas : layout;
+                conoutf("Displayed bake uses %.3g units per texel, %d x %d atlas pages, and %d texels of padding.",
+                        active.density, active.size, active.size, active.padding);
+            }
+            const int nextsize = min(lightmapatlassize, hwtexsize);
+            conoutf("Next bake uses %.3g units per texel, %d x %d atlas pages, and %d texels of padding.",
+                    lightmapdensity, nextsize, nextsize, max(1, lightmappadding));
             if(!layout.size)
             {
                 conoutf("Lightmap layout unavailable. Use lightmapgenerate in a map.");
@@ -294,11 +303,72 @@ namespace renderer::lighting::baking
         return mapping;
     }
 
+    bool matcheslightmapmapping(const LightmapLayout &layout, const LightmapMapping &mapping)
+    {
+        const LightmapLayout &atlas = mapping.atlas;
+        if(layout.charts.size() != atlas.charts.size() || layout.trianglecharts != atlas.trianglecharts) return false;
+        const auto samerect = [](const LightmapRect &a, const LightmapRect &b)
+        {
+            return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+        };
+        for(size_t i = 0; i < atlas.charts.size(); ++i)
+        {
+            const LightmapChart &a = layout.charts[i], &b = atlas.charts[i];
+            if(a.page != b.page || !samerect(a.tile, b.tile) || !samerect(a.samples, b.samples) || !samerect(a.atlas, b.atlas)) return false;
+        }
+        size_t mapped = 0;
+        for(size_t i = 0; i < layout.triangles.size(); ++i)
+        {
+            const LightmapTriangle &triangle = layout.triangles[i];
+            const LightmapPolygon &projection = layout.projections[i];
+            if(!triangle.charts || projection.count != 3) continue;
+            if(mapped == mapping.triangles.size()) return false;
+            const LightmapMappedTriangle &saved = mapping.triangles[mapped++];
+            int first;
+            if(trianglepositions(triangle, first) != saved.positions || triangle.firstchart != saved.firstchart ||
+               triangle.charts != saved.charts) return false;
+            loopj(3)
+            {
+                const LightmapPoint &point = projection.points[(first + j)%3];
+                if(point.x != saved.projection[j].x || point.y != saved.projection[j].y) return false;
+            }
+        }
+        return mapped == mapping.triangles.size();
+    }
+
     void retainlightmapmapping(LightmapMapping &&mapping, bool remap)
     {
         cleanuplightmapgeometry();
         retainedmapping = std::move(mapping);
         if(remap) remapretainedlightmaps();
+    }
+
+    LightmapLayout buildlightmaplayout(int size, int padding, float density)
+    {
+        LightmapLayout result;
+        result.size = size;
+        result.padding = padding;
+        result.density = density;
+        collectlightmaps(result);
+        projectlightmaps(result);
+        packlightmaps(result);
+        return result;
+    }
+
+    void adoptlightmaplayout(LightmapLayout &&prepared)
+    {
+        cleanuplightmapgeometry();
+        cleanuplightmappages(layout);
+        layout = std::move(prepared);
+        layout.revision = ++revision;
+        pending = false;
+    }
+
+    void applylightmapbakeconfiguration()
+    {
+        if(layout.size && (layout.size != min(lightmapatlassize, hwtexsize) || layout.density != lightmapdensity ||
+                           layout.padding != max(1, lightmappadding)))
+            invalidatelightmaps();
     }
 
     void queuemaplightingload()
@@ -311,28 +381,24 @@ namespace renderer::lighting::baking
         if(mainmenu || !worldroot || hwtexsize < 64) return;
         const bool restore = loadqueued && hassavedlightmaps();
         loadqueued = false;
-        if(!layout.size && !lightmaps && !restore && !retainedmapping.atlas.size && !gibakeondemand && !lightmapvisibilitydebug) return;
-        if(!layout.size || pending)
-        {
-            layout.revision = ++revision;
-            layout.size = min(lightmapatlassize, hwtexsize);
-            // Level-zero bilinear filtering needs a one-texel guard, including the diagonal tap.
-            layout.padding = max(1, lightmappadding);
-            layout.density = lightmapdensity;
-            collectlightmaps(layout);
-            projectlightmaps(layout);
-            packlightmaps(layout);
-            rasterlightmaps(layout);
-            if(retainedmapping.atlas.size) remapretainedlightmaps();
-            pending = false;
-            if(report) lightmapstats();
-            report = false;
-        }
         if(restore)
         {
             if(!loadsavedlightmaps()) conoutf(CON_WARN, "Map lighting sidecar is incompatible or unreadable.");
             else if(!probes::loadsavedprobes()) conoutf(CON_WARN, "No compatible baked probe sidecar for these lightmaps.");
         }
+        const bool retained = retainedmapping.atlas.size != 0;
+        const bool working = report || lightmapvisibilitydebug || lightmapbakerunning(SKY_BAKE) || lightmapbakerunning(INDIRECT_BAKE) ||
+                             (!retained && (lightmaps || gibakeondemand));
+        if((!layout.size || pending) && working)
+        {
+            // Level-zero bilinear filtering needs a one-texel guard, including the diagonal tap.
+            LightmapLayout prepared = buildlightmaplayout(min(lightmapatlassize, hwtexsize), max(1, lightmappadding), lightmapdensity);
+            rasterlightmaps(prepared);
+            adoptlightmaplayout(std::move(prepared));
+            if(report) lightmapstats();
+            report = false;
+        }
+        if(retained && !displaylayout.size) remapretainedlightmaps();
         if(allocation >= 0)
         {
             if(allocatelightmappage(uint(allocation))) lightmapstats();

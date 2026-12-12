@@ -22,7 +22,11 @@ namespace renderer::lighting::baking
         std::vector<LightmapMappedTriangle> triangles;
     };
 
+    LightmapLayout buildlightmaplayout(int size, int padding, float density);
+    void adoptlightmaplayout(LightmapLayout &&layout);
+    void applylightmapbakeconfiguration();
     LightmapMapping capturelightmapmapping(const LightmapLayout &layout);
+    bool matcheslightmapmapping(const LightmapLayout &layout, const LightmapMapping &mapping);
     const LightmapMapping &retainedlightmapmapping();
     void retainlightmapmapping(LightmapMapping &&mapping, bool remap = true);
     void clearretainedlightmapmapping();
