@@ -13,6 +13,7 @@
 
 VARFP(localshapes, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
 VARFP(localattenuation, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
+VARFP(rasteremitterquality, 0, 2, 2, cleardeferredlightshaders());
 FVARFR(locallightscale, 0, 0.25f, 16, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
 VAR(lightpassesused, 1, 0, 0);
 VAR(lightparamcalculations, 1, 0, 0);
@@ -63,6 +64,7 @@ Shader *loaddeferredlightshader(const char *type = NULL, int baked = 0)
     else if(smfilter) common[commonlen++] = smfilter > 2 ? 'E' : (smfilter > 1 ? 'F' : 'f');
     else common[commonlen++] = 'N';
     if(spotlights || forcespotlights) common[commonlen++] = 's';
+    if(rasteremitterquality < 2) common[commonlen++] = rasteremitterquality ? 'K' : 'k';
     if(nospeclights) common[commonlen++] = 'z';
     common[commonlen] = '\0';
 

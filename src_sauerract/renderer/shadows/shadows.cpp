@@ -652,7 +652,7 @@ VARF(smcache, 0, 1, 2, cleanupshadowatlas());
 VARFP(smfilter, 0, 2, 3, { cleardeferredlightshaders(); cleanupshadowatlas(); cleanupvolumetric(); });
 VARFP(smgather, 0, 0, 1, { cleardeferredlightshaders(); cleanupshadowatlas(); cleanupvolumetric(); });
 VAR(smnoshadow, 0, 0, 1);
-VAR(smdynshadow, 0, 1, 1);
+VARP(smdynshadow, 0, 1, 1);
 VARF(smalpha, 0, 2, 2, { cleardeferredlightshaders(); cleanupshadowatlas(); });
 VARFP(smalphaprec, 0, 0, 2, cleanupshadowatlas());
 VAR(lightshadowmeshused, 1, 0, 0);
