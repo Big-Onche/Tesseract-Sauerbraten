@@ -96,6 +96,7 @@ namespace renderer
                 resetphysical();
             }
         });
+        VARFP(lightingrasterparity, 0, 1, 1, invalidatelightinghistory(TEMPORAL_DIRECT));
         // Older configs still issue "lighting 0" or "lighting 1".
         ICOMMAND(lighting, "iN", (int *mode, int *numargs),
         {
@@ -138,7 +139,7 @@ namespace renderer
             const bool separateprobes = probes::active();
             const DirectLayout current = { !samples ? SINGLE : !preserve ? RESOLVE : hasMSS ? PER_SAMPLE : MASKED_SAMPLES,
                                            gdepthformat, usepacknorm(), NO_CAPTURE, glslversion >= 430 && samplingtexture() != 0,
-                                           separateprobes ? 2 : int(baking::lightmapbakesignalmode() != 0) };
+                                           separateprobes ? 2 : int(baking::lightmapbakesignalmode() != 0), lightingrasterparity != 0 };
             if(!requested || !(layout == current))
             {
                 initializationstart = shadercompileprofile ? SDL_GetPerformanceCounter() : 0;

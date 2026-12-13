@@ -453,8 +453,9 @@ namespace renderer
         Shader *loaddirectshader(const DirectLayout &layout)
         {
             const int pass = layout.traceshaderpass();
-            defformatstring(name, "physicallighting_%d_%d_%d_%d_%d%s", layout.mode, layout.depthformat, int(layout.packednormal), pass,
-                            int(layout.bluenoise), layout.indirect == 2 ? "_probes" : layout.indirect ? "_baked" : "");
+            defformatstring(name, "physicallighting_%d_%d_%d_%d_%d%s%s", layout.mode, layout.depthformat, int(layout.packednormal), pass,
+                            int(layout.bluenoise), layout.indirect == 2 ? "_probes" : layout.indirect ? "_baked" : "",
+                            layout.rasterparity ? "_parity" : "");
             if(glslversion < 430 || !lightstoragesupported() || !glBindBufferRange_ || !glGetIntegeri_v_ || !glGetInteger64i_v_ ||
                !glBindSampler_ || !glDrawBuffers_)
             {
@@ -480,9 +481,9 @@ namespace renderer
                 return NULL;
             }
 
-            const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d %d %d";
+            const char *command = "exec sauerract/config/glsl/lighting/common.cfg; physicallightshader %s %d %d 0 0 0 0 0 0 0 0 %d %d %d %d";
             Shader *shader = generateshader(name, command, name, layout.mode, int(layout.packednormal), pass, int(layout.bluenoise),
-                                            int(layout.indirect));
+                                            int(layout.indirect), int(layout.rasterparity));
             if(shader && shader != nullshader) return shader;
             if(!fused) conoutf(CON_WARN, "Physical lighting shader failed to load. Using Legacy lighting.");
             return NULL;
@@ -633,7 +634,7 @@ namespace renderer
                 drawcheckerboard(reconstruction, index, buffer.width, buffer.height, samplecount, visibility.shader,
                                  offsetreceiver, lightingframe, debug);
             };
-            const float sunvisibility = sunactive ? getdirectionallightvisibility() : 1.0f;
+            const float sunvisibility = layout.rasterparity && sunactive ? getdirectionallightvisibility() : 1.0f;
             const auto trace = [&](Shader &program, int stream, profiling::Pass drawpass)
             {
                 const double firstdraw = shadercompileprofile ? beginshaderfirstdraw(program) : 0;
@@ -648,9 +649,12 @@ namespace renderer
                     LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, tracegridbase);
                     if(usevisibility) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
                     LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
-                    LOCALPARAMI(physicalLocalAttenuation, localattenuation);
-                    LOCALPARAMF(physicalLocalLightScale, locallightscale);
-                    LOCALPARAMF(physicalSunVisibility, sunvisibility);
+                    if(layout.rasterparity)
+                    {
+                        LOCALPARAMI(physicalLocalAttenuation, localattenuation);
+                        LOCALPARAMF(physicalLocalLightScale, locallightscale);
+                        LOCALPARAMF(physicalSunVisibility, sunvisibility);
+                    }
                     LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
                     LOCALPARAMI(physicalFullbright, fullbrightview);
                     if(temporal)

@@ -64,6 +64,7 @@ namespace renderer
             SignalCapture capture = NO_CAPTURE;
             bool bluenoise = false;
             int indirect = 0; // 1 uses baked world lighting, 2 adds an exact per-sample probe signal.
+            bool rasterparity = false;
 
             int traceshaderpass() const
             {
@@ -78,7 +79,7 @@ namespace renderer
             bool operator==(const DirectLayout &other) const
             {
                 return mode == other.mode && depthformat == other.depthformat && packednormal == other.packednormal &&
-                       capture == other.capture && bluenoise == other.bluenoise && indirect == other.indirect;
+                       capture == other.capture && bluenoise == other.bluenoise && indirect == other.indirect && rasterparity == other.rasterparity;
             }
         };
 

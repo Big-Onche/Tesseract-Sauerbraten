@@ -2563,7 +2563,7 @@ void renderqueryshadows(SunShadowDemand sunlight)
     }
 }
 
-VARP(localpcss, 0, 1, 1);
+VARFP(localpcss, 0, 1, 1, cleardeferredlightshaders());
 VARP(localpcssadaptive, 0, 1, 1);
 VARP(localpcssquality, 0, 1, 2);
 VARP(localpcssblockers, 1, 6, 32);
@@ -2571,7 +2571,7 @@ VARP(localpcsssamples, 1, 6, 64);
 FVARP(localpcssmaxpenumbra, 0, 16, 128);
 FVARP(localpcssdist, 0, 128, 16384);
 FVARP(localpcssminpixels, 0, 24, 1024);
-VARP(localsoftshadow, 0, 1, 1);
+VARFP(localsoftshadow, 0, 1, 1, cleardeferredlightshaders());
 FVARP(localsoftshadowsoftness, 0, 1, 64);
 FVARP(localsoftshadowmaxradius, 0, 16, 256);
 VARP(localsoftshadowsamples, 1, 4, 8);

@@ -11,7 +11,7 @@
 #include "../skylight.h"
 #include "../volumetrics.h"
 
-VARFP(localshapes, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
+VARFP(localshapes, 0, 1, 1, { cleardeferredlightshaders(); renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT); });
 VARFP(localattenuation, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
 VARFP(rasteremitterquality, 0, 2, 2, cleardeferredlightshaders());
 VARFP(rasteremitterdiffuse, 0, 1, 1, cleardeferredlightshaders());
@@ -71,6 +71,7 @@ Shader *loaddeferredlightshader(const char *type = NULL, int baked = 0)
     common[commonlen] = '\0';
 
     shadow[shadowlen++] = 'p';
+    if(!minimap && localshapes && (localsoftshadow || uselocalpcss())) shadow[shadowlen++] = 'w';
     if(smalpha > 1 && alphashadow > (smalphalights ? 0 : 1)) shadow[shadowlen++] = 'P';
     shadow[shadowlen] = '\0';
 

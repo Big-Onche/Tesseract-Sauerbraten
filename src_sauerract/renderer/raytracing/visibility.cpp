@@ -47,12 +47,14 @@ namespace renderer
                 if(failed & (1u << variant)) return nullptr;
                 const int pass = skydebug || mode || sundebug || localdebug ? 0 : layout.traceshaderpass();
                 const int indirect = (pass == 6 || pass == 9 || (pass == 8 && layout.mode == RESOLVE)) ? layout.indirect : 0;
-                defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d_%d_%d%s%s", layout.mode, layout.depthformat,
+                defformatstring(name, "lightingvisibility_%d_%d_%d_%d_%d_%d_%d_%d_%d%s%s%s", layout.mode, layout.depthformat,
                                 int(layout.packednormal), variant, sundebug, coverageSlots, localdebug, pass, int(layout.bluenoise),
-                                hmmreceiver ? "_hmm" : "", indirect == 2 ? "_probes" : indirect ? "_baked" : "");
-                Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d %d %d %d %d", name, layout.mode,
+                                hmmreceiver ? "_hmm" : "", indirect == 2 ? "_probes" : indirect ? "_baked" : "",
+                                layout.rasterparity ? "_parity" : "");
+                Shader *shader = queueshader(name, pending, "physicallightshader %s %d %d %d %d %d %d %d %d %d %d %d %d %d %d", name, layout.mode,
                                              int(layout.packednormal), flavor, mode <= 2 ? mode : 0, sundebug, int(mode != 0),
-                                             int(hmmreceiver), coverageSlots, localdebug, int(skydebug), pass, int(layout.bluenoise), int(indirect));
+                                             int(hmmreceiver), coverageSlots, localdebug, int(skydebug), pass, int(layout.bluenoise), indirect,
+                                             int(layout.rasterparity));
                 if(!shader && !pending) failed |= 1u << variant;
                 return shader;
             }
