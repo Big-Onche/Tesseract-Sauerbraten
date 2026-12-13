@@ -476,29 +476,35 @@ namespace game
         }
     }
 
+    void renderfirstpersonbody()
+    {
+        if(!firstpersonbody || editmode || isthirdperson()) return;
+        fpsent *d = hudplayer();
+        if(d->state != CS_ALIVE) return;
+
+        int team = teamskins || m_teammode ? (isteam(player1->team, d->team) ? 1 : 2) : 0;
+        physent *view = camera1;
+        physent camera = *view;
+        if(view == d) camera1 = &camera;
+
+        const vec position = d->o;
+        const float pitch = d->pitch;
+        vec forward, side;
+        vecfromyawpitch(d->yaw, 0, 1, 0, forward);
+        vecfromyawpitch(d->yaw, 0, 0, -1, side);
+        d->o.madd(forward, firstpersonbodyforward).madd(side, firstpersonbodyside);
+        d->pitch = firstpersonbodypitch;
+        setfirstpersonmodel(true);
+        renderplayer(d, getplayermodelinfo(d), false, team, 1, false, false, false, MDL_NOBATCH);
+        setfirstpersonmodel(false);
+        d->o = position;
+        d->pitch = pitch;
+        camera1 = view;
+    }
+
     void renderavatar()
     {
-        fpsent *d = hudplayer();
-        renderer::lighting::probes::setavatar(vec(d->o).sub(vec(0, 0, 2)));
-        if(firstpersonbody && !editmode && d->state==CS_ALIVE)
-        {
-            physent camera = *camera1, *view = camera1;
-            if(camera1 == d) camera1 = &camera;
-            vec position = d->o;
-            float pitch = d->pitch;
-            vec forward, side;
-            vecfromyawpitch(d->yaw, 0, 1, 0, forward);
-            vecfromyawpitch(d->yaw, 0, 0, -1, side);
-            d->o.madd(forward, firstpersonbodyforward).madd(side, firstpersonbodyside);
-            d->pitch = firstpersonbodypitch;
-            int team = teamskins || m_teammode ? (isteam(player1->team, d->team) ? 1 : 2) : 0;
-            setfirstpersonmodel(true);
-            renderplayer(d, getplayermodelinfo(d), false, team, 1, false, false, false, MDL_NOBATCH);
-            setfirstpersonmodel(false);
-            d->o = position;
-            d->pitch = pitch;
-            camera1 = view;
-        }
+        renderer::lighting::probes::setavatar(vec(hudplayer()->o).sub(vec(0, 0, 2)));
         drawhudgun();
     }
 

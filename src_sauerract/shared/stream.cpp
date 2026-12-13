@@ -503,7 +503,12 @@ static bool sauerractresource(const char *filename, string &overlay, string &van
     }
     else
     {
-        formatstring(overlay, "sauerract/media/%s", relative);
+        if(!strncmp(relative, "models/", 7))
+        {
+            formatstring(overlay, "sauerract/%s", relative);
+            formatstring(bundled, "sauerract/media/%s", relative);
+        }
+        else formatstring(overlay, "sauerract/media/%s", relative);
         if(!strcmp(relative, "noise/grass_wind.jpg")) copystring(bundled, "sauerract/noise/grass_wind.jpg");
         if(!strcmp(relative, "texture/grass/grass.png") || !strcmp(relative, "texture/remaster/grass/grass.png"))
             copystring(vanilla, "packages/textures/grass_kurt.png");
