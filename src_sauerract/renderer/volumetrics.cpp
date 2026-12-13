@@ -325,7 +325,7 @@ namespace renderer
         FVARFP(voldirectstrength, 0.0f, 2.0f, 32.0f, settingschanged());
         FVARFP(volindirectstrength, 0.0f, 1.0f, 32.0f, settingschanged());
         FVARFP(vollocalstrength, 0.0f, 8.0f, 128.0f, settingschanged());
-        VARFP(volsteps, 4, 8, 128, settingschanged());
+        VARFP(volsteps, 4, 64, 128, settingschanged());
         FVARFP(volmaxdistance, 1.0f, 1536.0f, 65536.0f, settingschanged());
         FVARFP(volheight, -65536.0f, 256.0f, 65536.0f, settingschanged());
         FVARFP(volthickness, 1.0f, 512.0f, 65536.0f, settingschanged());
@@ -336,7 +336,7 @@ namespace renderer
         VARFP(voluniformdensity, 0, 0, 1, settingschanged());
         CVARFR(sunvolcolour, 0, settingschanged());
         FVARFP(volresolutionscale, 0.125f, 0.25f, 1.0f, cleanupvolumetric());
-        VARFP(voltemporal, 0, 1, 1, settingschanged());
+        VARFP(voltemporal, 0, 0, 1, settingschanged());
         VARFP(volspatial, 0, 1, 1, settingschanged());
         // 0 final; 1 filtered volume; 2 raw scattering; 3 transmittance;
         // 4 density; 5 sun visibility; 6 CSM cascade; 7 temporal rejection.

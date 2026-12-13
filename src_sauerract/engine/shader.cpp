@@ -52,6 +52,7 @@ void loadshaders()
 {
     standardshaders = true;
     renderer::particles::initshadowglobals();
+    updateenvmapreflections();
     execfile("sauerract/config/glsl.cfg");
     standardshaders = false;
 

@@ -436,6 +436,9 @@ extern void rendereditmaterials();
 extern void renderminimapmaterials();
 extern int visiblematerial(const cube &c, int orient, const ivec &co, int size, ushort matmask = MATF_VOLUME);
 
+extern int reflections, envmapreflections;
+extern void updateenvmapreflections();
+
 // water
 extern int vertwater, waterreflect, caustics;
 extern float watersx1, watersy1, watersx2, watersy2;

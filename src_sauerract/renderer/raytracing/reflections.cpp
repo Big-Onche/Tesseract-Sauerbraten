@@ -14,6 +14,23 @@ extern float hdrgamma;
 #define GL_MAP_COHERENT_BIT 0x0080
 #endif
 
+VARFP(reflections, 0, 1, 1,
+{
+    updateenvmapreflections();
+    if(!reflections)
+    {
+        renderer::raytracing::cleanupreflections();
+        renderer::raytracing::require(renderer::raytracing::REFLECTIONS, false);
+    }
+    cleardeferredlightshaders();
+});
+VARFP(envmapreflections, 0, 1, 1, updateenvmapreflections());
+
+void updateenvmapreflections()
+{
+    GLOBALPARAMF(envmapReflectionEnabled, float(reflections && envmapreflections));
+}
+
 namespace renderer
 {
     namespace raytracing
@@ -536,7 +553,7 @@ namespace renderer
         VARP(rtreflectionunlit, 0, 0, 1);
         VARP(rtreflectionhybrid, 0, 1, 1);
         VARP(rtreflectionfullrt, 0, 0, 1);
-        VARP(rtreflectionrough, 0, 1, 1);
+        VARP(rtreflectionrough, 0, 0, 1);
         FVARFP(rtreflectionresolution, 0.25f, 0.5f, 1.0f,
         {
             for(TraceState &state : states)
@@ -597,7 +614,7 @@ namespace renderer
 
         bool reflectionsupported()
         {
-            if(!rtreflections || !supported() || !hasCompute || !glGenSamplers_ || !glBindSampler_ ||
+            if(!reflections || !rtreflections || !supported() || !hasCompute || !glGenSamplers_ || !glBindSampler_ ||
                !glSamplerParameteri_ || !glDeleteSamplers_) return false;
             if(!checked)
             {

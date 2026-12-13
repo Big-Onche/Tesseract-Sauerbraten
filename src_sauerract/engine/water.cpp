@@ -550,6 +550,7 @@ void renderlava()
 void renderwaterfalls(bool capture, bool hybrid)
 {
     const bool upscale = hybrid && renderer::raytracing::reflectionreceiverupscaled(renderer::raytracing::REFLECTION_WATER);
+    const bool env = reflections && envmapreflections && waterfallenv && !capture && !hybrid;
     loopk(4)
     {
         vector<materialsurface> &surfs = waterfallsurfs[k];
@@ -582,13 +583,13 @@ void renderwaterfalls(bool capture, bool hybrid)
         if(capture) SETSHADER(waterfallrtcapture);
         else if(upscale) SETSHADER(waterfallrtupscale);
         else if(hybrid) SETSHADER(waterfallrt);
-        else if(waterfallenv) SETSHADER(waterfallenv);
+        else if(env) SETSHADER(waterfallenv);
         else SETSHADER(waterfall);
 
         glBindTexture(GL_TEXTURE_2D, tex->id);
         glActiveTexture_(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, wslot.sts.inrange(2) ? (wslot.sts.inrange(3) ? wslot.sts[3].t->id : notexture->id) : (wslot.sts.inrange(1) ? wslot.sts[1].t->id : notexture->id));
-        if(waterfallenv && !capture && !hybrid)
+        if(env)
         {
             glActiveTexture_(GL_TEXTURE3);
             glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(wslot));
@@ -607,6 +608,8 @@ void renderwaterfalls(bool capture, bool hybrid)
 void renderwater(bool capture, bool hybrid)
 {
     const bool upscale = hybrid && renderer::raytracing::reflectionreceiverupscaled(renderer::raytracing::REFLECTION_WATER);
+    const bool ssr = reflections && waterreflect;
+    const bool env = reflections && envmapreflections && waterenvmap;
     loopk(4)
     {
         vector<materialsurface> &surfs = watersurfs[k];
@@ -627,7 +630,7 @@ void renderwater(bool capture, bool hybrid)
         glActiveTexture_(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, wslot.sts.inrange(1) ? wslot.sts[1].t->id : notexture->id);
         if(!capture && caustics && causticscale && causticmillis) setupcaustics(2);
-        if(!capture && !hybrid && waterenvmap && !waterreflect && drawtex != DRAWTEX_MINIMAP)
+        if(!capture && !hybrid && env && drawtex != DRAWTEX_MINIMAP)
         {
             glActiveTexture_(GL_TEXTURE4);
             glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(wslot));
@@ -652,6 +655,7 @@ void renderwater(bool capture, bool hybrid)
             deep ? calcfogdensity(deep) : -1e4f);
         GLOBALPARAMF(waterspec, spec/100.0f);
         GLOBALPARAMF(waterreflect, reflectscale, reflectscale, reflectscale, waterreflectstep);
+        GLOBALPARAMF(waterEnvReflectionEnabled, float(env));
         GLOBALPARAMF(waterrefract, refractcolor.x*refractscale, refractcolor.y*refractscale, refractcolor.z*refractscale, refract*viewh);
 
         #define SETWATERSHADER(which, name) \
@@ -669,16 +673,16 @@ void renderwater(bool capture, bool hybrid)
         {
             if(upscale) SETWATERSHADER(above, waterrtupscalecaustics);
             else if(hybrid) SETWATERSHADER(above, waterrtcaustics);
-            else if(waterreflect) SETWATERSHADER(above, waterreflectcaustics);
-            else if(waterenvmap) SETWATERSHADER(above, waterenvcaustics);
+            else if(ssr) SETWATERSHADER(above, waterreflectcaustics);
+            else if(env) SETWATERSHADER(above, waterenvcaustics);
             else SETWATERSHADER(above, watercaustics);
         }
         else
         {
             if(upscale) SETWATERSHADER(above, waterrtupscale);
             else if(hybrid) SETWATERSHADER(above, waterrt);
-            else if(waterreflect) SETWATERSHADER(above, waterreflect);
-            else if(waterenvmap) SETWATERSHADER(above, waterenv);
+            else if(ssr) SETWATERSHADER(above, waterreflect);
+            else if(env) SETWATERSHADER(above, waterenv);
             else SETWATERSHADER(above, water);
         }
 

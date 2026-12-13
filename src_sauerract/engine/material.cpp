@@ -668,6 +668,7 @@ VARFP(glassenv, 0, 1, 1, preloadglassshaders());
 void renderglass(bool capture, bool hybrid)
 {
     const bool upscale = hybrid && renderer::raytracing::reflectionreceiverupscaled(renderer::raytracing::REFLECTION_GLASS);
+    const bool env = reflections && envmapreflections && glassenv && !capture && !hybrid;
     loopk(4)
     {
         vector<materialsurface> &surfs = glasssurfs[k];
@@ -700,10 +701,10 @@ void renderglass(bool capture, bool hybrid)
         loopv(surfs)
         {
             materialsurface &m = surfs[i];
-            if(!capture && !hybrid && m.envmap != envmap && glassenv)
+            if(env && m.envmap != envmap)
             {
                 xtraverts += gle::end();
-                if(m.envmap != EMID_NONE && glassenv) SETSHADER(glassenv);
+                if(m.envmap != EMID_NONE) SETSHADER(glassenv);
                 else SETSHADER(glass);
                 glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(m.envmap));
                 envmap = m.envmap;
