@@ -14,11 +14,11 @@ namespace renderer
 {
     namespace lighting
     {
-        static_assert(sizeof(GPULight) == 128 && alignof(GPULight) == 16 &&
+        static_assert(sizeof(GPULight) == 112 && alignof(GPULight) == 16 &&
                       offsetof(GPULight, positionRange) == 0 && offsetof(GPULight, directionOuter) == 16 &&
                       offsetof(GPULight, colorIntensity) == 32 && offsetof(GPULight, shapeInner) == 48 &&
                       offsetof(GPULight, orientation) == 64 && offsetof(GPULight, metadata) == 80 &&
-                      offsetof(GPULight, rasterShape) == 96 && offsetof(GPULight, rasterAttenuation) == 112, "Invalid std430 GPULight layout");
+                      offsetof(GPULight, localAttenuation) == 96, "Invalid std430 GPULight layout");
 
         namespace
         {
@@ -151,53 +151,9 @@ namespace renderer
             void writemaplight(LightBuffer &buffer, size_t slot, const extentity &e, uint32_t id, bool moving)
             {
                 const animatedlightstate state = evaluatelight(e, lastmillis);
-                const bool spotlight = mapspot(e);
-                LightType type = spotlight ? SPOT : POINT;
-                if(!spotlight) switch(e.emitter.type)
-                {
-                    case LIGHT_SPHERE: type = SPHERE; break;
-                    case LIGHT_DISK: type = DISK; break;
-                    case LIGHT_RECTANGLE: type = RECTANGLE; break;
-                    case LIGHT_CAPSULE: type = CAPSULE; break;
-                }
-
-                uint32_t properties = legacyflags(authoredlightflags(e));
-                if(moving) properties |= DYNAMIC;
-                if(!(e.flags & EF_NOVIS)) properties |= VISIBLE;
-                const float range = max(float(e.attr1), 0.0f);
-                const vec color = vec(e.attr2, e.attr3, e.attr4).max(0).div(255);
-                const bool point = mappoint(e), area = maparea(e);
-                const float emissionradius = spotlight ? spotemissionradius(e) : point ? pointemissionradius(e) : 0;
-                if(spotlight) properties |= SPOT_RT;
-                if(point) properties |= POINT_RT;
-                if(area || (point && emissionradius > 0)) properties |= AREA_RT;
-                const bool sized = point || spotlight ? emissionradius > 0 : area || (type == CAPSULE && e.emitter.radius > 0);
-                GPULight primary = makelight(id, type, properties | (sized ? 0u : uint32_t(DELTA)), color, state.intensity);
-                setlocalrange(primary, state.o, range);
-                if(range > 0)
-                {
-                    if(!spotlight)
-                        setvalues(primary.rasterShape, vec(e.emitter.type, e.emitter.radius/range, 0.5f*e.emitter.width/range),
-                                  0.5f*e.emitter.height/range);
-                    setvalues(primary.rasterAttenuation, vec(e.attenuation.exponent, e.attenuation.mindistance/range, e.attenuation.edge),
-                              e.attenuation.enabled);
-                }
+                const GPULight primary = makemaplight(e, id, state.o, state.intensity, moving);
+                const float range = primary.positionRange[3];
                 const bool hassecondary = e.secondary.radius > 0;
-                if(hassecondary) primary.metadata[2] |= HAS_SECONDARY;
-                if(range > 0 && state.intensity > 0 && (!color.iszero() || hassecondary) &&
-                   (area || (type != DISK && type != RECTANGLE))) primary.metadata[2] |= ENABLED;
-                if(spotlight) setspotcone(primary, vec(e.attached->o).sub(state.o), e.attached->attr1);
-                if(point || spotlight) primary.shapeInner[0] = emissionradius;
-                else if(area) setareashape(primary, e.emitter);
-                else if(type == CAPSULE)
-                {
-                    const lightshape &shape = e.emitter;
-                    primary.shapeInner[0] = shape.radius;
-                    primary.shapeInner[1] = shape.width;
-                    const quat rotation = quat(vec(0, 0, 1), shape.yaw*RAD).mul(quat(vec(0, 1, 0), shape.pitch*RAD))
-                                                                        .mul(quat(vec(1, 0, 0), shape.roll*RAD));
-                    setvalues(primary.orientation, vec(rotation), rotation.w);
-                }
                 buffer.write(slot, primary);
                 if(hassecondary)
                 {
@@ -337,6 +293,53 @@ namespace renderer
             memcpy(&light.metadata[3], &authored, sizeof(authored));
             light.orientation[3] = 1;
             return light;
+        }
+
+        GPULight makemaplight(const extentity &e, uint32_t id, const vec &position, float intensity, bool moving)
+        {
+            const bool spotlight = mapspot(e);
+            LightType type = spotlight ? SPOT : POINT;
+            if(!spotlight) switch(e.emitter.type)
+            {
+                case LIGHT_SPHERE: type = SPHERE; break;
+                case LIGHT_DISK: type = DISK; break;
+                case LIGHT_RECTANGLE: type = RECTANGLE; break;
+                case LIGHT_CAPSULE: type = CAPSULE; break;
+            }
+
+            uint32_t properties = legacyflags(authoredlightflags(e));
+            if(moving) properties |= DYNAMIC;
+            if(!(e.flags & EF_NOVIS)) properties |= VISIBLE;
+            const float range = max(float(e.attr1), 0.0f);
+            const vec color = vec(e.attr2, e.attr3, e.attr4).max(0).div(255);
+            const bool point = mappoint(e), area = maparea(e);
+            const float emissionradius = spotlight ? spotemissionradius(e) : point ? pointemissionradius(e) : 0;
+            if(spotlight) properties |= SPOT_RT;
+            if(point) properties |= POINT_RT;
+            if(area || (point && emissionradius > 0)) properties |= AREA_RT;
+            const bool sized = point || spotlight ? emissionradius > 0 : area || (type == CAPSULE && e.emitter.radius > 0);
+            GPULight primary = makelight(id, type, properties | (sized ? 0u : uint32_t(DELTA)), color, intensity);
+            setlocalrange(primary, position, range);
+            if(range > 0)
+                setvalues(primary.localAttenuation, vec(e.attenuation.exponent, e.attenuation.mindistance/range, e.attenuation.edge),
+                          e.attenuation.enabled);
+            const bool hassecondary = e.secondary.radius > 0;
+            if(hassecondary) primary.metadata[2] |= HAS_SECONDARY;
+            if(range > 0 && intensity > 0 && (!color.iszero() || hassecondary) &&
+               (area || (type != DISK && type != RECTANGLE))) primary.metadata[2] |= ENABLED;
+            if(spotlight) setspotcone(primary, vec(e.attached->o).sub(position), e.attached->attr1);
+            if(point || spotlight) primary.shapeInner[0] = emissionradius;
+            else if(area) setareashape(primary, e.emitter);
+            else if(type == CAPSULE)
+            {
+                const lightshape &shape = e.emitter;
+                primary.shapeInner[0] = shape.radius;
+                primary.shapeInner[1] = shape.width;
+                const quat rotation = quat(vec(0, 0, 1), shape.yaw*RAD).mul(quat(vec(0, 1, 0), shape.pitch*RAD))
+                                                                    .mul(quat(vec(1, 0, 0), shape.roll*RAD));
+                setvalues(primary.orientation, vec(rotation), rotation.w);
+            }
+            return primary;
         }
 
         bool bakelightstoragesupported()

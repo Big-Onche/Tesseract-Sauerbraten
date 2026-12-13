@@ -5,6 +5,7 @@
 
 extern bvec ambient, sunlight, moonlight;
 extern float ambientscale, sunlightscale, moonlightscale;
+extern float locallightscale;
 extern float sunlightyaw, sunlightpitch, moonlightyaw, moonlightpitch;
 extern vec sunlightdir, moonlightdir;
 extern bool getatmospheremoon(vec &direction, float &halfangle);

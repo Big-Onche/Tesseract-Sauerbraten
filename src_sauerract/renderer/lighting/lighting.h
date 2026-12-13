@@ -219,8 +219,7 @@ namespace renderer
             float shapeInner[4];      // Dimensions, inverse local range squared, inner cone cosine or inverse planar area.
             float orientation[4];     // Local-to-world emitter quaternion (x, y, z, w).
             uint32_t metadata[4];     // Stable ID, type, flags, and authored intensity bits (environment revision for sky).
-            float rasterShape[4];    // Authored shape and dimensions in influence-radius units.
-            float rasterAttenuation[4]; // Authored exponent, normalized core, edge and enable flag.
+            float localAttenuation[4]; // Authored exponent, normalized core, edge and enable flag.
         };
 
         enum { STATIC_LIGHT_BINDING = 0, DYNAMIC_LIGHT_BINDING = 1, LOCAL_LIGHT_GRID_BINDING = 2, LOCAL_LIGHT_TILE_SIZE = 64 };
@@ -246,6 +245,7 @@ namespace renderer
         bool maparea(const extentity &light);
         void setareashape(GPULight &light, const lightshape &shape);
         GPULight makelight(uint32_t id, LightType type, uint32_t flags, const vec &color, float intensity);
+        GPULight makemaplight(const extentity &e, uint32_t id, const vec &position, float intensity, bool moving);
         bool mapsun(GPULight &sun);
         extern float lightingsunangularradius;
         bool mappoint(const extentity &light);

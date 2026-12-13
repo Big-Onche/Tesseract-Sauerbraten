@@ -13,6 +13,7 @@
 
 VARFP(localshapes, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
 VARFP(localattenuation, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
+FVARFR(locallightscale, 0, 0.25f, 16, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
 VAR(lightpassesused, 1, 0, 0);
 VAR(lightparamcalculations, 1, 0, 0);
 VAR(lightparamreuses, 1, 0, 0);
@@ -369,6 +370,11 @@ static LocalShaderParam lightpos("lightpos"), lightcolor("lightcolor"), spotpara
 static vec4 lightposv[8], lightcolorv[8], spotparamsv[8], shadowparamsv[8];
 static vec2 shadowoffsetv[8];
 
+static LocalShaderParam lightshape("lightshape"), lightorientation("lightorientation"), lightdirection("lightdirection"),
+                        lighttransport("lighttransport");
+static vec4 lightshapev[8], lightorientationv[8], lightdirectionv[8];
+static vec lighttransportv[8];
+
 static LocalShaderParam emitterparams("emitterparams"), emitterx("emitterx"), emittery("emittery"), emitterpcss("emitterpcss");
 static vec4 emitterparamsv[8], emitterxv[8], emitteryv[8], emitterpcssv[8];
 static LocalShaderParam shadowshape("shadowshape");
@@ -446,6 +452,15 @@ static inline void setlightparams(int i, const lightinfo &l)
     emittersoftdistancev[i] = p.softdistance;
     lightattenuationv[i] = p.attenuation;
     lightposv[i] = p.position;
+    if(glslversion >= 130)
+    {
+        const renderer::lighting::GPULight &physical = p.physical;
+        lightposv[i] = vec4(l.o, l.radius);
+        lightshapev[i] = vec4(physical.shapeInner);
+        lightorientationv[i] = vec4(physical.orientation);
+        lightdirectionv[i] = vec4(physical.directionOuter);
+        lighttransportv[i] = vec(physical.metadata[1], physical.metadata[2], physical.colorIntensity[3]);
+    }
     lightcolorv[i] = p.color;
     lightsecondaryv[i] = p.secondary;
     if(l.spot > 0) spotparamsv[i] = p.spot;
@@ -465,6 +480,13 @@ static inline void setlightshader(Shader *s, int n, bool baselight, bool shadowm
     LOCALPARAMI(lightcount, n);
     lightpos.setv(lightposv, n);
     lightcolor.setv(lightcolorv, n);
+    if(glslversion >= 130)
+    {
+        lightshape.setv(lightshapev, n);
+        lightorientation.setv(lightorientationv, n);
+        lightdirection.setv(lightdirectionv, n);
+        lighttransport.setv(lighttransportv, n);
+    }
     lightsecondaryparam.setv(lightsecondaryv, n);
     emitterparams.setv(emitterparamsv, n);
     emitterx.setv(emitterxv, n);

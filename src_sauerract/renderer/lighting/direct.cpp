@@ -648,7 +648,8 @@ namespace renderer
                     LOCALPARAMI(physicalLocalGrid, storage.gridwidth, LOCAL_LIGHT_TILE_SIZE, tracegridbase);
                     if(usevisibility) LOCALPARAMI(physicalSunSlot, sunactive ? storage.sunslot : -1);
                     LOCALPARAMF(physicalMaterialScale, pbrroughnessscale, pbrspecularscale);
-                    LOCALPARAMI(physicalRasterOptions, localshapes, localattenuation);
+                    LOCALPARAMI(physicalLocalAttenuation, localattenuation);
+                    LOCALPARAMF(physicalLocalLightScale, locallightscale);
                     LOCALPARAMF(physicalSunVisibility, sunvisibility);
                     LOCALPARAMI(physicalReflections, reflections ? 1 : 0);
                     LOCALPARAMI(physicalFullbright, fullbrightview);

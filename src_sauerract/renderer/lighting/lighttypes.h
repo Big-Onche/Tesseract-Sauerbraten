@@ -2,6 +2,7 @@
 #define SAUERRACT_LIGHTTYPES_H
 
 #include "lights.h"
+#include "lighting.h"
 
 // Raster atlas indices and the receiver-query pointer are filled by the existing shadow and occlusion paths.
 extern int smminradius;
@@ -12,6 +13,7 @@ struct lightshaderparams
     // emitterx.w stores planar sidedness: 1 for front only, -1 for both, 0 for no plane.
     vec4 emitter, emitterx, emittery, shadowshape, pcss, soft, attenuation, position, color, secondary, spot, shadow;
     vec2 distance, softdistance, shadowoffset;
+    renderer::lighting::GPULight physical;
     int shadowmap;
     bool ready;
 
@@ -106,7 +108,9 @@ struct lightinfo
     {
         sx1 = sy1 = sz1 = -1;
         sx2 = sy2 = sz2 = 1;
-        if(spot > 0) calcspotscissor(o, radius, dir, spot, spotx, spoty, sx1, sy1, sx2, sy2, sz1, sz2);
+        const bool aperture = glslversion >= 130 && spot > 0 && ent >= 0 &&
+                              renderer::lighting::spotemissionradius(*entities::getents()[ent]) > 0;
+        if(spot > 0 && !aperture) calcspotscissor(o, radius, dir, spot, spotx, spoty, sx1, sy1, sx2, sy2, sz1, sz2);
         else calcspherescissor(o, radius, sx1, sy1, sx2, sy2, sz1, sz2);
     }
 
