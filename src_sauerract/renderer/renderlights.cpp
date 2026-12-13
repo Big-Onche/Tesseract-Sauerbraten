@@ -988,12 +988,14 @@ void setupgbuffer()
 }
 
 static void cleanupreflectionreceivers();
+static void cleanupmateriallayers();
 
 void cleanupgbuffer()
 {
     renderer::lighting::cleanuptemporal();
     renderer::lighting::cleanupsignals();
     cleanupreflectionreceivers();
+    cleanupmateriallayers();
     renderer::raytracing::cleanupreflections();
     renderer::particles::cleanuptransparency();
     renderer::particles::detail::cleanupdistortion();
@@ -1233,7 +1235,168 @@ void rendervolumetric(bool specialfog)
 FVAR(refractmargin, 0, 0.1f, 1);
 FVAR(refractdepth, 1e-3f, 16, 1e3f);
 
+VARFP(transparentmaterialslayers, 1, 4, 8, cleanupmateriallayers());
 int transparentlayer = 0;
+
+namespace
+{
+    GLuint materialpeelfbo = 0, materialpeelrb = 0, materialpeels[3] = { 0, 0, 0 };
+    GLuint materialbackgroundfbo = 0, materialbackground = 0;
+    int materialbufferw = 0, materialbufferh = 0;
+
+    GLenum materialtarget()
+    {
+        return msaalight ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+    }
+
+    void bindmaterialtexture(int unit, GLuint texture)
+    {
+        glActiveTexture_(GL_TEXTURE0 + unit);
+        if(glBindSampler_) glBindSampler_(unit, 0);
+        glBindTexture(materialtarget(), texture);
+        glActiveTexture_(GL_TEXTURE0);
+    }
+
+    void allocmaterialtexture(GLuint &texture, GLenum format)
+    {
+        const GLenum target = materialtarget();
+        glGenTextures(1, &texture);
+        glBindTexture(target, texture);
+        if(msaalight) glTexImage2DMultisample_(target, msaasamples, format, materialbufferw, materialbufferh, GL_TRUE);
+        else createtexture(texture, materialbufferw, materialbufferh, NULL, 3, 0, format, target);
+        glBindTexture(target, 0);
+    }
+
+    void setupmateriallayers(int layers)
+    {
+        if(materialbufferw != gw || materialbufferh != gh) cleanupmateriallayers();
+        if(materialbackgroundfbo && (layers == 1 || materialpeels[layers - 2])) return;
+
+        materialbufferw = gw;
+        materialbufferh = gh;
+        const GLenum depthformat = ghasstencil > 1 ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24;
+        const GLenum target = materialtarget();
+        if(!materialbackgroundfbo)
+        {
+            static const GLenum formats[] = { GL_RGBA8, GL_R16F, GL_R32F };
+            glGenFramebuffers_(1, &materialbackgroundfbo);
+            glBindFramebuffer_(GL_FRAMEBUFFER, materialbackgroundfbo);
+            allocmaterialtexture(materialbackground, gdepthformat ? formats[gdepthformat - 1] : depthformat);
+            glFramebufferTexture2D_(GL_FRAMEBUFFER, gdepthformat ? GL_COLOR_ATTACHMENT0 : GL_DEPTH_ATTACHMENT, target, materialbackground, 0);
+            if(!gdepthformat)
+            {
+                glDrawBuffer(GL_NONE);
+                glReadBuffer(GL_NONE);
+            }
+            if(glCheckFramebufferStatus_(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) fatal("failed allocating material background depth!");
+        }
+
+        if(layers == 1) return;
+        if(!materialpeelfbo)
+        {
+            glGenFramebuffers_(1, &materialpeelfbo);
+            glGenRenderbuffers_(1, &materialpeelrb);
+            glBindFramebuffer_(GL_FRAMEBUFFER, materialpeelfbo);
+            glBindRenderbuffer_(GL_RENDERBUFFER, materialpeelrb);
+            if(msaalight) glRenderbufferStorageMultisample_(GL_RENDERBUFFER, msaasamples, depthformat, materialbufferw, materialbufferh);
+            else glRenderbufferStorage_(GL_RENDERBUFFER, depthformat, materialbufferw, materialbufferh);
+            glBindRenderbuffer_(GL_RENDERBUFFER, 0);
+            glFramebufferRenderbuffer_(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, materialpeelrb);
+        }
+        loopi(layers - 1) if(!materialpeels[i]) allocmaterialtexture(materialpeels[i], GL_RGBA8);
+
+        glBindFramebuffer_(GL_FRAMEBUFFER, materialpeelfbo);
+        glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, materialpeels[0], 0);
+        if(glCheckFramebufferStatus_(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) fatal("failed allocating material peel buffer!");
+    }
+
+    void copymaterialbackground()
+    {
+        glBindFramebuffer_(GL_READ_FRAMEBUFFER, msaalight ? msfbo : gfbo);
+        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, materialbackgroundfbo);
+        if(gdepthformat) glReadBuffer(GL_COLOR_ATTACHMENT3);
+        glBlitFramebuffer_(0, 0, vieww, viewh, 0, 0, vieww, viewh, gdepthformat ? GL_COLOR_BUFFER_BIT : GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        if(gdepthformat) glReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
+
+    template<class Draw> void drawmaterialsamples(bool perSample, const Draw &draw)
+    {
+        if(!perSample || !msaalight || msaalight == 3)
+        {
+            draw();
+            return;
+        }
+
+        // Without sample shading, select one sample per draw and evaluate the depth plane at its position.
+        glEnable(GL_SAMPLE_MASK);
+        loopi(msaasamples)
+        {
+            glSampleMaski_(0, 1u << i);
+            GLOBALPARAMF(materialsample, float(i), msaapositions[i].x - 0.5f, msaapositions[i].y - 0.5f);
+            draw();
+        }
+        glSampleMaski_(0, ~0u);
+        glDisable(GL_SAMPLE_MASK);
+        GLOBALPARAMF(materialsample, 0, 0, 0);
+    }
+
+    void peelmaterialdepths(int layers, int hasmats, Shader *shader)
+    {
+        glBindFramebuffer_(GL_READ_FRAMEBUFFER, msaalight ? msfbo : gfbo);
+        glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, materialpeelfbo);
+        glDisable(GL_CULL_FACE);
+        if(wireframe && editmode) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+
+        const int x1 = max(int(floor((matrefractsx1*0.5f + 0.5f)*vieww)), 0);
+        const int y1 = max(int(floor((matrefractsy1*0.5f + 0.5f)*viewh)), 0);
+        const int x2 = min(int(ceil((matrefractsx2*0.5f + 0.5f)*vieww)), vieww);
+        const int y2 = min(int(ceil((matrefractsy2*0.5f + 0.5f)*viewh)), viewh);
+
+        const bool dither = glIsEnabled(GL_DITHER);
+        if(dither) glDisable(GL_DITHER);
+
+        // Save the nearest remaining depth at each sample. Compositing a layer then uses the
+        // next nearer peel as its lower bound and the live G-buffer depth as its upper bound.
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(x1, y1, x2 - x1, y2 - y1);
+        glClearColor(1, 1, 1, 1);
+        loopi(layers - 1)
+        {
+            glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, materialtarget(), materialpeels[i], 0);
+            // The cleared depth means no fragment survived at this pixel.
+            glClear(GL_COLOR_BUFFER_BIT);
+            glBlitFramebuffer_(x1, y1, x2, y2, x1, y1, x2, y2, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            bindmaterialtexture(10, i ? materialpeels[i - 1] : 0);
+            GLOBALPARAMF(materialpeeling, i != 0 ? 1.0f : 0.0f);
+            drawmaterialsamples(true, [&]
+            {
+                if(hasmats & VISIBLE_WATER)
+                {
+                    renderwater(false, false, shader);
+                    renderwaterfalls(false, false, shader);
+                }
+                if(hasmats & VISIBLE_GLASS) renderglass(false, false, shader);
+            });
+        }
+        glDisable(GL_SCISSOR_TEST);
+
+        if(dither) glEnable(GL_DITHER);
+        if(wireframe && editmode) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glEnable(GL_CULL_FACE);
+    }
+}
+
+static void cleanupmateriallayers()
+{
+    if(materialpeelfbo) glDeleteFramebuffers_(1, &materialpeelfbo);
+    if(materialpeelrb) glDeleteRenderbuffers_(1, &materialpeelrb);
+    if(materialpeels[0]) glDeleteTextures(3, materialpeels);
+    if(materialbackgroundfbo) glDeleteFramebuffers_(1, &materialbackgroundfbo);
+    if(materialbackground) glDeleteTextures(1, &materialbackground);
+    materialpeelfbo = materialpeelrb = materialbackgroundfbo = materialbackground = 0;
+    materialpeels[0] = materialpeels[1] = materialpeels[2] = 0;
+    materialbufferw = materialbufferh = 0;
+}
 
 namespace
 {
@@ -1333,7 +1496,7 @@ namespace
     {
         using namespace renderer::profiling;
 
-        bool haveframebuffers = false, enabled = false, depthinitialized = false;
+        bool haveframebuffers = false, enabled = false;
         GLint previousdraw = 0, previousread = 0;
         for(int i = REFLECTION_WATER; i < REFLECTION_SURFACES; ++i)
         {
@@ -1367,14 +1530,9 @@ namespace
                 captured = setupreflectionreceiver();
                 if(captured)
                 {
-                    // Glass follows liquids in the main pass. Reuse the captured water depth when available.
-                    // SSR still reads opaque depth directly, before any transparency layer writes to it.
-                    if(!depthinitialized)
-                    {
-                        glBindFramebuffer_(GL_READ_FRAMEBUFFER, msaasamples ? msfbo : gfbo);
-                        glBlitFramebuffer_(0, 0, vieww, viewh, 0, 0, vieww, viewh, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-                        depthinitialized = true;
-                    }
+                    // Capture each material type against opaque depth so either can sit behind the other.
+                    glBindFramebuffer_(GL_READ_FRAMEBUFFER, msaalight ? msfbo : gfbo);
+                    glBlitFramebuffer_(0, 0, vieww, viewh, 0, 0, vieww, viewh, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
                     static const GLuint clearreceiver[4] = { 0, 0, 0, 0 };
                     glClearBufferuiv_(GL_COLOR, 0, clearreceiver);
                     glDisable(GL_CULL_FACE);
@@ -1446,7 +1604,9 @@ void rendertransparent()
 
     renderer::profiling::Timer transtimer("transparent", renderer::profiling::TRANSPARENCY);
 
-    if(hasalphavas&4 || hasmats&4)
+    const int refractive = hasmats & (VISIBLE_WATER | VISIBLE_GLASS);
+    GLOBALPARAMF(refractdepth, 1.0f/refractdepth);
+    if((hasalphavas&4) || (debugrefract && refractive))
     {
         glBindFramebuffer_(GL_FRAMEBUFFER, msaalight ? msrefractfbo : refractfbo);
         glDepthMask(GL_FALSE);
@@ -1467,13 +1627,12 @@ void rendertransparent()
         glClearColor(0, 0, 0, 0);
         glClear(GL_COLOR_BUFFER_BIT);
         if(scissor) glDisable(GL_SCISSOR_TEST);
-        GLOBALPARAMF(refractdepth, 1.0f/refractdepth);
         if(hasalphavas&4)
         {
             SETSHADER(hmmrefractmask);
             renderrefractmask();
         }
-        if(hasmats&4)
+        if(refractive)
         {
             SETSHADER(refractmask);
             rendermaterialmask();
@@ -1482,18 +1641,10 @@ void rendertransparent()
         glDepthMask(GL_TRUE);
     }
 
-    glActiveTexture_(GL_TEXTURE7);
-    if(msaalight) glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msrefracttex);
-    else glBindTexture(GL_TEXTURE_RECTANGLE, refracttex);
-    glActiveTexture_(GL_TEXTURE8);
-    if(msaalight) glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, mshdrtex);
-    else glBindTexture(GL_TEXTURE_RECTANGLE, hdrtex);
-    glActiveTexture_(GL_TEXTURE9);
-    if(msaalight) glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, msdepthtex);
-    else glBindTexture(GL_TEXTURE_RECTANGLE, gdepthtex);
-    glActiveTexture_(GL_TEXTURE0);
-
-    if(ghasstencil) glEnable(GL_STENCIL_TEST);
+    int materiallayers = refractive ? transparentmaterialslayers : 0;
+    Shader *peelshader = materiallayers > 1 ? useshaderbyname("materialpeel") : NULL;
+    if(materiallayers > 1 && (!peelshader || !peelshader->loaded())) materiallayers = 1;
+    if(materiallayers) setupmateriallayers(materiallayers);
 
     matrix4 raymatrix(vec(-0.5f*vieww*projmatrix.a.x, 0, 0.5f*vieww - 0.5f*vieww*projmatrix.c.x),
                       vec(0, -0.5f*viewh*projmatrix.b.y, 0.5f*viewh - 0.5f*viewh*projmatrix.c.y));
@@ -1504,35 +1655,53 @@ void rendertransparent()
     uint tiles[LIGHTTILE_MAXH];
     float allsx1 = 1, allsy1 = 1, allsx2 = -1, allsy2 = -1, sx1, sy1, sx2, sy2;
 
-    loop(layer, 4)
+    enum { LAVA, ALPHA_BACK, MATERIAL, ALPHA_FRONT, MODELS };
+    // Preserve the existing stencil IDs for alpha geometry, lava and models. Bit 3 stays reserved for MSAA edges.
+    static const int materialstencils[] = { 5, 6, 7, 0x15 };
+    if(ghasstencil) glEnable(GL_STENCIL_TEST);
+
+    for(int pass = LAVA, rank = materiallayers - 1; pass <= MODELS; )
     {
+        const int layer = pass;
+        const int materialrank = layer == MATERIAL ? rank-- : -1;
+        if(layer != MATERIAL || rank < 0) ++pass;
+        int stencil;
         switch(layer)
         {
-        case 0:
-            if(!(hasmats&1)) continue;
+        case LAVA:
+            if(!(hasmats & VISIBLE_LAVA)) continue;
+            stencil = 1;
             sx1 = matliquidsx1; sy1 = matliquidsy1; sx2 = matliquidsx2; sy2 = matliquidsy2;
             memcpy(tiles, matliquidtiles, sizeof(tiles));
             break;
-        case 1:
+        case ALPHA_BACK:
             if(!(hasalphavas&1)) continue;
+            stencil = 2;
             sx1 = alphabacksx1; sy1 = alphabacksy1; sx2 = alphabacksx2; sy2 = alphabacksy2;
             memcpy(tiles, alphatiles, sizeof(tiles));
             break;
-        case 2:
-            if(!(hasalphavas&2) && !(hasmats&2)) continue;
+        case MATERIAL:
+            if(materialrank < 0) continue;
+            if(materiallayers > 1 && materialrank == materiallayers - 1)
+            {
+                if(ghasstencil) glDisable(GL_STENCIL_TEST);
+                peelmaterialdepths(materiallayers, hasmats, peelshader);
+                if(ghasstencil) glEnable(GL_STENCIL_TEST);
+            }
+            copymaterialbackground();
+            stencil = materialstencils[materialrank];
+            sx1 = matrefractsx1; sy1 = matrefractsy1; sx2 = matrefractsx2; sy2 = matrefractsy2;
+            loopj(LIGHTTILE_MAXH) tiles[j] = matliquidtiles[j] | matsolidtiles[j];
+            break;
+        case ALPHA_FRONT:
+            if(!(hasalphavas&2)) continue;
+            stencil = 3;
             sx1 = alphafrontsx1; sy1 = alphafrontsy1; sx2 = alphafrontsx2; sy2 = alphafrontsy2;
             memcpy(tiles, alphatiles, sizeof(tiles));
-            if(hasmats&2)
-            {
-                sx1 = min(sx1, matsolidsx1);
-                sy1 = min(sy1, matsolidsy1);
-                sx2 = max(sx2, matsolidsx2);
-                sy2 = max(sy2, matsolidsy2);
-                loopj(LIGHTTILE_MAXH) tiles[j] |= matsolidtiles[j];
-            }
             break;
-        case 3:
+        case MODELS:
             if(!hasmodels) continue;
+            stencil = 4;
             sx1 = transmdlsx1; sy1 = transmdlsy1; sx2 = transmdlsx2; sy2 = transmdlsy2;
             memcpy(tiles, transmdltiles, sizeof(tiles));
             break;
@@ -1541,8 +1710,8 @@ void rendertransparent()
             continue;
         }
 
-        transparentlayer = layer+1;
-        GLOBALPARAMF(transparentmodel, layer == 3 ? 1.0f : 0.0f);
+        transparentlayer = stencil;
+        GLOBALPARAMF(transparentmodel, layer == MODELS ? 1.0f : 0.0f);
 
         allsx1 = min(allsx1, sx1);
         allsy1 = min(allsy1, sy1);
@@ -1552,7 +1721,7 @@ void rendertransparent()
         glBindFramebuffer_(GL_FRAMEBUFFER, msaalight ? msfbo : gfbo);
         if(ghasstencil)
         {
-            glStencilFunc(GL_ALWAYS, layer+1, ~0);
+            glStencilFunc(GL_ALWAYS, stencil, ~0);
             glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         }
         else
@@ -1578,28 +1747,65 @@ void rendertransparent()
 
         if(wireframe && editmode) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 
+        const bool stains = layer == ALPHA_FRONT ||
+                            (layer == MATERIAL && (hasmats & VISIBLE_GLASS) && (ghasstencil || materialrank == 0));
         switch(layer)
         {
-        case 0:
-            renderliquidmaterials(!drawtex && bindtransparentreflection(renderer::raytracing::REFLECTION_WATER));
+        case LAVA:
+            glDisable(GL_CULL_FACE);
+            renderlava();
+            glEnable(GL_CULL_FACE);
             break;
-        case 1:
-            renderalphageom(1);
+        case ALPHA_BACK:
+        case ALPHA_FRONT:
+            bindmaterialtexture(7, msaalight ? msrefracttex : refracttex);
+            bindmaterialtexture(8, msaalight ? mshdrtex : hdrtex);
+            bindmaterialtexture(9, msaalight ? msdepthtex : gdepthtex);
+            renderalphageom(layer == ALPHA_BACK ? 1 : 2);
             break;
-        case 2:
-            if(hasalphavas&2) renderalphageom(2);
-            if(hasmats&2) rendersolidmaterials(!drawtex && bindtransparentreflection(renderer::raytracing::REFLECTION_GLASS));
-            renderstains(STAINBUF_TRANSPARENT, true, layer+1);
-            break;
-        case 3:
-            rendertransparentmodelbatches(layer+1);
+        case MATERIAL:
+        {
+            bindmaterialtexture(7, materialbackground);
+            bindmaterialtexture(8, msaalight ? mshdrtex : hdrtex);
+            bindmaterialtexture(10, materialrank ? materialpeels[materialrank - 1] : 0);
+            GLOBALPARAMF(materialpeeling, materialrank ? 1.0f : 0.0f);
+            glDisable(GL_CULL_FACE);
+            if(materialrank)
+            {
+                const int x1 = max(int(floor((sx1*0.5f + 0.5f)*vieww)), 0), y1 = max(int(floor((sy1*0.5f + 0.5f)*viewh)), 0);
+                const int x2 = min(int(ceil((sx2*0.5f + 0.5f)*vieww)), vieww), y2 = min(int(ceil((sy2*0.5f + 0.5f)*viewh)), viewh);
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(x1, y1, x2 - x1, y2 - y1);
+            }
+            drawmaterialsamples(materiallayers > 1, [&]
+            {
+                if(hasmats & VISIBLE_WATER)
+                {
+                    const bool hybrid = !drawtex && bindtransparentreflection(renderer::raytracing::REFLECTION_WATER);
+                    renderwater(false, hybrid);
+                    renderwaterfalls(false, hybrid);
+                }
+                if(hasmats & VISIBLE_GLASS)
+                {
+                    const bool hybrid = !drawtex && bindtransparentreflection(renderer::raytracing::REFLECTION_GLASS);
+                    renderglass(false, hybrid);
+                }
+            });
+            if(materialrank) glDisable(GL_SCISSOR_TEST);
+            glEnable(GL_CULL_FACE);
             break;
         }
+        case MODELS:
+            rendertransparentmodelbatches(stencil);
+            break;
+        }
+
+        if(stains) renderstains(STAINBUF_TRANSPARENT, true, stencil);
 
         if(wireframe && editmode) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
         GLuint modelprobes = 0;
-        if(layer == 3 && !drawtex && !(editmode && fullbright) && renderer::lighting::probes::active())
+        if(layer == MODELS && !drawtex && !(editmode && fullbright) && renderer::lighting::probes::active())
         {
             const renderer::lighting::OpaqueInputs inputs = { msaalight ? mscolortex : gcolortex, msaalight ? msnormaltex : gnormaltex,
                                                               msaalight ? msdepthtex : gdepthtex, deferredshadowoffset(msaalight != 0, true),
@@ -1610,21 +1816,16 @@ void rendertransparent()
         if(msaalight)
         {
             glBindFramebuffer_(GL_FRAMEBUFFER, mshdrfbo);
-            if((ghasstencil && msaaedgedetect) || msaalight==2) loopi(2) renderlights(sx1, sy1, sx2, sy2, tiles, layer+1, i+1, true, modelprobes);
-            else renderlights(sx1, sy1, sx2, sy2, tiles, layer+1, 3, true, modelprobes);
+            if((ghasstencil && msaaedgedetect) || msaalight==2) loopi(2) renderlights(sx1, sy1, sx2, sy2, tiles, stencil, i+1, true, modelprobes);
+            else renderlights(sx1, sy1, sx2, sy2, tiles, stencil, 3, true, modelprobes);
         }
         else
         {
             glBindFramebuffer_(GL_FRAMEBUFFER, hdrfbo);
-            renderlights(sx1, sy1, sx2, sy2, tiles, layer+1, 0, true, modelprobes);
+            renderlights(sx1, sy1, sx2, sy2, tiles, stencil, 0, true, modelprobes);
         }
 
-        switch(layer)
-        {
-        case 2:
-            renderstains(STAINBUF_TRANSPARENT, false, layer+1);
-            break;
-        }
+        if(stains) renderstains(STAINBUF_TRANSPARENT, false, stencil);
     }
 
     transparentlayer = 0;

@@ -754,12 +754,14 @@ static void renderrasterlights(float bsx1, float bsy1, float bsx2, float bsy2, c
 
     bool avatar = useavatarmask() && !transparent && !drawtex;
     int stencilref = -1;
+    const int layerbits = transparent ? TRANSPARENT_STENCIL_MASK : 0x07;
+    const int edgebits = layerbits | 0x08;
     if(msaapass == 1 && ghasstencil)
     {
         int tx1 = max(int(floor((bsx1*0.5f+0.5f)*vieww)), 0), ty1 = max(int(floor((bsy1*0.5f+0.5f)*viewh)), 0),
             tx2 = min(int(ceil((bsx2*0.5f+0.5f)*vieww)), vieww), ty2 = min(int(ceil((bsy2*0.5f+0.5f)*viewh)), viewh);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-        if(stencilmask) glStencilFunc(GL_EQUAL, stencilmask|0x08, 0x07);
+        if(stencilmask) glStencilFunc(GL_EQUAL, stencilmask|0x08, layerbits);
         else
         {
             glStencilFunc(GL_ALWAYS, 0x08, ~0);
@@ -784,20 +786,20 @@ static void renderrasterlights(float bsx1, float bsy1, float bsx2, float bsy2, c
         else SETSHADER(msaaedgedetect);
         lightquad(-1, (tx1*2.0f)/vieww-1.0f, (ty1*2.0f)/viewh-1.0f, (tx2*2.0f)/vieww-1.0f, (ty2*2.0f)/viewh-1.0f, tilemask);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glStencilFunc(GL_EQUAL, stencilref = stencilmask, (avatar ? 0x40 : 0) | (msaalight==2 ? 0x07 : 0x0F));
+        glStencilFunc(GL_EQUAL, stencilref = stencilmask, (avatar ? 0x40 : 0) | (msaalight==2 ? layerbits : edgebits));
         glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         if(avatar) glStencilMask(~0);
         else if(msaalight==2 && !stencilmask) glDisable(GL_STENCIL_TEST);
     }
     else if(msaapass == 2)
     {
-        if(ghasstencil) glStencilFunc(GL_EQUAL, stencilref = stencilmask|0x08, avatar ? 0x4F : 0x0F);
+        if(ghasstencil) glStencilFunc(GL_EQUAL, stencilref = stencilmask|0x08, (avatar ? 0x40 : 0) | edgebits);
         if(msaalight==2) { glSampleMaski_(0, 2); glEnable(GL_SAMPLE_MASK); }
     }
     else if(ghasstencil && (stencilmask || avatar))
     {
         if(!stencilmask) glEnable(GL_STENCIL_TEST);
-        glStencilFunc(GL_EQUAL, stencilref = stencilmask, avatar ? 0x4F : 0x0F);
+        glStencilFunc(GL_EQUAL, stencilref = stencilmask, (avatar ? 0x40 : 0) | edgebits);
         glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
     }
 

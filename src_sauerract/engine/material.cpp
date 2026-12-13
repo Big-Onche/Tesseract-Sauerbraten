@@ -588,7 +588,7 @@ int findmaterials()
             {
                 materialsurface &m = va->matbuf[i];
                 if((m.material&MATF_VOLUME) != MAT_LAVA || m.visible == MATSURF_EDIT_ONLY) { i += m.skip; continue; }
-                hasmats |= 1;
+                hasmats |= VISIBLE_LAVA;
                 if(m.orient == O_TOP) lavasurfs[m.material&MATF_INDEX].put(&m, 1+int(m.skip));
                 else lavafallsurfs[m.material&MATF_INDEX].put(&m, 1+int(m.skip));
                 i += m.skip;
@@ -609,7 +609,7 @@ int findmaterials()
             {
                 materialsurface &m = va->matbuf[i];
                 if((m.material&MATF_VOLUME) != MAT_WATER || m.visible == MATSURF_EDIT_ONLY) { i += m.skip; continue; }
-                hasmats |= 4|1;
+                hasmats |= VISIBLE_WATER;
                 if(m.orient == O_TOP) watersurfs[m.material&MATF_INDEX].put(&m, 1+int(m.skip));
                 else waterfallsurfs[m.material&MATF_INDEX].put(&m, 1+int(m.skip));
                 i += m.skip;
@@ -630,7 +630,7 @@ int findmaterials()
             {
                 materialsurface &m = va->matbuf[i];
                 if((m.material&MATF_VOLUME) != MAT_GLASS) { i += m.skip; continue; }
-                hasmats |= 4|2;
+                hasmats |= VISIBLE_GLASS;
                 glasssurfs[m.material&MATF_INDEX].put(&m, 1+int(m.skip));
                 i += m.skip;
             }
@@ -665,14 +665,22 @@ GETMATIDXVAR(glass, spec, int)
 
 VARFP(glassenv, 0, 1, 1, preloadglassshaders());
 
-void renderglass(bool capture, bool hybrid)
+void renderglass(bool capture, bool hybrid, Shader *depthshader)
 {
     const bool upscale = hybrid && renderer::raytracing::reflectionreceiverupscaled(renderer::raytracing::REFLECTION_GLASS);
-    const bool env = reflections && envmapreflections && glassenv && !capture && !hybrid;
+    const bool env = reflections && envmapreflections && glassenv && !capture;
     loopk(4)
     {
         vector<materialsurface> &surfs = glasssurfs[k];
         if(surfs.empty()) continue;
+
+        if(depthshader)
+        {
+            depthshader->set();
+            loopv(surfs) drawglass(surfs[i], 0.1f);
+            xtraverts += gle::end();
+            continue;
+        }
 
         MatSlot &gslot = lookupmaterialslot(MAT_GLASS+k);
 
@@ -694,6 +702,7 @@ void renderglass(bool capture, bool hybrid)
 
         short envmap = EMID_NONE;
         if(capture || hybrid) GLOBALPARAMF(rtReceiverTag, float(k + 9));
+        if(hybrid) GLOBALPARAMF(glassEnvReflectionEnabled, 0);
         if(capture) SETSHADER(glassrtcapture);
         else if(upscale) SETSHADER(glassrtupscale);
         else if(hybrid) SETSHADER(glassrt);
@@ -704,35 +713,21 @@ void renderglass(bool capture, bool hybrid)
             if(env && m.envmap != envmap)
             {
                 xtraverts += gle::end();
-                if(m.envmap != EMID_NONE) SETSHADER(glassenv);
+                if(hybrid)
+                {
+                    GLOBALPARAMF(glassEnvReflectionEnabled, m.envmap != EMID_NONE ? 1.0f : 0.0f);
+                    if(upscale) SETSHADER(glassrtupscale);
+                    else SETSHADER(glassrt);
+                }
+                else if(m.envmap != EMID_NONE) SETSHADER(glassenv);
                 else SETSHADER(glass);
-                glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(m.envmap));
+                if(m.envmap != EMID_NONE) glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(m.envmap));
                 envmap = m.envmap;
             }
             drawglass(m, 0.1f);
         }
         xtraverts += gle::end();
     }
-}
-
-void renderliquidmaterials(bool hybrid)
-{
-    glDisable(GL_CULL_FACE);
-
-    renderlava();
-    renderwater(false, hybrid);
-    renderwaterfalls(false, hybrid);
-
-    glEnable(GL_CULL_FACE);
-}
-
-void rendersolidmaterials(bool hybrid)
-{
-    glDisable(GL_CULL_FACE);
-
-    renderglass(false, hybrid);
-
-    glEnable(GL_CULL_FACE);
 }
 
 void rendereditmaterials()

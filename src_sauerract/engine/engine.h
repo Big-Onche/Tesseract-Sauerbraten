@@ -280,6 +280,7 @@ extern void workinoq();
 
 extern matrix4 worldmatrix, linearworldmatrix, screenmatrix;
 
+enum { TRANSPARENT_STENCIL_MASK = 0x17 };
 extern int transparentlayer;
 
 extern GLenum hdrformat;
@@ -428,11 +429,10 @@ extern void genmatsurfs(const cube &c, const ivec &co, int size, vector<material
 extern void calcmatbb(vtxarray *va, const ivec &co, int size, vector<materialsurface> &matsurfs);
 extern int optimizematsurfs(materialsurface *matbuf, int matsurfs);
 extern void setupmaterials(int start = 0, int len = 0);
+enum { VISIBLE_WATER = 1, VISIBLE_GLASS = 2, VISIBLE_LAVA = 4 };
 extern int findmaterials();
 extern void rendermaterialmask();
-extern void renderliquidmaterials(bool hybrid = false);
-extern void rendersolidmaterials(bool hybrid = false);
-extern void renderglass(bool capture = false, bool hybrid = false);
+extern void renderglass(bool capture = false, bool hybrid = false, Shader *depthshader = NULL);
 extern void rendereditmaterials();
 extern void renderminimapmaterials();
 extern int visiblematerial(const cube &c, int orient, const ivec &co, int size, ushort matmask = MATF_VOLUME);
@@ -479,8 +479,8 @@ extern const bvec &getglasscolour(int mat);
 extern float getglassrefract(int mat);
 extern int getglassspec(int mat);
 
-extern void renderwater(bool capture = false, bool hybrid = false);
-extern void renderwaterfalls(bool capture = false, bool hybrid = false);
+extern void renderwater(bool capture = false, bool hybrid = false, Shader *depthshader = NULL);
+extern void renderwaterfalls(bool capture = false, bool hybrid = false, Shader *depthshader = NULL);
 extern void renderlava();
 extern void renderlava(const materialsurface &m, Texture *tex, float scale);
 extern void loadcaustics(bool force = false);

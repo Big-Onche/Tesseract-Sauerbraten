@@ -547,23 +547,29 @@ void renderlava()
     }
 }
 
-void renderwaterfalls(bool capture, bool hybrid)
+void renderwaterfalls(bool capture, bool hybrid, Shader *depthshader)
 {
     const bool upscale = hybrid && renderer::raytracing::reflectionreceiverupscaled(renderer::raytracing::REFLECTION_WATER);
-    const bool env = reflections && envmapreflections && waterfallenv && !capture && !hybrid;
+    const bool env = reflections && envmapreflections && waterfallenv && !capture;
     loopk(4)
     {
         vector<materialsurface> &surfs = waterfallsurfs[k];
         if(surfs.empty()) continue;
-        renderer::profiling::Scope profile(renderer::profiling::WATER, !capture);
-
-        MatSlot &wslot = lookupmaterialslot(MAT_WATER+k);
-
-        Texture *tex = wslot.sts.inrange(2) ? wslot.sts[2].t : (wslot.sts.inrange(0) ? wslot.sts[0].t : notexture);
         float angle = fmod(float(lastmillis/600.0f/(2*M_PI)), 1.0f),
               s = angle - int(angle) - 0.5f;
         s *= 8 - fabs(s)*16;
         wfwave = vertwater ? WATER_AMPLITUDE*s-WATER_OFFSET : -WATER_OFFSET;
+        if(depthshader)
+        {
+            depthshader->set();
+            loopv(surfs) renderwaterfall(surfs[i], 0.1f);
+            xtraverts += gle::end();
+            continue;
+        }
+
+        renderer::profiling::Scope profile(renderer::profiling::WATER, !capture);
+        MatSlot &wslot = lookupmaterialslot(MAT_WATER+k);
+        Texture *tex = wslot.sts.inrange(2) ? wslot.sts[2].t : (wslot.sts.inrange(0) ? wslot.sts[0].t : notexture);
         float scroll = -16.0f*lastmillis/1000.0f;
         float xscale = TEX_SCALE/(tex->xs*wslot.scale);
         float yscale = TEX_SCALE/(tex->ys*wslot.scale);
@@ -580,6 +586,7 @@ void renderwaterfalls(bool capture, bool hybrid)
         GLOBALPARAMF(waterfallspec, spec/100.0f);
 
         if(capture || hybrid) GLOBALPARAMF(rtReceiverTag, float(k + 5));
+        if(hybrid) GLOBALPARAMF(waterfallEnvReflectionEnabled, float(env));
         if(capture) SETSHADER(waterfallrtcapture);
         else if(upscale) SETSHADER(waterfallrtupscale);
         else if(hybrid) SETSHADER(waterfallrt);
@@ -605,7 +612,7 @@ void renderwaterfalls(bool capture, bool hybrid)
     }
 }
 
-void renderwater(bool capture, bool hybrid)
+void renderwater(bool capture, bool hybrid, Shader *depthshader)
 {
     const bool upscale = hybrid && renderer::raytracing::reflectionreceiverupscaled(renderer::raytracing::REFLECTION_WATER);
     const bool ssr = reflections && waterreflect;
@@ -614,6 +621,16 @@ void renderwater(bool capture, bool hybrid)
     {
         vector<materialsurface> &surfs = watersurfs[k];
         if(surfs.empty()) continue;
+        whoffset = fmod(float(lastmillis/600.0f/(2*M_PI)), 1.0f);
+        whphase = vertwphase(whoffset);
+        if(depthshader)
+        {
+            depthshader->set();
+            loopv(surfs) renderwater(surfs[i]);
+            flushwater();
+            continue;
+        }
+
         renderer::profiling::Scope profile(renderer::profiling::WATER, !capture);
 
         MatSlot &wslot = lookupmaterialslot(MAT_WATER+k);
@@ -623,14 +640,11 @@ void renderwater(bool capture, bool hybrid)
         float yscale = TEX_SCALE/(tex->ys*wslot.scale);
         GLOBALPARAMF(watertexgen, xscale, yscale);
 
-        whoffset = fmod(float(lastmillis/600.0f/(2*M_PI)), 1.0f);
-        whphase = vertwphase(whoffset);
-
         glBindTexture(GL_TEXTURE_2D, tex->id);
         glActiveTexture_(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, wslot.sts.inrange(1) ? wslot.sts[1].t->id : notexture->id);
         if(!capture && caustics && causticscale && causticmillis) setupcaustics(2);
-        if(!capture && !hybrid && env && drawtex != DRAWTEX_MINIMAP)
+        if(!capture && env && drawtex != DRAWTEX_MINIMAP)
         {
             glActiveTexture_(GL_TEXTURE4);
             glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(wslot));
@@ -656,6 +670,7 @@ void renderwater(bool capture, bool hybrid)
         GLOBALPARAMF(waterspec, spec/100.0f);
         GLOBALPARAMF(waterreflect, reflectscale, reflectscale, reflectscale, waterreflectstep);
         GLOBALPARAMF(waterEnvReflectionEnabled, float(env));
+        GLOBALPARAMF(waterScreenReflectionEnabled, float(ssr));
         GLOBALPARAMF(waterrefract, refractcolor.x*refractscale, refractcolor.y*refractscale, refractcolor.z*refractscale, refract*viewh);
 
         #define SETWATERSHADER(which, name) \

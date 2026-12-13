@@ -646,7 +646,7 @@ struct stainrenderer
 
         if(layer && ghasstencil)
         {
-            glStencilFunc(GL_EQUAL, layer, 0x07);
+            glStencilFunc(GL_EQUAL, layer, TRANSPARENT_STENCIL_MASK);
             glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         }
 
