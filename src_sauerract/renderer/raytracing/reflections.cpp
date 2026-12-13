@@ -44,7 +44,7 @@ namespace renderer
                 FULL_RT, ROUGH_SPEC, VIEW_PROJECTION, VIEWPORT, NEAR_PLANE, TRACE_TIME, PACKED_NORMAL,
                 DEBUG, MOTION_VALID, PREVIOUS_SCREEN, DEBUG_LIGHT_SCALE, DEBUG_HDR_GAMMA,
                 REFLECTION_SIZE, CHECKERBOARD, FRAME_PARITY, CURRENT_PROJECTION, PREVIOUS_PROJECTION, MATERIAL_RANGE, MATERIAL_TIME, LEGACY_SCALE,
-                IGNORE_INTERSECTION_FLAGS, UNIFORM_COUNT
+                IGNORE_INTERSECTION_FLAGS, AVATAR_ACTIVE, AVATAR_WORLD, UNIFORM_COUNT
             };
             enum TraceProgram
             {
@@ -76,7 +76,7 @@ namespace renderer
                 "shadowatlasscale", "rtFullRT", "rtRoughSpec", "rtViewProjection", "rtViewport", "rtNearPlane",
                 "rtTraceTime", "rtPackedNormal", "rtDebug", "rtMotionValid", "rtPreviousScreen", "rtDebugLightScale",
                 "rtDebugHDRGamma", "rtReflectionSize", "rtCheckerboard", "rtFrameParity", "rtCurrentProjection", "rtPreviousProjection",
-                "rtMaterialRange", "rtTime", "rtLegacyScale", "rtIgnoreIntersectionFlags"
+                "rtMaterialRange", "rtTime", "rtLegacyScale", "rtIgnoreIntersectionFlags", "rtAvatarActive", "rtAvatarWorld"
             };
             struct Program
             {
@@ -400,7 +400,8 @@ namespace renderer
                 return true;
             }
 
-            void reconstructcheckerboard(TraceState &state, bool receiver, uint sampling, const matrix4 &projection, const vec2 &pixeloffset)
+            void reconstructcheckerboard(TraceState &state, bool receiver, bool avatar, uint sampling, const matrix4 &projection,
+                                         const vec2 &pixeloffset)
             {
                 const Program &program = checkerboardprograms[receiver][msaasamples != 0][checkerboarddebug(state)];
                 const GLint *locations = program.uniforms;
@@ -417,6 +418,7 @@ namespace renderer
                 glUniform2i_(locations[VIEWPORT], state.viewportwidth, state.viewportheight);
                 glUniform1i_(locations[DEPTH_FORMAT], gdepthformat);
                 glUniform1i_(locations[FRAME_PARITY], state.frameparity);
+                glUniform1i_(locations[AVATAR_ACTIVE], avatar);
                 glUniform1i_(locations[MOTION_VALID], reuse);
                 glUniform1i_(locations[DEBUG], state.debugmode);
                 glActiveTexture_(GL_TEXTURE0);
@@ -553,7 +555,7 @@ namespace renderer
         VARP(rtreflectionunlit, 0, 0, 1);
         VARP(rtreflectionhybrid, 0, 1, 1);
         VARP(rtreflectionfullrt, 0, 0, 1);
-        VARP(rtreflectionrough, 0, 0, 1);
+        VAR(rtreflectionrough, 0, 0, 1);
         FVARFP(rtreflectionresolution, 0.25f, 0.5f, 1.0f,
         {
             for(TraceState &state : states)
@@ -649,7 +651,7 @@ namespace renderer
         bool reflectionsneedscene()
         {
             if(pbrspecularscale <= 0.0f || !reflectionsupported()) return false;
-            return !rtreflectionhybrid || rtreflectionfullrt || tracedebug(rtreflectiondebug) ||
+            return !rtreflectionhybrid || rtreflectionfullrt || tracedebug(rtreflectiondebug) || !isthirdperson() ||
                    transparentreflectionenabled(REFLECTION_WATER) || transparentreflectionenabled(REFLECTION_GLASS);
         }
 
@@ -693,10 +695,9 @@ namespace renderer
             const bool debug = tracedebug(state.debugmode);
             state.hybrid = rtreflectionhybrid && !(debug && rtreflectiondebugbvh);
             const bool canscreenonly = state.hybrid && !receiver && !debug;
-            // The opaque G-buffer is dielectric. SSR only requests world hits for FullRT or explicit diagnostics.
-            const bool wantworld = !canscreenonly || rtreflectionfullrt;
+            // First-person models use world rays because their projection differs from the scene's.
+            const bool wantworld = !canscreenonly || rtreflectionfullrt || !isthirdperson();
             const bool requestblue = rtreflectionbluenoise && bluenoisesupported && candelabluenoisetexture();
-            const bool worldmsaa = multisampled && (!state.hybrid || debug);
             const int w = max(1, int(ceilf(vieww * rtreflectionresolution))), h = max(1, int(ceilf(viewh * rtreflectionresolution)));
             shaderpending = false;
             bool screenready = true;
@@ -711,10 +712,10 @@ namespace renderer
                 shaderpending = false;
                 static const TraceProgram fallback[] = { BINDLESS_FALLBACK, COVERAGE_FALLBACK, BATCHED_FALLBACK };
                 state.worldmode = state.hybrid ? fallback[kind] : kind;
-                if(state.hybrid) return load(state.worldmode, worldmsaa, rectangle, debug, false);
-                state.usebluenoise = requestblue && load(state.worldmode, worldmsaa, rectangle, debug, true, false, 0, receiver);
+                if(state.hybrid) return load(state.worldmode, multisampled, rectangle, debug, false);
+                state.usebluenoise = requestblue && load(state.worldmode, multisampled, rectangle, debug, true, false, 0, receiver);
                 if(shaderpending) return false;
-                return state.usebluenoise || load(state.worldmode, worldmsaa, rectangle, debug, false, false, 0, receiver);
+                return state.usebluenoise || load(state.worldmode, multisampled, rectangle, debug, false, false, 0, receiver);
             };
 
             uint count = 1;
@@ -725,7 +726,7 @@ namespace renderer
             if(wantworld && !bindlesssupported)
             {
                 loadtrace(COVERAGE_TRACE);
-                load(state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled && debug, rectangle, debug, false);
+                load(state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled, rectangle, debug, false);
             }
             const bool checkerboard = rtreflectioncheckerboard && !debug && (w > 1 || h > 1) &&
                                       loadcheckerboard(multisampled, checkerboarddebug(state), receiver);
@@ -753,7 +754,7 @@ namespace renderer
                     state.tracemode = BATCHED_TRACE;
                     worldready = loadtrace(state.tracemode);
                 }
-                const bool shadeready = load(state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled && debug, rectangle, debug, false);
+                const bool shadeready = load(state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled, rectangle, debug, false);
                 if(!worldready || !shadeready) return false;
                 count = preparereflectionbatches();
                 return count != 0;
@@ -775,7 +776,7 @@ namespace renderer
             state.profilestage = 0;
             if(!state.screenonly && !receiver && !state.debugmode && rtreflectionprofilestage &&
                ((state.hybrid && rtreflectionprofilestage == 6) ||
-                (!split && load(state.worldmode, worldmsaa, rectangle, false, !state.hybrid && state.usebluenoise, false,
+                (!split && load(state.worldmode, multisampled, rectangle, false, !state.hybrid && state.usebluenoise, false,
                                 rtreflectionprofilestage))))
                 state.profilestage = rtreflectionprofilestage;
             state.temporal = wanttemporal && preparereflectiontemporal(surface, state.width, state.height, temporaldebug(state));
@@ -804,7 +805,7 @@ namespace renderer
             invalidatereflectiontemporal();
         }
 
-        bool tracereflections(ReflectionSurface surface, unsigned int receivertexture)
+        bool tracereflections(ReflectionSurface surface, unsigned int receivertexture, const matrix4 *avatarworld)
         {
             TraceState &state = states[surface];
             const bool receiver = surface != REFLECTION_OPAQUE;
@@ -816,6 +817,7 @@ namespace renderer
             const GLuint inputs[] = { msaasamples ? msdepthtex : gdepthtex, msaasamples ? msnormaltex : gnormaltex,
                                        msaasamples ? mscolortex : gcolortex };
             const GLenum target = msaasamples ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
+            const GLuint avatarguide = avatarworld ? reflectionavatarguide(multisampled) : 0;
             const bool checkerboard = state.checkerboardraw[0] != 0;
             const bool upscale = !receiver && shouldupscale(state);
             const vec2 pixeloffset = msaasamples && !msaapositions.empty() ? msaapositions[0] : vec2(0.5f, 0.5f);
@@ -847,15 +849,15 @@ namespace renderer
                 state.statsmode = countersmode;
                 ++state.statsepoch;
             }
-            const bool debug = tracedebug(state.debugmode), worldmsaa = multisampled && (!state.hybrid || debug);
+            const bool debug = tracedebug(state.debugmode);
             const bool worldblue = !state.hybrid && state.usebluenoise, worldreceiver = receiver && !state.hybrid;
             state.statsavailable = statsmode && bufferstorage && glMapBufferRange_ && fencesync && pollsync && deletesync &&
                                    (state.screenonly ||
-                                    load(state.worldmode, worldmsaa, rectangle, debug, worldblue, statsmode, state.profilestage, worldreceiver)) &&
+                                    load(state.worldmode, multisampled, rectangle, debug, worldblue, statsmode, state.profilestage, worldreceiver)) &&
                                    (!state.hybrid ||
                                     load(SSR_CLASSIFY, multisampled, rectangle, debug, state.usebluenoise, TRAVERSAL_STATS, 0, receiver));
             const bool collect = samplestats(state, surface, state.statsavailable);
-            const Program &world = traceprogram(state.worldmode, worldmsaa, rectangle, debug, worldblue, collect ? statsmode : 0,
+            const Program &world = traceprogram(state.worldmode, multisampled, rectangle, debug, worldblue, collect ? statsmode : 0,
                                                 state.profilestage, worldreceiver);
             static const Pass totalpasses[2][2] =
             {
@@ -901,11 +903,11 @@ namespace renderer
                 glActiveTexture_(GL_TEXTURE0 + MATERIAL_TEXTURE_UNITS + i);
                 glBindTexture(target, inputs[i]);
             }
-            if(receiver)
+            if(receiver || avatarguide)
             {
                 glActiveTexture_(GL_TEXTURE0 + reflectionreceiverunit);
                 glBindSampler_(reflectionreceiverunit, 0);
-                glBindTexture(target, receivertexture);
+                glBindTexture(target, receiver ? receivertexture : avatarguide);
             }
             glActiveTexture_(GL_TEXTURE0 + skyunit);
             glBindTexture(GL_TEXTURE_CUBE_MAP, lookupenvmap(EMID_SKY));
@@ -935,6 +937,8 @@ namespace renderer
                     glUniform1i_(locations[FRAME_PARITY], state.frameparity);
                 }
                 if(locations[VIEWPORT] >= 0) glUniform2i_(locations[VIEWPORT], state.viewportwidth, state.viewportheight);
+                glUniform1i_(locations[AVATAR_ACTIVE], avatarguide != 0);
+                if(avatarguide) glUniformMatrix4fv_(locations[AVATAR_WORLD], 1, GL_FALSE, avatarworld->a.v);
                 if(locations[MATRIX] >= 0) glUniformMatrix4fv_(locations[MATRIX], 1, GL_FALSE, (receiver ? linearworldmatrix : worldmatrix).a.v);
                 if(locations[CAMERA] >= 0) glUniform3fv_(locations[CAMERA], 1, camera1->o.v);
                 if(locations[FAR_PLANE] >= 0) glUniform1f_(locations[FAR_PLANE], float(farplane));
@@ -1030,7 +1034,7 @@ namespace renderer
             if(split)
             {
                 profiling::Scope timer(RT_REFLECTION_SHADE, timed);
-                const Program &shade = traceprogram(state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled && debug, rectangle,
+                const Program &shade = traceprogram(state.hybrid ? FALLBACK_SHADE : BATCH_SHADE, multisampled, rectangle,
                                                     debug, false, false, 0);
                 bindprogram(shade);
                 if(state.tracemode == COVERAGE_TRACE) bindreflectionmaterials();
@@ -1060,34 +1064,34 @@ namespace renderer
             if(checkerboard)
             {
                 profiling::Scope timer(RT_REFLECTION_RECONSTRUCT, timed);
-                reconstructcheckerboard(state, receiver, sampling, projection, pixeloffset);
+                reconstructcheckerboard(state, receiver, avatarguide != 0, sampling, projection, pixeloffset);
             }
             state.reconstructedtexture = state.result;
             if(state.temporal)
                 state.reconstructedtexture = accumulatereflections(surface, state.result, projection, pixeloffset, int(sampling), rough,
-                                                                   temporaldebug(state) ? state.debugmode : 0, timed);
+                                                                   temporaldebug(state) ? state.debugmode : 0, timed, avatarguide != 0);
             state.presentedtexture = state.reconstructedtexture;
             state.compositiondebug = 0;
             if(upscale && (!state.debugmode || state.debugmode >= SPATIAL_OUTPUT))
             {
                 const int weight = state.debugmode >= SPATIAL_DEPTH && state.debugmode <= SPATIAL_ROUGHNESS ?
                                    state.debugmode - SPATIAL_DEPTH : -1;
-                if(GLuint upscaled = upscalereflections(state.reconstructedtexture, rough, weight, timed))
+                if(GLuint upscaled = upscalereflections(state.reconstructedtexture, rough, weight, timed, avatarguide ? avatarworld : nullptr))
                 {
                     state.presentedtexture = upscaled;
                     state.upscaled = true;
                 }
             }
             if(state.debugmode == SPATIAL_COMPOSITION)
-                state.compositiondebug = debugreflectioncomposition(state.presentedtexture, pixeloffset);
+                state.compositiondebug = debugreflectioncomposition(state.presentedtexture, pixeloffset, avatarguide ? avatarworld : nullptr);
             if(receiverscope >= 0) end(receiverscope);
             if(allscope >= 0) end(allscope);
             if(totalscope >= 0) end(totalscope);
-            if(receiver)
+            if(receiver || avatarguide)
             {
                 glActiveTexture_(GL_TEXTURE0 + reflectionreceiverunit);
                 glBindTexture(target, 0);
-                glBindImageTexture_(receivermetadataunit, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RG32UI);
+                if(receiver) glBindImageTexture_(receivermetadataunit, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RG32UI);
             }
             glBindImageTexture_(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA16F);
             loopi(scratchimages) glBindImageTexture_(1 + i, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32UI);

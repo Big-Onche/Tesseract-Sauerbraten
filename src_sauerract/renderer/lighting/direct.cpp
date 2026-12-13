@@ -595,10 +595,11 @@ namespace renderer
             glBindTexture(target, inputs.color);
             glActiveTexture_(GL_TEXTURE1);
             glBindTexture(target, inputs.normal);
-            if(inputs.shadowoffset && visibility.shader && !visibility.mode)
+            const GLuint avatarguide = reflections ? reflectionavatarguide(samplecount != 0) : 0;
+            if((inputs.shadowoffset && visibility.shader && !visibility.mode) || avatarguide)
             {
                 glActiveTexture_(GL_TEXTURE2);
-                glBindTexture(target, inputs.shadowoffset);
+                glBindTexture(target, avatarguide ? avatarguide : inputs.shadowoffset);
             }
             glActiveTexture_(GL_TEXTURE3);
             glBindTexture(target, inputs.depth);

@@ -13,12 +13,12 @@ namespace renderer
             enum Uniform
             {
                 VIEWPORT, DEPTH_FORMAT, CLIP_PLANES, LEGACY_SCALE, ROUGH_SPEC, WEIGHT_DEBUG,
-                WORLD_MATRIX, CAMERA, PIXEL_OFFSET, LIGHT_SCALE, UNIFORM_COUNT
+                WORLD_MATRIX, CAMERA, PIXEL_OFFSET, LIGHT_SCALE, AVATAR_ACTIVE, AVATAR_WORLD, UNIFORM_COUNT
             };
             const char *const uniformnames[UNIFORM_COUNT] =
             {
                 "rtViewport", "rtDepthFormat", "rtClipPlanes", "rtLegacyScale", "rtRoughSpec", "rtUpscaleDebug",
-                "rtWorldMatrix", "rtCamera", "rtPixelOffset", "rtReflectionLightScale"
+                "rtWorldMatrix", "rtCamera", "rtPixelOffset", "rtReflectionLightScale", "rtAvatarActive", "rtAvatarWorld"
             };
             struct Program
             {
@@ -100,7 +100,8 @@ namespace renderer
                 return poll(program);
             }
 
-            GLuint dispatch(SpatialPass pass, Target &target, GLuint input, bool rough, int weight, const vec2 &pixeloffset, bool timed)
+            GLuint dispatch(SpatialPass pass, Target &target, GLuint input, bool rough, int weight, const vec2 &pixeloffset, bool timed,
+                            const matrix4 *avatarworld)
             {
                 Program &program = programs[pass][msaasamples != 0];
                 if(!load(program, pass) || !prepare(target)) return 0;
@@ -109,6 +110,8 @@ namespace renderer
                 glUniform2i_(locations[VIEWPORT], vieww, viewh);
                 glUniform1i_(locations[DEPTH_FORMAT], gdepthformat);
                 glUniform2f_(locations[LEGACY_SCALE], pbrroughnessscale, pbrspecularscale);
+                glUniform1i_(locations[AVATAR_ACTIVE], avatarworld != nullptr);
+                if(avatarworld) glUniformMatrix4fv_(locations[AVATAR_WORLD], 1, GL_FALSE, avatarworld->a.v);
                 if(pass == COMPOSITION_DEBUG)
                 {
                     glUniformMatrix4fv_(locations[WORLD_MATRIX], 1, GL_FALSE, worldmatrix.a.v);
@@ -138,14 +141,14 @@ namespace renderer
             }
         }
 
-        unsigned int upscalereflections(unsigned int input, bool rough, int weight, bool timed)
+        unsigned int upscalereflections(unsigned int input, bool rough, int weight, bool timed, const matrix4 *avatarworld)
         {
-            return dispatch(weight < 0 ? UPSCALE : UPSCALE_WEIGHTS, upscaled, input, rough, weight, vec2(0, 0), timed);
+            return dispatch(weight < 0 ? UPSCALE : UPSCALE_WEIGHTS, upscaled, input, rough, weight, vec2(0, 0), timed, avatarworld);
         }
 
-        unsigned int debugreflectioncomposition(unsigned int input, const vec2 &pixeloffset)
+        unsigned int debugreflectioncomposition(unsigned int input, const vec2 &pixeloffset, const matrix4 *avatarworld)
         {
-            return dispatch(COMPOSITION_DEBUG, compositiondebug, input, false, 0, pixeloffset, false);
+            return dispatch(COMPOSITION_DEBUG, compositiondebug, input, false, 0, pixeloffset, false, avatarworld);
         }
 
         unsigned long long reflectionupscalebytes()

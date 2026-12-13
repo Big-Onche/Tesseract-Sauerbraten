@@ -91,6 +91,17 @@ static bool recordhmmshadowoffset()
     return ((hmm && (!hmmshadowmaps || physical)) || renderer::lighting::probes::active()) &&
            maxdrawbufs >= 5 && hasAFBO && hasTF;
 }
+
+static bool recordreflectionavatar()
+{
+    return !drawtex && !isthirdperson() && renderer::raytracing::reflectionspending() && maxdrawbufs >= 5 && hasAFBO && hasTF;
+}
+
+GLuint reflectionavatarguide(bool multisampled)
+{
+    return !drawtex && !isthirdperson() ? (multisampled ? mshmmshadowoffsettex : hmmshadowoffsettex) : 0;
+}
+
 GLuint deferredshadowoffset(bool multisampled, bool physical)
 {
     return (physical ? recordhmmshadowoffset() : usehmmshadowoffset()) ? (multisampled ? mshmmshadowoffsettex : hmmshadowoffsettex) : 0;
@@ -632,7 +643,7 @@ void maskgbuffer(const char *mask)
         case 'd': if(gdepthformat) drawbufs[numbufs++] = GL_COLOR_ATTACHMENT3; break;
         case 'g': drawbufs[numbufs++] = GL_COLOR_ATTACHMENT2; break;
         case 's':
-            if(recordhmmshadowoffset())
+            if(recordhmmshadowoffset() || recordreflectionavatar())
             {
                 // The shadow offset shader output stays at location 4 in every G-buffer layout.
                 while(numbufs < 4) drawbufs[numbufs++] = GL_NONE;
@@ -659,7 +670,7 @@ static void setuphmmshadowoffset(bool multisampled, int w, int h)
 
 static void preparehmmshadowoffset(bool multisampled, bool clear)
 {
-    if(!recordhmmshadowoffset()) return;
+    if(!recordhmmshadowoffset() && !recordreflectionavatar()) return;
     if(!(multisampled ? mshmmshadowoffsettex : hmmshadowoffsettex))
     {
         setuphmmshadowoffset(multisampled, gw, gh);

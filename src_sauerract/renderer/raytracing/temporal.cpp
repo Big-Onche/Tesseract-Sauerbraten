@@ -14,13 +14,13 @@ namespace renderer
             enum Uniform
             {
                 CURRENT_WORLD_MATRIX, PREVIOUS_WORLD, PREVIOUS_PROJECTION, CAMERA, PIXEL_OFFSET, JITTER, PREVIOUS_JITTER, VIEWPORT,
-                DEPTH_FORMAT, NEAR_PLANE, FAR_PLANE, ROUGH_SPEC, ROUGHNESS_SCALE, MOTION_VALID, DEBUG, UNIFORM_COUNT
+                DEPTH_FORMAT, NEAR_PLANE, FAR_PLANE, ROUGH_SPEC, ROUGHNESS_SCALE, MOTION_VALID, DEBUG, AVATAR_ACTIVE, UNIFORM_COUNT
             };
             const char *const uniformnames[UNIFORM_COUNT] =
             {
                 "rtWorldMatrix", "rtPreviousWorldMatrix", "rtPreviousProjection", "rtCamera", "rtPixelOffset", "rtJitter",
                 "rtPreviousJitter", "rtViewport", "rtDepthFormat", "rtNearPlane", "rtFarPlane", "rtRoughSpec", "rtRoughnessScale",
-                "rtMotionValid", "rtDebug"
+                "rtMotionValid", "rtDebug", "rtAvatarActive"
             };
             struct Program
             {
@@ -198,7 +198,7 @@ namespace renderer
         }
 
         unsigned int accumulatereflections(ReflectionSurface surface, unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
-                                           int sampling, bool rough, int debug, bool timed)
+                                           int sampling, bool rough, int debug, bool timed, bool avatar)
         {
             TemporalHistory &state = temporalhistories[surface];
             const bool receiver = surface != REFLECTION_OPAQUE;
@@ -231,6 +231,7 @@ namespace renderer
             glUniform1i_(locations[ROUGH_SPEC], rough);
             glUniform1f_(locations[ROUGHNESS_SCALE], frame.roughnessscale);
             glUniform1i_(locations[MOTION_VALID], reuse);
+            glUniform1i_(locations[AVATAR_ACTIVE], avatar);
             if(debug) glUniform1i_(locations[DEBUG], debug);
             loopi(4)
             {

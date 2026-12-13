@@ -311,11 +311,6 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
     else glBindTexture(GL_TEXTURE_RECTANGLE, gdepthtex);
     GLuint shadowoffset = deferredshadowoffset(msaapass != 0, false);
     GLOBALPARAMF(hmmshadowoffsetactive, shadowoffset ? 1.0f : 0.0f);
-    if(shadowoffset)
-    {
-        glActiveTexture_(GL_TEXTURE16);
-        glBindTexture(msaapass ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, shadowoffset);
-    }
     binddeferredshadowatlas();
     if(ao)
     {
@@ -326,6 +321,12 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
     renderer::skylight::binddeferred(renderedcsmstate() != 0);
     renderer::particles::bindshadowmap();
     const GLuint reflections = !drawtex && !transparent ? renderer::raytracing::reflectiontexture() : 0;
+    const GLuint avatarguide = reflections ? reflectionavatarguide(msaapass != 0) : 0;
+    if(shadowoffset || avatarguide)
+    {
+        glActiveTexture_(GL_TEXTURE16);
+        glBindTexture(msaapass ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE, shadowoffset ? shadowoffset : avatarguide);
+    }
     if(reflections)
     {
         glActiveTexture_(GL_TEXTURE0 + 17);

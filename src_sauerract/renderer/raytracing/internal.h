@@ -257,11 +257,11 @@ namespace renderer
         void resetreflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);
         void invalidatereflectiontemporal(ReflectionSurface surface = REFLECTION_SURFACES);
         unsigned int accumulatereflections(ReflectionSurface surface, unsigned int current, const matrix4 &projection, const vec2 &pixeloffset,
-                                           int sampling, bool rough, int debug, bool timed);
+                                           int sampling, bool rough, int debug, bool timed, bool avatar);
         unsigned long long reflectiontemporalbytes(ReflectionSurface surface);
         void cleanupreflectiontemporal();
-        unsigned int upscalereflections(unsigned int input, bool rough, int weight, bool timed);
-        unsigned int debugreflectioncomposition(unsigned int input, const vec2 &pixeloffset);
+        unsigned int upscalereflections(unsigned int input, bool rough, int weight, bool timed, const matrix4 *avatarworld);
+        unsigned int debugreflectioncomposition(unsigned int input, const vec2 &pixeloffset, const matrix4 *avatarworld);
         unsigned long long reflectionupscalebytes();
         void resetreflectionupscale();
         void resetreflectioncompositiondebug();

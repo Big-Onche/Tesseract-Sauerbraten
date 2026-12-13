@@ -105,7 +105,7 @@ namespace renderer
         bool preparereflections(ReflectionSurface surface = REFLECTION_OPAQUE);
         bool transparentreflectionenabled(ReflectionSurface surface);
         void skiptransparentreflection(ReflectionSurface surface);
-        bool tracereflections(ReflectionSurface surface = REFLECTION_OPAQUE, unsigned int receiver = 0);
+        bool tracereflections(ReflectionSurface surface = REFLECTION_OPAQUE, unsigned int receiver = 0, const matrix4 *avatarworld = nullptr);
         unsigned int reflectiontexture(ReflectionSurface surface = REFLECTION_OPAQUE);
         unsigned int reflectionmetadata(ReflectionSurface surface);
         bool reflectionreceiverupscaled(ReflectionSurface surface);

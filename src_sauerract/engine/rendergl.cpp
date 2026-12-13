@@ -1756,7 +1756,7 @@ vec calcavatarpos(const vec &pos, float dist)
     return dir.add(camera1->o);
 }
 
-void renderavatar()
+static void renderavatar(matrix4 *reflectionmatrix)
 {
     if(isthirdperson()) return;
     renderer::profiling::Scope gputimer(renderer::profiling::GBUFFER);
@@ -1766,6 +1766,14 @@ void renderavatar()
     projmatrix.scalez(avatardepth);
     setcamprojmatrix(false);
 
+    if(reflectionmatrix)
+    {
+        // Convert screen coordinates and negative eye depth using the avatar's projection.
+        const float x = 1.0f/projmatrix.a.x, y = 1.0f/projmatrix.b.y;
+        const matrix4 eye(vec(-2*x/vieww, 0, (1 - projmatrix.c.x)*x), vec(0, -2*y/viewh, (1 - projmatrix.c.y)*y));
+        reflectionmatrix->muld(invcammatrix, eye);
+    }
+
     enableavatarmask();
     GLOBALPARAMF(probeViewModel, 1.0f);
     game::renderavatar();
@@ -1774,6 +1782,11 @@ void renderavatar()
 
     projmatrix = oldprojmatrix;
     setcamprojmatrix(false);
+}
+
+void renderavatar()
+{
+    renderavatar(nullptr);
 }
 
 FVAR(polygonoffsetfactor, -1e4f, -3.0f, 1e4f);
@@ -2673,7 +2686,6 @@ void gl_drawview()
     renderao();
     GLERROR;
 
-    // render solid avatar after AO to avoid weird contact shadows
     const bool reflections = renderer::raytracing::reflectionspending();
     if(!reflections) renderavatar();
     GLERROR;
@@ -2687,16 +2699,25 @@ void gl_drawview()
     renderer::renderscenedirectshadows();
     GLERROR;
 
-    if(reflections)
+    // Draw the avatar after AO and shadows, with its own projection for reflection rays.
+    const bool firstperson = !isthirdperson();
+    const bool traceavatar = reflections && firstperson && reflectionavatarguide(msaasamples != 0);
+    matrix4 avatarworld;
+    if(reflections && firstperson)
     {
-        // Trace with this frame's shadow atlas and the G-buffer before the avatar is drawn.
-        if(renderer::raytracing::tracereflections() && useavatarmask()) GLOBALPARAMF(rtReflectionActive, 0.0f);
-        if(!isthirdperson())
-        {
-            glBindFramebuffer_(GL_FRAMEBUFFER, msaasamples ? msfbo : gfbo);
-            glViewport(0, 0, vieww, viewh);
-            renderavatar();
-        }
+        glBindFramebuffer_(GL_FRAMEBUFFER, msaasamples ? msfbo : gfbo);
+        glViewport(0, 0, vieww, viewh);
+        maskgbuffer("cnds");
+        if(traceavatar) renderavatar(&avatarworld);
+    }
+    const bool traced = reflections && renderer::raytracing::tracereflections(renderer::raytracing::REFLECTION_OPAQUE, 0,
+                                                                             traceavatar ? &avatarworld : nullptr);
+    GLOBALPARAMF(rtReflectionAvatarActive, traceavatar && traced ? 1.0f : 0.0f);
+    if(traceavatar && traced) GLOBALPARAM(rtAvatarWorld, avatarworld);
+    if(reflections && !traceavatar && firstperson)
+    {
+        GLOBALPARAMF(rtReflectionActive, 0.0f);
+        renderavatar();
     }
 
     shadegbuffer();

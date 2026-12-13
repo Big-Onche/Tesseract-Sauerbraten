@@ -296,6 +296,7 @@ extern void cleanupgbuffer();
 extern void initgbuffer();
 extern bool usepacknorm();
 extern void maskgbuffer(const char *mask);
+extern GLuint reflectionavatarguide(bool multisampled);
 extern void bindgdepth();
 extern void preparegbuffer(bool depthclear = true);
 extern void rendergbuffer(bool depthclear = true);
