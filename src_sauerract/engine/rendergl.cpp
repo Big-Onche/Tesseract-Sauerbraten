@@ -2599,11 +2599,34 @@ vec calcmodelpreviewpos(const vec &radius, float &yaw)
 
 int xtraverts, xtravertsva;
 
+static bool lightinghmmreceiver()
+{
+    return hmm && maxdrawbufs >= 5 && hasAFBO && hasTF;
+}
+
+void gl_preparemaplighting()
+{
+    if(mainmenu || !inbetweenframes || drawtex || !hudshader || !renderer::lighting::preparationneeded()) return;
+
+    renderprogress(0, "preparing ray-traced lighting...", true);
+    RequiredShaderLoad requiredshaders;
+    gl_setupframe(true);
+    const int oldvieww = vieww, oldviewh = viewh;
+    vieww = hudw;
+    viewh = hudh;
+    renderer::lighting::baking::updatelightmaps();
+    const bool scaled = shouldscale() != 0;
+    if(scaled) { vieww = gw; viewh = gh; }
+    renderer::lighting::prepareview(msaasamples, msaalight != 0, lightinghmmreceiver());
+    vieww = oldvieww;
+    viewh = oldviewh;
+}
+
 void gl_drawview()
 {
     GLuint scalefbo = shouldscale();
     if(scalefbo) { vieww = gw; viewh = gh; }
-    renderer::lighting::beginview(msaasamples, msaalight != 0, hmm && maxdrawbufs >= 5 && hasAFBO && hasTF);
+    renderer::lighting::beginview(msaasamples, msaalight != 0, lightinghmmreceiver());
 
     float fogmargin = 1 + WATER_AMPLITUDE + nearplane;
     int fogmat = lookupmaterial(vec(camera1->o.x, camera1->o.y, camera1->o.z - fogmargin))&(MATF_VOLUME|MATF_INDEX), abovemat = MAT_AIR;

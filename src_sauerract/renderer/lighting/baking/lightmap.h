@@ -127,6 +127,7 @@ namespace renderer
             bool bakedlightmapsupported();
             BakedLightSignal preparebakedsignal(const OpaqueInputs &inputs, int samples);
             int lightmapbakesignalmode();
+            void preloadbakedsignalshader(bool multisampled);
             extern int lightmapsignaldebug;
             extern int lightmapvisibilitydebug;
             extern int lightmapvisibilitystats;

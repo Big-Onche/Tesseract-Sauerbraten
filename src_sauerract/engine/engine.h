@@ -79,6 +79,17 @@ extern uchar *loadalphamask(Texture *t);
 extern Texture *cubemapload(const char *name, bool mipit = true, bool msg = true, bool transient = false);
 extern void drawcubemap(int size, const vec &o, float yaw, float pitch, const cubemapside &side, bool onlysky = false);
 extern void loadshaders();
+struct RequiredShaderLoad
+{
+    RequiredShaderLoad();
+    ~RequiredShaderLoad();
+    RequiredShaderLoad(const RequiredShaderLoad &) = delete;
+    RequiredShaderLoad &operator=(const RequiredShaderLoad &) = delete;
+
+private:
+    bool previous;
+};
+
 extern GLuint compilecomputeprogram(const char *name, const char **sources, int numsources);
 extern uint queuecomputeprogram(const char *name, const char **sources, int numsources);
 extern bool pollcomputeprogram(uint &ticket, GLuint &program);
@@ -166,6 +177,7 @@ extern void gl_drawview();
 extern void gl_drawmainmenu();
 extern void gl_drawhud();
 extern void gl_setupframe(bool force = false);
+extern void gl_preparemaplighting();
 extern void gl_drawframe();
 extern void cleanupgl();
 extern void drawminimap();

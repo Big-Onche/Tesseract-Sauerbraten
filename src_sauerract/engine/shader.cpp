@@ -7,6 +7,7 @@
 #include "../renderer/renderer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <list>
@@ -26,6 +27,17 @@ static hashnameset<Shader> shaders(256);
 static Shader *slotshader = NULL;
 static vector<SlotShaderParam> slotparams;
 static bool standardshaders = false, forceshaders = true, loadedshaders = false;
+static bool requireshaderload = false;
+
+RequiredShaderLoad::RequiredShaderLoad() : previous(requireshaderload)
+{
+    requireshaderload = true;
+}
+
+RequiredShaderLoad::~RequiredShaderLoad()
+{
+    requireshaderload = previous;
+}
 
 VAR(maxvsuniforms, 1, 0, 0);
 VAR(maxfsuniforms, 1, 0, 0);
@@ -566,7 +578,17 @@ namespace
     bool takeprogram(const ProgramRequest &job, bool wait, GLuint &program)
     {
         std::unique_lock<std::mutex> lock(compiler.mutex);
-        if(wait) compiler.changed.wait(lock, [&job] { return job->done; });
+        if(wait && requireshaderload)
+        {
+            while(!compiler.changed.wait_for(lock, std::chrono::milliseconds(100), [&job] { return job->done; }))
+            {
+                lock.unlock();
+                clientkeepalive();
+                SDL_PumpEvents();
+                lock.lock();
+            }
+        }
+        else if(wait) compiler.changed.wait(lock, [&job] { return job->done; });
         if(!job->done) return false;
         program = job->program;
         job->program = 0;
@@ -988,7 +1010,7 @@ static Shader *pollqueuedshader(const char *name, bool &pending)
     auto request = pendingshaders.find(name);
     if(request == pendingshaders.end()) return nullptr;
     Shader *s = shaders.access(name);
-    if(!takeprogram(request->second, false, s->program))
+    if(!takeprogram(request->second, requireshaderload, s->program))
     {
         pending = true;
         return nullptr;
@@ -1464,7 +1486,7 @@ Shader *newshader(int type, const char *name, const char *vs, const char *ps, Sh
     else findfragdatalocs(s, s.psstr);
     if(queuename && !strcmp(queuename, name))
     {
-        if(ProgramRequest job = requestglslprogram(s, true))
+        if(ProgramRequest job = requestglslprogram(s, !requireshaderload))
         {
             pendingshaders.emplace(name, job);
             s.type |= SHADER_INVALID;

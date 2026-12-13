@@ -62,6 +62,7 @@ namespace renderer
         void worldready(bool authoredchanged);
         void mapchanged();
         void update();
+        void waitforscene();
         void cleanup();
 
         // Call prepare before binding or dispatching a world query.

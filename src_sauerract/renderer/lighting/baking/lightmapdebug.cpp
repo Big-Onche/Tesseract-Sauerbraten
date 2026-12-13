@@ -823,6 +823,29 @@ namespace renderer::lighting::baking
         return result;
     }
 
+    static Shader *loadbakedsignalshader(bool multisampled, bool collect, bool visibilitydebug, bool fillmissing, bool shaded)
+    {
+        defformatstring(name, "lightmap_baked_signal_%d_%d_%d_%d_%d_%d", multisampled, gdepthformat, collect, visibilitydebug, fillmissing, shaded);
+        if(failedshaders.count(name)) return nullptr;
+        Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/baking/%s.cfg; "
+                                        "exec sauerract/config/glsl/lighting/baking/lightmapdebug.cfg; lightmapbakesignalshader %s %d %d %d %d %d",
+                                        visibilitydebug ? "visibilitydebug" : "visibility",
+                                        name, multisampled, collect, visibilitydebug, fillmissing, shaded);
+        if(shader && shader != nullshader) return shader;
+        failedshaders.insert(name);
+        conoutf(CON_ERROR, "Could not load the baked lighting preview shader %s.", name);
+        return nullptr;
+    }
+
+    void preloadbakedsignalshader(bool multisampled)
+    {
+        const bool collect = lightmapvisibilityactive();
+        const bool visibilitydebug = collect && lightmapvisibilitydebug;
+        const bool fillmissing = lightmapautomaticdisplay() && !lightmapsignaldebug && !visibilitydebug;
+        const bool shaded = !lightmapbakesignaldebugmode() && !lightmapvisibilitydebug;
+        loadbakedsignalshader(multisampled, collect, visibilitydebug, fillmissing, shaded);
+    }
+
     GLuint renderlightmapbakesignal(const OpaqueInputs &inputs, bool multisampled, int display)
     {
         const GLuint depth = inputs.depth, normal = inputs.normal;
@@ -849,18 +872,8 @@ namespace renderer::lighting::baking
 
         const bool debug = visibilitydebug || lightmapbakesignaldebugmode() != 0;
         const bool shaded = !debug && !lightmapvisibilitydebug;
-        defformatstring(name, "lightmap_baked_signal_%d_%d_%d_%d_%d_%d", multisampled, gdepthformat, collect, visibilitydebug, fillmissing, shaded);
-        if(failedshaders.count(name)) return 0;
-        Shader *shader = generateshader(name, "exec sauerract/config/glsl/lighting/baking/%s.cfg; "
-                                        "exec sauerract/config/glsl/lighting/baking/lightmapdebug.cfg; lightmapbakesignalshader %s %d %d %d %d %d",
-                                        visibilitydebug ? "visibilitydebug" : "visibility",
-                                        name, multisampled, collect, visibilitydebug, fillmissing, shaded);
-        if(!shader || shader == nullshader)
-        {
-            failedshaders.insert(name);
-            conoutf(CON_ERROR, "Could not load the baked lighting preview shader %s.", name);
-            return 0;
-        }
+        Shader *shader = loadbakedsignalshader(multisampled, collect, visibilitydebug, fillmissing, shaded);
+        if(!shader) return 0;
 
         if(shaded) setupbakedmesh(layout);
         LightmapProfile cpu(profiling::LIGHTMAP_DEBUG_CPU, debug);

@@ -359,7 +359,7 @@ namespace renderer
             return true;
         }
 
-        static void service()
+        static void service(bool loading = false)
         {
             if(job && job->done.load(std::memory_order_acquire))
             {
@@ -436,7 +436,7 @@ namespace renderer
             }
 
             if(!consumers || (submitted == requested && published && !instancesneedbuild(*published)) ||
-               (published && submitted != requested && totalmillis - editmillis < 35) || totalmillis < retrymillis) return;
+               (published && submitted != requested && !loading && totalmillis - editmillis < 35) || totalmillis < retrymillis) return;
 
             auto start = std::chrono::steady_clock::now();
             if(!published) published = std::make_unique<Update>();
@@ -472,6 +472,25 @@ namespace renderer
         {
             service();
             pollbenchmark();
+        }
+
+        void waitforscene()
+        {
+            if(!consumers || mainmenu || !scenepending()) return;
+            Uint32 lastpump = SDL_GetTicks();
+            while(scenepending())
+            {
+                service(true);
+                // Allocation or worker creation can fail. The normal renderer can retry them later.
+                if((!job && !pending) || !scenepending()) break;
+                if(SDL_GetTicks() - lastpump >= 100)
+                {
+                    clientkeepalive();
+                    SDL_PumpEvents();
+                    lastpump = SDL_GetTicks();
+                }
+                SDL_Delay(1);
+            }
         }
 
         bool prepare()

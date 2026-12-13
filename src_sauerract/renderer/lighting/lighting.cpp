@@ -15,7 +15,7 @@ namespace renderer
     {
         namespace
         {
-            bool mapready, requested, active, viewhmmreceiver, backendsetting;
+            bool mapready, preparationpending, requested, active, viewhmmreceiver, backendsetting;
             DirectLayout layout, shadinglayout, capturelayout;
             VisibilityShader visibilityshader, diagnosticshader;
             Shader *baseshader, *captureshader, *directshader, *signaldisplay, *temporalshader;
@@ -92,6 +92,7 @@ namespace renderer
             if(backendsetting != bool(raytracedlighting))
             {
                 backendsetting = raytracedlighting != 0;
+                preparationpending = backendsetting;
                 requested = false;
                 resetphysical();
             }
@@ -109,6 +110,7 @@ namespace renderer
         void maploaded()
         {
             mapready = true;
+            preparationpending = true;
             baking::queuemaplightingload();
             invalidatelightinghistory();
         }
@@ -116,6 +118,7 @@ namespace renderer
         void mapunloaded()
         {
             mapready = false;
+            preparationpending = false;
             requested = false;
             resetphysical(true);
             baking::clearworldreceiver();
@@ -123,7 +126,7 @@ namespace renderer
             clearmaplights();
         }
 
-        void beginview(int samples, bool preserve, bool hmmreceiver)
+        void beginview(int samples, bool preserve, bool hmmreceiver, bool loading)
         {
             if(mapready) probes::beginview();
             if(!raytracedlighting || !mapready)
@@ -174,6 +177,7 @@ namespace renderer
             const bool skydebug = !lightingdebug && skydebugvisibilityrequested() && skytracedebug();
             const bool diagnostics = !lightingdebug && visibilitydiagnosticsrequested();
             updatevisibility(shadows || hmmvisibility || skydebug || diagnostics);
+            if(loading && (shadows || hmmvisibility || skydebug || diagnostics)) raytracing::waitforscene();
             if(shadows || hmmvisibility) visibilityshader = preparevisibilityshader(layout, hmmreceiver, false);
             // Choose the backend before G-buffer and atlas work. Legacy keeps its shadows while RT is queued.
             if((shadows && !visibilityshader.shader) || visibilityshader.pending)
@@ -298,6 +302,38 @@ namespace renderer
             return active && !drawtex;
         }
 
+        bool preparationneeded()
+        {
+            return mapready && preparationpending && raytracedlighting;
+        }
+
+        void prepareview(int samples, bool preserve, bool hmmreceiver)
+        {
+            preparationpending = false;
+            beginview(samples, preserve, hmmreceiver, true);
+            if(!physical())
+            {
+                if(baseshader) conoutf(CON_WARN, "Required ray-traced visibility is unavailable. Using Legacy lighting.");
+                return;
+            }
+
+            preloadlocaldepthshader(samples != 0);
+            if(layout.indirect) baking::preloadbakedsignalshader(samples != 0);
+            // Camera visibility can add or remove direct signal demand on any frame.
+            setupcapture(0);
+            setupcapture(DIRECT_DIFFUSE);
+            if(spatialshader) preloadfiltershaders(samples);
+            preloadsignaldebugshaders(samples, scaledsignals);
+            if(!lightingdebug)
+            {
+                if(!probes::active() && lightingskydebug && (!diagnosticshader.shader || !diagnosticshader.skydebug))
+                    loadskydebugshader(layout);
+                const int localmode = abs(diagnosticshader.localdebug)%20;
+                if(lightingsamplingdebug && !diagnosticshader.mode && !diagnosticshader.skydebug && localmode != 1 && localmode != 2)
+                    loadsamplingdebugshader(layout);
+            }
+        }
+
         void updatelights()
         {
             if(!mapready || drawtex) return;
@@ -367,6 +403,7 @@ namespace renderer
         void cleanup()
         {
             // Standard shader programs are destroyed by the renderer's shader manager.
+            preparationpending = mapready;
             requested = false;
             resetphysical(true);
         }

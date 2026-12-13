@@ -103,11 +103,13 @@ namespace renderer
         bool setupsignals(int samples, bool split, int compactmask, bool fused);
         void cleanupsignals();
         int setupscaledlighting(int samples, int demand);
+        void preloadsignaldebugshaders(int samples, int scaled);
         int scaleddiagnosticrequests();
         int compactlightingmask(int scaled, int reconstruction);
         const char *lightingresolutionprofile();
         int temporalrequests();
         int spatialrequests();
+        void preloadfiltershaders(int samples);
         Shader *loadspatialshader(const DirectLayout &layout, bool prepared = false);
         Shader *loadspatialdebugshader();
         void beginlightinghistoryframe(int checkerboard);
@@ -257,6 +259,7 @@ namespace renderer
         void tightenspotbounds(const GPULight &light, vec &center, float &range);
         void collectlocalbounds(const GPULight *statics, const GPULight *dynamics, LightStorage &storage);
         bool buildlocalgrid(LightStorage &storage, uint32_t sunflags, int samplewidth, int sampleheight, bool checkerboard);
+        void preloadlocaldepthshader(bool multisample);
         bool refinelocalgrid(const LightStorage &storage, int samples);
         const LocalLightBounds *localreceiverbounds(int &count);
         const GPULight &storedlight(int slot);
@@ -280,7 +283,9 @@ namespace renderer
 
         void maploaded();
         void mapunloaded();
-        void beginview(int samples, bool preserve, bool hmmreceiver);
+        bool preparationneeded();
+        void prepareview(int samples, bool preserve, bool hmmreceiver);
+        void beginview(int samples, bool preserve, bool hmmreceiver, bool loading = false);
         bool physical();
         void updatelights();
         void shadeopaque(const OpaqueInputs &inputs);

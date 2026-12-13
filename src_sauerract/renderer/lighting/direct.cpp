@@ -427,16 +427,28 @@ namespace renderer
             else conoutf("No physical lighting dimensions available");
         });
 
+        static Shader *loadresolutiondebugshader(int samples)
+        {
+            defformatstring(name, "physicallighting_resolution_debug_%d_%d", int(samples != 0), gdepthformat);
+            Shader *debug = generateshader(name, "exec sauerract/config/glsl/lighting/resolutiondebug.cfg; physicallightresolutiondebugshader %s %d",
+                                           name, int(samples != 0));
+            return debug != nullshader ? debug : nullptr;
+        }
+
+        void preloadsignaldebugshaders(int samples, int scaled)
+        {
+            if(lightingcheckerboarddebug && (scaled & (1 << lightingcheckerboardsignal)) && hwtexunits >= 8)
+                loadcheckerboardshader(samples, true);
+            if(lightingresolutiondebug && scaled) loadresolutiondebugshader(samples);
+        }
+
         static bool displayresolutiondebug(int samples, const TemporalOutput *history, const GLuint *reconstructed,
                                            int scaled, int checkerboard, int upscale)
         {
             const int signal = lightingresolutiondebug <= 2 ? lightingresolutiondebug - 1 : lightingtemporalsignal;
             if(!(scaled & (1 << signal))) return false;
-            defformatstring(name, "physicallighting_resolution_debug_%d_%d", int(samples != 0), gdepthformat);
-            Shader *debug = generateshader(name, "exec sauerract/config/glsl/lighting/resolutiondebug.cfg; physicallightresolutiondebugshader %s %d",
-                                           name, int(samples != 0));
-            if(!debug || debug == nullshader) return false;
-
+            Shader *debug = loadresolutiondebugshader(samples);
+            if(!debug) return false;
             const SignalBuffers &buffer = reducedcapture[signal];
             const GLuint textures[] = { buffer.textures[signal], reconstructed[signal], signal ? history[signal].sky : history[signal].direct };
             const ScopedSignalTextures binding(GL_TEXTURE_RECTANGLE, 8, 3, textures);

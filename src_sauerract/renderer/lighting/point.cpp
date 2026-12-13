@@ -304,6 +304,11 @@ namespace renderer
             return true;
         }
 
+        void preloadlocaldepthshader(bool multisample)
+        {
+            if(glDispatchCompute_ && glMemoryBarrier_) localdepthprogram(multisample);
+        }
+
         bool refinelocalgrid(const LightStorage &storage, int samples)
         {
             if(!storage.refinedgridbase) return false;

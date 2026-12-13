@@ -981,6 +981,15 @@ namespace renderer
             return shader != nullshader ? shader : nullptr;
         }
 
+        void preloadfiltershaders(int samples)
+        {
+            if(hwtexunits < 14) return;
+            const DirectLayout layout = { samples ? RESOLVE : SINGLE, gdepthformat, usepacknorm() };
+            loadfilterguideshader(samples != 0);
+            loadvarianceshader(layout, true);
+            loadspatialshader(layout, true);
+        }
+
         Shader *loadtemporalshader(const DirectLayout &layout, bool debug, bool moments)
         {
             const int mode = layout.mode == SINGLE ? 0 : layout.mode == RESOLVE ? 1 : 2;

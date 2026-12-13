@@ -1354,6 +1354,7 @@ int main(int argc, char **argv)
         UI::update();
         menuprocess();
         tryedit();
+        if(!minimized) gl_preparemaplighting();
 
         if(!minimized && renderer::particles::gpuparticlesprofile) renderer::particles::beginprofileframe(frames + 1);
         if(lastmillis) game::updateworld();
