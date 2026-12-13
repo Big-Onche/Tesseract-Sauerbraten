@@ -1585,16 +1585,25 @@ void rendertransparent()
 
         if(wireframe && editmode) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
+        GLuint modelprobes = 0;
+        if(layer == 3 && !drawtex && !(editmode && fullbright) && renderer::lighting::probes::active())
+        {
+            const renderer::lighting::OpaqueInputs inputs = { msaalight ? mscolortex : gcolortex, msaalight ? msnormaltex : gnormaltex,
+                                                              msaalight ? msdepthtex : gdepthtex, deferredshadowoffset(msaalight != 0, true),
+                                                              false, false };
+            modelprobes = renderer::lighting::probes::rendersignal(inputs, msaalight ? msaasamples : 0, false, 0);
+        }
+
         if(msaalight)
         {
             glBindFramebuffer_(GL_FRAMEBUFFER, mshdrfbo);
-            if((ghasstencil && msaaedgedetect) || msaalight==2) loopi(2) renderlights(sx1, sy1, sx2, sy2, tiles, layer+1, i+1, true);
-            else renderlights(sx1, sy1, sx2, sy2, tiles, layer+1, 3, true);
+            if((ghasstencil && msaaedgedetect) || msaalight==2) loopi(2) renderlights(sx1, sy1, sx2, sy2, tiles, layer+1, i+1, true, modelprobes);
+            else renderlights(sx1, sy1, sx2, sy2, tiles, layer+1, 3, true, modelprobes);
         }
         else
         {
             glBindFramebuffer_(GL_FRAMEBUFFER, hdrfbo);
-            renderlights(sx1, sy1, sx2, sy2, tiles, layer+1, 0, true);
+            renderlights(sx1, sy1, sx2, sy2, tiles, layer+1, 0, true, modelprobes);
         }
 
         switch(layer)

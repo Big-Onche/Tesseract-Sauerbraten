@@ -733,9 +733,12 @@ static void renderrasterlights(float bsx1, float bsy1, float bsx2, float bsy2, c
     const GLenum probetarget = msaapass ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_RECTANGLE;
     if(bakedmode)
     {
-        glActiveTexture_(GL_TEXTURE2);
-        glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &atlasbinding);
-        glBindTexture(GL_TEXTURE_RECTANGLE, baked.atlas);
+        if(!transparent)
+        {
+            glActiveTexture_(GL_TEXTURE2);
+            glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &atlasbinding);
+            glBindTexture(GL_TEXTURE_RECTANGLE, baked.atlas);
+        }
         if(bakedmode == 2)
         {
             glActiveTexture_(GL_TEXTURE0 + 18);
@@ -845,8 +848,11 @@ static void renderrasterlights(float bsx1, float bsy1, float bsx2, float bsy2, c
     }
     if(bakedmode)
     {
-        glActiveTexture_(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_RECTANGLE, GLuint(atlasbinding));
+        if(!transparent)
+        {
+            glActiveTexture_(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_RECTANGLE, GLuint(atlasbinding));
+        }
         if(bakedmode == 2)
         {
             glActiveTexture_(GL_TEXTURE0 + 18);
@@ -856,9 +862,11 @@ static void renderrasterlights(float bsx1, float bsy1, float bsx2, float bsy2, c
     }
 }
 
-void renderlights(float bsx1, float bsy1, float bsx2, float bsy2, const uint *tilemask, int stencilmask, int msaapass, bool transparent)
+void renderlights(float bsx1, float bsy1, float bsx2, float bsy2, const uint *tilemask, int stencilmask, int msaapass, bool transparent, GLuint probes)
 {
-    renderrasterlights(bsx1, bsy1, bsx2, bsy2, tilemask, stencilmask, msaapass, transparent, {});
+    renderer::lighting::baking::BakedLightSignal baked;
+    baked.probes = probes;
+    renderrasterlights(bsx1, bsy1, bsx2, bsy2, tilemask, stencilmask, msaapass, transparent, baked);
 }
 
 void shademinimap(const vec &color)
