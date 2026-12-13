@@ -1782,7 +1782,6 @@ void rendergbuffer(bool depthclear)
     else if(!drawtex)
     {
         rendermodelbatches();
-        game::renderfirstpersonbody();
         GLERROR;
         renderstains(STAINBUF_OPAQUE, true);
         renderstains(STAINBUF_MAPMODEL, true);

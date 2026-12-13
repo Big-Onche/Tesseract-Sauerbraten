@@ -76,7 +76,6 @@ namespace game
     extern dynent *iterdynents(int i);
     extern int numdynents();
     extern void rendergame();
-    extern void renderfirstpersonbody();
     extern void renderavatar();
     extern bool isplayermodel(const char *name);
     extern void renderplayerpreview(int model, int team, int weap);

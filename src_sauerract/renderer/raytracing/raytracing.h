@@ -40,7 +40,7 @@ namespace renderer
         void begininstances();
         void endinstances();
         void trackmodel(const void *key, model &m, const vec &origin, float yaw, float pitch, float roll, const vec &scale,
-                        unsigned int mask, bool shadowonly = false);
+                        unsigned int mask, bool shadowonly = false, bool firstperson = false);
 
         void trackmodel(const void *key, const char *name, const vec &origin, float yaw, float pitch, float roll, float scale, unsigned int mask);
         bool beginpose(const void *key, const model &m, bool mapmodel);

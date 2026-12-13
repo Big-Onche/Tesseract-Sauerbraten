@@ -951,7 +951,8 @@ hasboundbox:
                 endpose();
             }
         }
-        else trackmodel(d, *m, o, yaw, pitch, roll, vec(size, size, size), m->deforms() ? CHARACTER : DYNAMIC, (flags & MDL_ONLYSHADOW) != 0);
+        else trackmodel(d, *m, o, yaw, pitch, roll, vec(size, size, size), m->deforms() ? CHARACTER : DYNAMIC,
+                        (flags & MDL_ONLYSHADOW) != 0, (flags & MDL_FIRSTPERSON) != 0);
     }
 
     if(flags&MDL_NORENDER) anim |= ANIM_NORENDER;
@@ -1152,7 +1153,7 @@ void renderclient(dynent *d, const char *mdlname, modelattach *attachments, int 
     }
     if(d->ragdoll && (!ragdoll || (anim&ANIM_INDEX)!=ANIM_DYING)) DELETEP(d->ragdoll);
     if(!((anim>>ANIM_SECONDARY)&ANIM_INDEX)) anim |= (ANIM_IDLE|ANIM_LOOP)<<ANIM_SECONDARY;
-    if(d!=player && !(anim&ANIM_RAGDOLL)) flags |= MDL_CULL_VFC | MDL_CULL_OCCLUDED | MDL_CULL_QUERY;
+    if(d!=player && !(anim&ANIM_RAGDOLL) && !(flags&MDL_FIRSTPERSON)) flags |= MDL_CULL_VFC | MDL_CULL_OCCLUDED | MDL_CULL_QUERY;
     if(d->type==ENT_PLAYER) flags |= MDL_FULLBRIGHT;
     else flags |= MDL_CULL_DIST;
     if(d->state==CS_LAGGED) fade = min(fade, 0.3f);

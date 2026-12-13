@@ -136,7 +136,7 @@ struct animmodel : model
         bool alphablended() const { return flags&ALPHA_BLEND && tex->type&Texture::ALPHA; }
         bool dithered() const { return (flags&DITHER) != 0; }
         bool decaled() const { return decal != NULL; }
-        bool firstpersonmasked() const { return fpalpha != NULL; }
+        bool firstpersonmasked() const { return fpalpha && fpalpha != notexture; }
         bool shouldcullface() const { return (flags&CULL_FACE) != 0; }
         bool doublesided() const { return (flags&DOUBLE_SIDED) != 0; }
 

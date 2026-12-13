@@ -160,7 +160,7 @@ namespace game
             hold = attack = ANIM_TAUNT;
             delay = 1000;
         }
-        modelattach a[5];
+        modelattach a[5], weapon;
         static const char * const vweps[] = {"vwep/fist", "vwep/shotg", "vwep/chaing", "vwep/rocket", "vwep/rifle", "vwep/gl", "vwep/pistol"};
         int ai = 0;
         if(vwep && (!mdl.vwep || d->gunselect!=GUN_FIST) && d->gunselect<=GUN_PISTOL)
@@ -171,7 +171,9 @@ namespace game
                 vanim = ANIM_VWEP_SHOOT;
                 vtime = lastaction;
             }
-            a[ai++] = modelattach("tag_weapon", mdl.vwep ? mdl.vwep : vweps[d->gunselect], vanim, vtime);
+            int weaponflags = flags&MDL_FIRSTPERSON ? MDL_ONLYSHADOW : 0;
+            weapon = modelattach("tag_weapon", mdl.vwep ? mdl.vwep : vweps[d->gunselect], vanim, vtime, weaponflags);
+            if(!weaponflags) a[ai++] = weapon;
         }
         if(d->state==CS_ALIVE)
         {
@@ -190,6 +192,7 @@ namespace game
             d->muzzle = vec(-1, -1, -1);
             a[ai++] = modelattach("tag_muzzle", &d->muzzle);
         }
+        if(weapon.flags&MDL_ONLYSHADOW) a[ai++] = weapon;
         const char *mdlname = mdl.ffa;
         switch(testteam ? testteam-1 : team)
         {
@@ -315,6 +318,9 @@ namespace game
         renderplayer(d, getplayermodelinfo(d), onlyshadow, team, fade);
     }
 
+    static void renderfirstpersonbody(fpsent *d);
+    VARP(firstpersonbody, 0, 0, 1);
+
     void rendergame()
     {
         ai::render();
@@ -351,7 +357,9 @@ namespace game
                 fade -= clamp(float(lastmillis - (d->lastupdate + max(ragdollmillis - ragdollfade, 0)))/min(ragdollmillis, ragdollfade), 0.0f, 1.0f);
             renderplayer(d, fade);
         }
-        if(exclude)
+        fpsent *body = firstpersonbody && !editmode && !third ? hudplayer() : NULL;
+        if(body && body->state == CS_ALIVE) renderfirstpersonbody(body);
+        else if(exclude)
             renderplayer(exclude, 1, true);
         else if(!f && (player1->state==CS_ALIVE || (player1->state==CS_EDITING && third) || (player1->state==CS_DEAD && !hidedead)))
             renderplayer(player1, 1, third ? false : true);
@@ -367,7 +375,6 @@ namespace game
     }
 
     VARP(hudgun, 0, 1, 1);
-    VARP(firstpersonbody, 0, 0, 1);
     FVAR(firstpersonbodyforward, -10, -4, 10);
     FVAR(firstpersonbodyside, -10, 0, 10);
     FVAR(firstpersonbodypitch, -90, 28, 90);
@@ -476,12 +483,8 @@ namespace game
         }
     }
 
-    void renderfirstpersonbody()
+    static void renderfirstpersonbody(fpsent *d)
     {
-        if(!firstpersonbody || editmode || isthirdperson()) return;
-        fpsent *d = hudplayer();
-        if(d->state != CS_ALIVE) return;
-
         int team = teamskins || m_teammode ? (isteam(player1->team, d->team) ? 1 : 2) : 0;
         physent *view = camera1;
         physent camera = *view;
@@ -494,9 +497,7 @@ namespace game
         vecfromyawpitch(d->yaw, 0, 0, -1, side);
         d->o.madd(forward, firstpersonbodyforward).madd(side, firstpersonbodyside);
         d->pitch = firstpersonbodypitch;
-        setfirstpersonmodel(true);
-        renderplayer(d, getplayermodelinfo(d), false, team, 1, false, false, false, MDL_NOBATCH);
-        setfirstpersonmodel(false);
+        renderplayer(d, getplayermodelinfo(d), false, team, 1, false, true, false, MDL_FIRSTPERSON);
         d->o = position;
         d->pitch = pitch;
         camera1 = view;

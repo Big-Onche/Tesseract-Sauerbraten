@@ -20,7 +20,7 @@ namespace renderer
             float yaw, pitch, roll;
             uint id, mask;
             int posetime = 0;
-            bool requirepose = false;
+            bool requirepose = false, firstperson = false;
             std::shared_ptr<MeshData> pose;
         };
 
@@ -39,12 +39,12 @@ namespace renderer
 
         bool beginpose(const void *key, const model &m, bool mapmodel)
         {
-            if(!key || !rtanimationtriangles || drawtex || !trackingmodels() || !m.name) return false;
+            if(!key || drawtex || !trackingmodels() || !m.name) return false;
             auto &records = mapmodel ? maptracked : (collecting ? incoming : tracked);
             auto found = records.find(key);
             if(found == records.end()) return false;
             TrackedModel &record = found->second;
-            if(!(record.mask & CHARACTER) || m.name != record.name ||
+            if(!(record.firstperson || (rtanimationtriangles && (record.mask & CHARACTER))) || m.name != record.name ||
                (record.pose && record.posetime + rtdynamicinterval > totalmillis) ||
                (record.pose && record.posetime == totalmillis)) return false;
             record.posetime = totalmillis;
@@ -116,7 +116,7 @@ namespace renderer
         }
 
         void trackmodel(const void *key, model &m, const vec &origin, float yaw, float pitch, float roll, const vec &scale, uint mask,
-                        bool shadowonly)
+                        bool shadowonly, bool firstperson)
         {
             if(!collecting || !key || !m.name) return;
             auto old = tracked.find(key);
@@ -124,6 +124,7 @@ namespace renderer
             record.name = m.name;
             record.id = old == tracked.end() ? nextdynamic++ : old->second.id;
             record.mask = mask;
+            record.firstperson = firstperson;
             const float seconds = lastmillis/1000.0f;
             record.origin = origin;
             record.yaw = yaw + m.spinyaw*seconds;
@@ -131,9 +132,10 @@ namespace renderer
             record.roll = roll + m.spinroll*seconds;
             record.scale = scale;
             // A hidden animated body enters the scene once its pose BLAS is ready.
-            record.requirepose = shadowonly && (mask & CHARACTER) && rtanimationtriangles;
-            const bool deformable = (mask & RAGDOLL) || (rtanimationtriangles && (mask & CHARACTER));
-            if(deformable && old != tracked.end() && old->second.mask == mask && old->second.name == record.name)
+            record.requirepose = firstperson || (shadowonly && (mask & CHARACTER) && rtanimationtriangles);
+            const bool deformable = firstperson || (mask & RAGDOLL) || (rtanimationtriangles && (mask & CHARACTER));
+            if(deformable && old != tracked.end() && old->second.mask == mask && old->second.name == record.name &&
+               old->second.firstperson == firstperson)
             {
                 record.pose = old->second.pose;
                 record.posetime = old->second.posetime;
