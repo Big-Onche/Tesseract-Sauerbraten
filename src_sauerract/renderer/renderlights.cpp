@@ -5,6 +5,7 @@
 #include "profiler.h"
 #include "hmm.h"
 #include "lighting/lighting.h"
+#include "lighting/baking/lightmap.h"
 #include "particles/particles.h"
 #include "cortao.h"
 #include "raytracing/raytracing.h"
@@ -88,7 +89,8 @@ static bool usehmmshadowoffset()
 static bool recordhmmshadowoffset()
 {
     const bool physical = renderer::lighting::physical();
-    return ((hmm && (!hmmshadowmaps || physical)) || renderer::lighting::probes::active()) &&
+    return ((hmm && (!hmmshadowmaps || physical || renderer::lighting::baking::lightmapbakesignalmode())) ||
+            renderer::lighting::probes::active()) &&
            maxdrawbufs >= 5 && hasAFBO && hasTF;
 }
 

@@ -73,11 +73,11 @@ namespace renderer::lighting::baking
             if(divisor) for(int64_t &component : v) component /= divisor;
         }
 
-        bool authoredplane(const LightmapTriangle &triangle, GridVertex (&points)[3], PlaneKey &plane)
+        bool authoredplane(const vec (&positions)[3], GridVertex (&points)[3], PlaneKey &plane)
         {
             loopi(3)
             {
-                const vec &pos = triangle.array->vdata[triangle.index[i]].pos;
+                const vec &pos = positions[i];
                 loopj(3)
                 {
                     const double coordinate = double(pos[j])*8;
@@ -91,6 +91,15 @@ namespace renderer::lighting::baking
             plane = { n[0], n[1], n[2], n[0]*points[0][0] + n[1]*points[0][1] + n[2]*points[0][2] };
             return true;
         }
+
+        bool authoredplane(const LightmapTriangle &triangle, GridVertex (&points)[3], PlaneKey &plane)
+        {
+            const vertex *vertices = triangle.array->vdata;
+            const vec positions[] = { vertices[triangle.index[0]].pos, vertices[triangle.index[1]].pos, vertices[triangle.index[2]].pos };
+            return authoredplane(positions, points, plane);
+        }
+
+        std::map<std::tuple<PlaneKey, ushort, ushort>, float> receiverplanes;
 
         uint component(std::vector<uint> &parents, uint id)
         {
@@ -148,6 +157,29 @@ namespace renderer::lighting::baking
             }
             for(uint id = 0; id < layout.triangles.size(); ++id) layout.triangles[id].surface = component(parents, id);
         }
+    }
+
+    float lightmapplane(const vec (&positions)[3], ushort texture, ushort layertexture)
+    {
+        GridVertex points[3];
+        PlaneKey plane;
+        if(!authoredplane(positions, points, plane)) return -65504.0f;
+        const auto key = std::make_tuple(plane, texture, layertexture);
+        const auto existing = receiverplanes.lower_bound(key);
+        if(existing != receiverplanes.end() && existing->first == key) return existing->second;
+
+        // Use the negative normal half-float encodings in the receiver attachment.
+        // Reserve the largest magnitude for geometry outside the plane table.
+        const uint bits = 0x0400u + uint(receiverplanes.size());
+        if(bits >= 0x7BFFu) return -65504.0f;
+        const float token = -std::ldexp(1.0f + float(bits & 1023u)/1024.0f, int(bits >> 10) - 15);
+        receiverplanes.emplace_hint(existing, key, token);
+        return token;
+    }
+
+    void clearlightmapplanes()
+    {
+        receiverplanes.clear();
     }
 
     static LightmapPolygon triangleprojection(const LightmapTriangle &triangle, float density)

@@ -24,6 +24,7 @@
  */
 
 #include "hmm.h"
+#include "lighting/baking/lightmap.h"
 #include "shadows/shadows.h"
 
 extern int smbbcull, smdistcull;
@@ -325,7 +326,7 @@ namespace renderer
             {
                 // The spare components hold amplitude, bias and the material UV offset.
                 vec4 origin, tangent, bitangent, normal;
-                vec2 tile;
+                vec tile; // xy is the tile offset, z is the authored plane token.
             };
             static_assert(offsetof(instance, tile) == 4*sizeof(vec4), "HMM instance attribute layout");
 
@@ -379,6 +380,7 @@ namespace renderer
                 const Texture *heighttexture = NULL;
                 vec4 sgen[3], tgen[3];
                 std::vector<ushort> edges;
+                std::vector<float> receiverplanes;
                 int first = 0;
                 float scale = 0, bias = 0;
                 bool instanceable = false, authoredprojection = true;
@@ -1700,8 +1702,9 @@ namespace renderer
             struct projectedkey
             {
                 int64_t position[3], normal[3], uv[2];
+                float receiverplane;
 
-                projectedkey(const vec &position, const vec &normal, const vec2 &texcoord)
+                projectedkey(const vec &position, const vec &normal, const vec2 &texcoord, float receiverplane) : receiverplane(receiverplane)
                 {
                     loopk(3)
                     {
@@ -1715,7 +1718,7 @@ namespace renderer
                 bool operator==(const projectedkey &other) const
                 {
                     loopk(3) if(position[k] != other.position[k] || normal[k] != other.normal[k]) return false;
-                    return uv[0] == other.uv[0] && uv[1] == other.uv[1];
+                    return uv[0] == other.uv[0] && uv[1] == other.uv[1] && receiverplane == other.receiverplane;
                 }
             };
 
@@ -1954,7 +1957,7 @@ namespace renderer
             {
                 vec2 uv[3], tilebase;
                 vec origin, tangent, bitangent, normal;
-                float winding;
+                float winding, receiverplane;
             };
 
             static vec tileposition(const tilesurface &surface, const vec2 &uv)
@@ -2007,7 +2010,8 @@ namespace renderer
                     bucket.bounds.offsetmax.max(offsetmax);
                 }
                 const vec4 bitangent(surface.bitangent, tile.x), normal(surface.normal, tile.y);
-                bucket.instances.push_back({ vec4(surface.origin, scale), vec4(surface.tangent, bias), bitangent, normal, relative });
+                bucket.instances.push_back({ vec4(surface.origin, scale), vec4(surface.tangent, bias), bitangent, normal,
+                                             vec(relative.x, relative.y, surface.receiverplane) });
             }
 
             struct seamtransition
@@ -2520,6 +2524,7 @@ namespace renderer
                 vec direction = normals[0].squaredlen() > 1e-20f ? vec(normals[0]).normalize() : planenormal;
                 surface.normal = direction;
                 surface.winding = winding;
+                surface.receiverplane = batch.receiverplanes[sourceindex];
                 vec2 duv = vec2(uv[1]).sub(uv[0]), dv = vec2(uv[2]).sub(uv[0]);
                 surface.tangent = vec(ab).mul(dv.y).sub(vec(ac).mul(duv.y)).div(float(area));
                 surface.bitangent = vec(ac).mul(duv.x).sub(vec(ab).mul(dv.x)).div(float(area));
@@ -2607,14 +2612,14 @@ namespace renderer
                         vertex.pos = vec(vertex.basepos).add(vec(displacementnormal).mul(displacement));
                         const vec &tc = source[0]->tc;
                         vertex.tc = vec(tc).add(vec(source[1]->tc).sub(tc).mul(weights.y)).add(vec(source[2]->tc).sub(tc).mul(weights.z));
-                        // Authored vertices use Z for the projection axis. Mark projected vertices for the parallax fade.
-                        vertex.tc.z = -1.0f;
+                        // Authored vertices use a nonnegative projection axis. HMM stores its negative receiver token here.
+                        vertex.tc.z = surface.receiverplane;
                         if(batch.authoredprojection)
                         {
                             vertex.tc.x = surface.tilebase.x + sample.x;
                             vertex.tc.y = surface.tilebase.y + sample.y;
                         }
-                        projectedkey key(vertex.basepos, displacementnormal, vec2(vertex.tc.x, vertex.tc.y));
+                        projectedkey key(vertex.basepos, displacementnormal, vec2(vertex.tc.x, vertex.tc.y), surface.receiverplane);
                         auto found = vertexmap.find(key);
                         if(found != vertexmap.end() && projectedvertices[found->second].pos == vertex.pos &&
                            projectedvertices[found->second].basepos == vertex.basepos)
@@ -2955,6 +2960,15 @@ namespace renderer
                 batch.instanceable = i < va->texs && !surface.layer && primary == surface.vslot && glDrawElementsInstanced_ && glVertexAttribDivisor_;
                 const sourcemesh &source = batch.source->geometry;
                 margin = max(margin, max(fabsf(source.minheight*batch.scale + batch.bias), fabsf(source.maxheight*batch.scale + batch.bias)));
+                const elementset &element = cache.authored[i];
+                const vector<uint> &elementindices = indices[i];
+                batch.receiverplanes.reserve(elementindices.length()/3);
+                for(int j = 0; j + 2 < elementindices.length(); j += 3)
+                {
+                    const vec positions[] = { vertices[elementindices[j]].pos, vertices[elementindices[j + 1]].pos,
+                                              vertices[elementindices[j + 2]].pos };
+                    batch.receiverplanes.push_back(lighting::baking::lightmapplane(positions, element.texture, element.layertexture));
+                }
                 loopk(3) displacementtexgen(*primary, k, batch.sgen[k], batch.tgen[k]);
                 loopvj(indices[i])
                 {
@@ -3846,57 +3860,6 @@ namespace renderer
             return camera1->o.dist_to_bb(extent.bbmin, extent.bbmax) <= hmmdistance ? 1 : 2;
         }
 
-        bool visitbasegeometry(const vtxarray &va, basegeometryvisitor visit, void *data)
-        {
-            auto found = regioncaches.find(&va);
-            if(found == regioncaches.end() || !found->second.active) return false;
-            const regioncache &cache = found->second;
-            const stainmesh &mesh = cache.stains;
-            size_t offset = 0;
-            loopi(cache.draws.size())
-            {
-                const elementset &draw = cache.draws[i];
-                const size_t end = offset + draw.length;
-                for(; offset + 2 < end; offset += 3)
-                {
-                    stainvertex triangle[3];
-                    loopk(3)
-                    {
-                        const uint index = mesh.indices[offset + k] - va.voffset;
-                        triangle[k] = index < uint(va.verts) ?
-                            stainvertex{ va.vdata[index + va.voffset].basepos, vec(0, 0, 0) } : mesh.vertices[index - va.verts];
-                    }
-                    visit(i, triangle, data);
-                }
-                const cachedelement &element = cache.elements[i];
-                if(!element.source) continue;
-                const sourcemesh &source = element.source->geometry;
-                for(const instancegroup &group : element.groups)
-                {
-                    const int mode = groupmode(group, true, false);
-                    if(!mode) continue;
-                    for(uint j = group.first; j < group.first + group.count; ++j)
-                    {
-                        const instance &tile = mesh.instances[j];
-                        for(size_t first = 0; first + 2 < source.indices.size(); first += 3)
-                        {
-                            stainvertex triangle[3];
-                            loopk(3)
-                            {
-                                const sourcemesh::vertex &v = source.vertices[source.indices[first + k]];
-                                const vec2 uv = vec2(tile.tile).add(v.repeat).add(v.phase);
-                                const vec base = staintileposition(tile, uv);
-                                triangle[k] = { base, vec(tile.normal).mul(mode == 1 ? v.height*tile.origin.w + tile.tangent.w : 0.0f) };
-                            }
-                            if(group.reversed) swap(triangle[1], triangle[2]);
-                            visit(i, triangle, data);
-                        }
-                    }
-                }
-            }
-            return true;
-        }
-
         void drawshadowindices(vtxarray *va)
         {
             if(!va->tris) return;
@@ -4023,7 +3986,7 @@ namespace renderer
                     }
                     size_t instancestart = size_t(group.first)*sizeof(instance);
                     loopk(4) glVertexAttribPointer_(8 + k, 4, GL_FLOAT, GL_FALSE, sizeof(instance), (const void *)(instancestart + k*sizeof(vec4)));
-                    glVertexAttribPointer_(13, 2, GL_FLOAT, GL_FALSE, sizeof(instance), (const void *)(instancestart + offsetof(instance, tile)));
+                    glVertexAttribPointer_(13, 3, GL_FLOAT, GL_FALSE, sizeof(instance), (const void *)(instancestart + offsetof(instance, tile)));
                     GLsizei indices = GLsizei(source.geometry.indices.size());
                     {
                         profiletimer timer(PROFILE_INSTANCES, measure);

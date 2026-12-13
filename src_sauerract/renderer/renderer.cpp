@@ -93,7 +93,7 @@ namespace renderer
     }
 
     VARP(bloom, 0, 1, 1);
-    FVARR(bloomstrength, 0.0f, 2.0f, 8.0f);
+    FVARR(bloomstrength, 0.0f, 0.8f, 8.0f);
     FVARR(bloomthreshold, 0.0f, 1.0f, 64.0f);
     FVARR(bloomsoftknee, 0.0f, 0.5f, 1.0f);
     VARR(tonemap, 0, 2, 7);

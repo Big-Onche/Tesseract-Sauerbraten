@@ -99,6 +99,8 @@ namespace renderer
 
             // Chart and texel indices are valid only for the current layout revision.
             const LightmapLayout &lightmaplayout();
+            float lightmapplane(const vec (&positions)[3], ushort texture, ushort layertexture);
+            void clearlightmapplanes();
             LightmapReceiver lightmapreceiver(const LightmapTriangle &triangle, uint id, const vec2 &weights);
             vec2 lightmapatlasuv(const LightmapLayout &layout, const LightmapChart &chart, const LightmapPoint &grid);
             // Generated HMM vertices use basepos. The source triangle is identified by its authored element/index range.

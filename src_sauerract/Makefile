@@ -599,7 +599,8 @@ renderer/lighting/baking/lightmap.o: renderer/hmm.h
 renderer/lighting/baking/skybake.o: renderer/lighting/baking/lightmapinternal.h renderer/lighting/baking/lightmap.h renderer/profiler.h \
 	renderer/lighting/gi/gi.h renderer/lighting/lighting.h renderer/raytracing/internal.h renderer/renderer.h engine/engine.h \
 	renderer/lighting/probes/probes.h
-engine/octarender.o engine/rendergl.o renderer/lighting/lighting.o renderer/lighting/sky.o renderer/lighting/gi/gi.o: renderer/lighting/baking/lightmap.h
+engine/octarender.o engine/rendergl.o renderer/hmm.o renderer/renderlights.o renderer/lighting/lighting.o renderer/lighting/sky.o \
+    renderer/lighting/gi/gi.o: renderer/lighting/baking/lightmap.h
 engine/rendergl.o renderer/renderlights.o game/render.o renderer/lighting/lighting.o renderer/lighting/sky.o renderer/lighting/gi/gi.o \
 renderer/lighting/baking/lightmap.o renderer/lighting/baking/lightmapdebug.o renderer/lighting/probes/probes.o: renderer/lighting/probes/probes.h
 renderer/lighting/probes/probes.o: renderer/lighting/baking/lightmapinternal.h renderer/lighting/baking/lightmap.h \

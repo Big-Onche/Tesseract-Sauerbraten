@@ -123,6 +123,7 @@ namespace renderer
             resetphysical(true);
             baking::clearworldreceiver();
             baking::unloadlightmaps();
+            baking::clearlightmapplanes();
             clearmaplights();
         }
 
