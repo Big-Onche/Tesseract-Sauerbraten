@@ -14,6 +14,7 @@ struct shadowmapinfo
     ushort x, y, size;
     uchar sidemask, transparent, cacheable;
     int light;
+    float vsmsigma;
     shadowcacheval *cached;
     renderer::hmm::shadowstate hmmstate;
 };
@@ -40,8 +41,10 @@ void binddeferredshadowparams();
 void collectparticlesunshadows();
 void binddeferredshadowatlas();
 void binddeferredshadowauxtextures();
+void bindlocalshadowmoments();
+vec4 localshadowmomentparams(const shadowmapinfo &sm, bool spot);
 void setdeferredshadowglobals();
-void binddeferredpcsssampler();
+void bindcsmpcsssampler();
 
 struct shadowmesh;
 extern void findshadowvas(bool transparent = false);

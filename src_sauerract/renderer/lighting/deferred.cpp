@@ -2,7 +2,7 @@
 #include "lighttypes.h"
 #include "lightprofile.h"
 #include "baking/lightmap.h"
-#include "../shadows/sampling.h"
+#include "../shadows/shadowresources.h"
 #include "../profiler.h"
 #include "../cortao.h"
 #include "../particles/particles.h"
@@ -11,7 +11,7 @@
 #include "../skylight.h"
 #include "../volumetrics.h"
 
-VARFP(localshapes, 0, 1, 1, { cleardeferredlightshaders(); renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT); });
+VARFP(localshapes, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
 VARFP(localattenuation, 0, 1, 1, renderer::lighting::invalidatelightinghistory(renderer::lighting::TEMPORAL_DIRECT));
 VARFP(rasteremitterquality, 0, 2, 2, cleardeferredlightshaders());
 VARFP(rasteremitterdiffuse, 0, 1, 1, cleardeferredlightshaders());
@@ -71,7 +71,6 @@ Shader *loaddeferredlightshader(const char *type = NULL, int baked = 0)
     common[commonlen] = '\0';
 
     shadow[shadowlen++] = 'p';
-    if(!minimap && localshapes && (localsoftshadow || uselocalpcss())) shadow[shadowlen++] = 'w';
     if(smalpha > 1 && alphashadow > (smalphalights ? 0 : 1)) shadow[shadowlen++] = 'P';
     shadow[shadowlen] = '\0';
 
@@ -318,6 +317,7 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
         glBindTexture(GL_TEXTURE_RECTANGLE, cortaoactive ? renderer::cortao::outputtexture() : (aotex[2] ? aotex[2] : aotex[0]));
     }
     binddeferredshadowauxtextures();
+    bindlocalshadowmoments();
     renderer::skylight::binddeferred(renderedcsmstate() != 0);
     renderer::particles::bindshadowmap();
     const GLuint reflections = !drawtex && !transparent ? renderer::raytracing::reflectiontexture() : 0;
@@ -333,9 +333,9 @@ static void bindlighttexs(int msaapass = 0, bool transparent = false)
         glBindTexture(GL_TEXTURE_2D, reflections);
     }
     GLOBALPARAMF(rtReflectionActive, reflections ? 1.0f : 0.0f);
-    if((uselocalpcss() || (usecsmpcss() && renderedcsmstate())) && drawtex != DRAWTEX_MINIMAP)
+    if(usecsmpcss() && renderedcsmstate() && drawtex != DRAWTEX_MINIMAP)
     {
-        binddeferredpcsssampler();
+        bindcsmpcsssampler();
     }
     glActiveTexture_(GL_TEXTURE0);
 }
@@ -381,15 +381,10 @@ static LocalShaderParam lightshape("lightshape"), lightorientation("lightorienta
 static vec4 lightshapev[8], lightorientationv[8], lightdirectionv[8];
 static vec lighttransportv[8];
 
-static LocalShaderParam emitterparams("emitterparams"), emitterx("emitterx"), emittery("emittery"), emitterpcss("emitterpcss");
-static vec4 emitterparamsv[8], emitterxv[8], emitteryv[8], emitterpcssv[8];
-static LocalShaderParam shadowshape("shadowshape");
-static vec4 shadowshapev[8];
-static LocalShaderParam emitterdistance("emitterdistance");
-static vec2 emitterdistancev[8];
-static LocalShaderParam emittersoft("emittersoft"), emittersoftdistance("emittersoftdistance");
-static vec4 emittersoftv[8];
-static vec2 emittersoftdistancev[8];
+static LocalShaderParam emitterparams("emitterparams"), emitterx("emitterx"), emittery("emittery");
+static vec4 emitterparamsv[8], emitterxv[8], emitteryv[8];
+static LocalShaderParam shadowmoments("shadowmoments");
+static vec4 shadowmomentsv[8];
 static LocalShaderParam lightattenuationparam("lightattenuation");
 static vec4 lightattenuationv[8];
 static LocalShaderParam lightsecondaryparam("lightsecondary");
@@ -451,11 +446,6 @@ static inline void setlightparams(int i, const lightinfo &l)
     emitterparamsv[i] = p.emitter;
     emitterxv[i] = p.emitterx;
     emitteryv[i] = p.emittery;
-    emitterpcssv[i] = p.pcss;
-    shadowshapev[i] = p.shadowshape;
-    emitterdistancev[i] = p.distance;
-    emittersoftv[i] = p.soft;
-    emittersoftdistancev[i] = p.softdistance;
     lightattenuationv[i] = p.attenuation;
     lightposv[i] = p.position;
     if(glslversion >= 130)
@@ -474,6 +464,7 @@ static inline void setlightparams(int i, const lightinfo &l)
     {
         shadowparamsv[i] = p.shadow;
         shadowoffsetv[i] = p.shadowoffset;
+        shadowmomentsv[i] = localshadowmomentparams(shadowmaps[l.shadowmap], l.spot != 0);
     }
 }
 
@@ -497,15 +488,11 @@ static inline void setlightshader(Shader *s, int n, bool baselight, bool shadowm
     emitterparams.setv(emitterparamsv, n);
     emitterx.setv(emitterxv, n);
     emittery.setv(emitteryv, n);
-    emitterpcss.setv(emitterpcssv, n);
-    emitterdistance.setv(emitterdistancev, n);
-    emittersoft.setv(emittersoftv, n);
-    emittersoftdistance.setv(emittersoftdistancev, n);
     lightattenuationparam.setv(lightattenuationv, n);
     if(spotlight) spotparams.setv(spotparamsv, n);
     if(shadowmap)
     {
-        shadowshape.setv(shadowshapev, n);
+        shadowmoments.setv(shadowmomentsv, n);
         shadowparams.setv(shadowparamsv, n);
         shadowoffset.setv(shadowoffsetv, n);
     }
@@ -839,7 +826,7 @@ static void renderrasterlights(float bsx1, float bsy1, float bsx2, float bsy2, c
     }
     else if(avatar && !stencilmask) glDisable(GL_STENCIL_TEST);
 
-    if((uselocalpcss() || (usecsmpcss() && renderedcsmstate())) && drawtex != DRAWTEX_MINIMAP) { glBindSampler_(13, 0); glBindSampler_(14, 0); }
+    if(usecsmpcss() && renderedcsmstate() && drawtex != DRAWTEX_MINIMAP) glBindSampler_(13, 0);
 
     glDisable(GL_BLEND);
 

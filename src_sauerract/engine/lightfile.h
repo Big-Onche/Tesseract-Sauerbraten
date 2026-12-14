@@ -13,27 +13,26 @@ namespace lightfile
     enum
     {
         POSITION = 0, COLOR = 3, RANGE = 6, FLAGS, SHAPE, SOURCE_RADIUS, WIDTH, HEIGHT, ORIENTATION,
-        PCSS_ENABLED = 15, PCSS_QUALITY, PCSS_BLOCKERS, PCSS_SAMPLES, PCSS_PENUMBRA, PCSS_DISTANCE, PCSS_MINPIXELS,
-        SHADOW_ENABLED, INTENSITY, FLICKER_AMPLITUDE, FLICKER_FREQUENCY, FLICKER_NOISE, FLICKER_SEED,
+        SHADOW_ENABLED = ORIENTATION+3, INTENSITY, FLICKER_AMPLITUDE, FLICKER_FREQUENCY, FLICKER_NOISE, FLICKER_SEED,
         OFFSET_AMPLITUDE, OFFSET_FREQUENCY, OFFSET_NOISE, OFFSET_SEED, OFFSET_AXES, OFFSET_QUANTIZE = OFFSET_AXES+3,
         BLINK_FREQUENCY, BLINK_DUTY, BLINK_PHASE, BLINK_FADE,
         SINE_MINIMUM, SINE_MAXIMUM, SINE_PERIOD,
         ATTENUATION_EXPONENT, ATTENUATION_MINDISTANCE, ATTENUATION_EDGE, ATTENUATION_ENABLED, SECONDARY_COLOR, SECONDARY_RADIUS,
-        SHADOW_MODE, SOFT_MULTIPLIER, SOFT_RADIUS, SOFT_SAMPLES, SOFT_DISTANCE, SOFT_MINPIXELS, TWO_SIDED, NUMVALUES
+        TWO_SIDED, NUMVALUES
     };
 
     struct record
     {
         float values[NUMVALUES];
         bool positioned, attenuationexplicit;
+        int legacyshadowenabled;
 
-        record() : positioned(false), attenuationexplicit(false)
+        record() : positioned(false), attenuationexplicit(false), legacyshadowenabled(-1)
         {
             memset(values, 0, sizeof(values));
             values[COLOR] = values[COLOR+1] = values[COLOR+2] = 255;
             values[RANGE] = 128;
-            for(int i = PCSS_ENABLED; i <= SHADOW_ENABLED; ++i) values[i] = -1;
-            for(int i = SHADOW_MODE; i <= SOFT_MINPIXELS; ++i) values[i] = -1;
+            values[SHADOW_ENABLED] = -1;
             values[INTENSITY] = 1;
             values[FLICKER_FREQUENCY] = values[FLICKER_NOISE] = 1;
             values[OFFSET_FREQUENCY] = values[OFFSET_NOISE] = 1;
@@ -72,13 +71,6 @@ namespace lightfile
         { "yaw", ORIENTATION, 1, -360, 360, false, false },
         { "pitch", ORIENTATION+1, 1, -360, 360, false, false },
         { "roll", ORIENTATION+2, 1, -360, 360, false, false },
-        { "pcss.enabled", PCSS_ENABLED, 1, -1, 1, true, true },
-        { "pcss.quality", PCSS_QUALITY, 1, -1, 2, true, true },
-        { "pcss.blockers", PCSS_BLOCKERS, 1, -1, 32, true, true },
-        { "pcss.samples", PCSS_SAMPLES, 1, -1, 64, true, true },
-        { "pcss.max_penumbra", PCSS_PENUMBRA, 1, -1, 128, false, true },
-        { "pcss.distance", PCSS_DISTANCE, 1, -1, 16384, false, true },
-        { "pcss.min_pixels", PCSS_MINPIXELS, 1, -1, 1024, false, true },
         { "shadow.enabled", SHADOW_ENABLED, 1, -1, 1, true, true },
         { "intensity", INTENSITY, 1, 0, 64, false, true },
         { "flicker.amplitude", FLICKER_AMPLITUDE, 1, 0, 1, false, true },
@@ -104,12 +96,6 @@ namespace lightfile
         { "attenuation.enabled", ATTENUATION_ENABLED, 1, 0, 1, true, true },
         { "secondary.color", SECONDARY_COLOR, 1, 0, 16777215, true, true },
         { "secondary.radius", SECONDARY_RADIUS, 1, 0, 32767, false, true },
-        { "shadow.mode", SHADOW_MODE, 1, -1, 2, true, true },
-        { "soft.multiplier", SOFT_MULTIPLIER, 1, -1, 16, false, true },
-        { "soft.max_radius", SOFT_RADIUS, 1, -1, 32, false, true },
-        { "soft.samples", SOFT_SAMPLES, 1, -1, 8, true, true },
-        { "soft.distance", SOFT_DISTANCE, 1, -1, 16384, false, true },
-        { "soft.min_pixels", SOFT_MINPIXELS, 1, -1, 1024, false, true },
         { "emitter.two_sided", TWO_SIDED, 1, 0, 1, true, true }
     };
     static const char *const shapes[] = { "point", "sphere", "disk", "capsule", "rectangle" };
@@ -211,6 +197,14 @@ namespace lightfile
             if(!equals) return false;
             *equals = 0;
             char *key = trim(text), *value = trim(equals+1);
+            // Old sidecars used this key to override shadow casting itself.
+            if(!strcmp(key, "pcss.enabled"))
+            {
+                float enabled;
+                if(!numbers(value, &enabled, 1, -1, 1, true)) return false;
+                current.legacyshadowenabled = int(enabled);
+                return true;
+            }
             for(size_t i = 0; i < sizeof(properties)/sizeof(properties[0]); ++i)
             {
                 const property &p = properties[i];
@@ -222,10 +216,6 @@ namespace lightfile
                     return false;
                 }
                 if(!numbers(value, &current.values[p.index], p.count, p.minimum, p.maximum, p.integral)) return false;
-                if(((p.index >= PCSS_ENABLED && p.index <= SHADOW_ENABLED) || (p.index >= SHADOW_MODE && p.index <= SOFT_MINPIXELS)) &&
-                   current.values[p.index] < 0 && current.values[p.index] != -1)
-                    return false;
-                if((p.index == PCSS_BLOCKERS || p.index == PCSS_SAMPLES || p.index == SOFT_SAMPLES) && current.values[p.index] == 0) return false;
                 if(p.index == POSITION) current.positioned = true;
                 if(p.index == ATTENUATION_ENABLED) current.attenuationexplicit = true;
                 else if(p.index >= ATTENUATION_EXPONENT && p.index <= ATTENUATION_EDGE && !current.attenuationexplicit)
@@ -249,7 +239,7 @@ namespace lightfile
     inline void serialize(const vector<record> &records, vector<char> &text)
     {
         text.setsize(0);
-        append(text, "sauerlights 1\n# PCSS values of -1 inherit the renderer settings.\n");
+        append(text, "sauerlights 1\n");
         for(int i = 0; i < records.length(); ++i)
         {
             append(text, "\n[light]\n");

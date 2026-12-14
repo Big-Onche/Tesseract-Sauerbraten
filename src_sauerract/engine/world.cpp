@@ -1749,13 +1749,7 @@ static lightfile::record lightrecord(const extentity &e)
     r.values[WIDTH] = e.emitter.width; r.values[HEIGHT] = e.emitter.height;
     r.values[ORIENTATION] = e.emitter.yaw; r.values[ORIENTATION+1] = e.emitter.pitch; r.values[ORIENTATION+2] = e.emitter.roll;
     r.values[TWO_SIDED] = e.emitter.twosided;
-    r.values[PCSS_ENABLED] = e.shadow.enabled; r.values[PCSS_QUALITY] = e.shadow.quality;
-    r.values[PCSS_BLOCKERS] = e.shadow.blockers; r.values[PCSS_SAMPLES] = e.shadow.samples;
-    r.values[PCSS_PENUMBRA] = e.shadow.penumbra; r.values[PCSS_DISTANCE] = e.shadow.distance; r.values[PCSS_MINPIXELS] = e.shadow.minpixels;
     r.values[SHADOW_ENABLED] = !(e.attr5&L_NOSHADOW);
-    r.values[SHADOW_MODE] = e.shadow.mode; r.values[SOFT_SAMPLES] = e.shadow.softsamples;
-    r.values[SOFT_MULTIPLIER] = e.shadow.softness; r.values[SOFT_RADIUS] = e.shadow.softradius;
-    r.values[SOFT_DISTANCE] = e.shadow.softdistance; r.values[SOFT_MINPIXELS] = e.shadow.softminpixels;
     const lightanimation &a = e.animation;
     r.values[INTENSITY] = a.intensity;
     r.values[FLICKER_AMPLITUDE] = a.flickeramp; r.values[FLICKER_FREQUENCY] = a.flickerfrequency;
@@ -1781,14 +1775,6 @@ static void applylightrecord(extentity &e, const lightfile::record &r)
     e.emitter.width = r.values[WIDTH]; e.emitter.height = r.values[HEIGHT];
     e.emitter.yaw = r.values[ORIENTATION]; e.emitter.pitch = r.values[ORIENTATION+1]; e.emitter.roll = r.values[ORIENTATION+2];
     e.emitter.twosided = r.values[TWO_SIDED] != 0;
-    e.shadow.enabled = int(r.values[PCSS_ENABLED]); e.shadow.quality = int(r.values[PCSS_QUALITY]);
-    e.shadow.blockers = int(r.values[PCSS_BLOCKERS]); e.shadow.samples = int(r.values[PCSS_SAMPLES]);
-    e.shadow.penumbra = r.values[PCSS_PENUMBRA]; e.shadow.distance = r.values[PCSS_DISTANCE]; e.shadow.minpixels = r.values[PCSS_MINPIXELS];
-    // Resolve old sidecars once; the editor and renderer only see the three explicit modes.
-    e.shadow.mode = r.values[SHADOW_MODE] < 0 ? (e.shadow.enabled == 0 ? LIGHT_SHADOW_NORMAL : LIGHT_SHADOW_PCSS) : int(r.values[SHADOW_MODE]);
-    e.shadow.softsamples = int(r.values[SOFT_SAMPLES]);
-    e.shadow.softness = r.values[SOFT_MULTIPLIER]; e.shadow.softradius = r.values[SOFT_RADIUS];
-    e.shadow.softdistance = r.values[SOFT_DISTANCE]; e.shadow.softminpixels = r.values[SOFT_MINPIXELS];
     lightanimation &a = e.animation;
     a.intensity = r.values[INTENSITY];
     a.flickeramp = r.values[FLICKER_AMPLITUDE]; a.flickerfrequency = r.values[FLICKER_FREQUENCY];
@@ -1804,9 +1790,10 @@ static void applylightrecord(extentity &e, const lightfile::record &r)
     e.attenuation.enabled = r.values[ATTENUATION_ENABLED] != 0;
     e.attenuation.exponent = r.values[ATTENUATION_EXPONENT];
     e.attenuation.mindistance = r.values[ATTENUATION_MINDISTANCE]; e.attenuation.edge = r.values[ATTENUATION_EDGE];
-    if(r.values[SHADOW_ENABLED] >= 0)
+    const int shadowenabled = r.legacyshadowenabled >= 0 ? r.legacyshadowenabled : int(r.values[SHADOW_ENABLED]);
+    if(shadowenabled >= 0)
     {
-        if(r.values[SHADOW_ENABLED] == 0) e.attr5 |= L_NOSHADOW;
+        if(!shadowenabled) e.attr5 |= L_NOSHADOW;
         else e.attr5 &= ~L_NOSHADOW;
     }
 }
@@ -1875,7 +1862,6 @@ static bool collectLightRecords(vector<lightfile::record> &records)
     const vector<extentity *> &ents = entities::getents();
     bool extended = false;
     lightfile::record defaults;
-    defaults.values[lightfile::SHADOW_MODE] = LIGHT_SHADOW_NORMAL;
     loopv(ents) if(ents[i]->type == ET_LIGHT)
     {
         const lightfile::record &record = records.add(lightrecord(*ents[i]));

@@ -44,20 +44,6 @@ struct lightshape
     }
 };
 
-// Negative values inherit the global renderer setting; stored only in the .lit sidecar.
-enum { LIGHT_SHADOW_NORMAL = 0, LIGHT_SHADOW_SOFT, LIGHT_SHADOW_PCSS };
-struct lightshadow
-{
-    int enabled, quality, blockers, samples;
-    float penumbra, distance, minpixels;
-    int mode, softsamples;
-    float softness, softradius, softdistance, softminpixels;
-
-    // New lights use normal shadows. Older sidecar modes are resolved when loaded.
-    lightshadow() : enabled(-1), quality(-1), blockers(-1), samples(-1), penumbra(-1), distance(-1), minpixels(-1),
-                    mode(LIGHT_SHADOW_NORMAL), softsamples(-1), softness(-1), softradius(-1), softdistance(-1), softminpixels(-1) {}
-};
-
 struct lightanimation
 {
     float intensity, flickeramp, flickerfrequency, flickernoise;
@@ -95,7 +81,6 @@ struct extentity : entity                       // part of the entity that doesn
     int flags;  // the only dynamic state of a map entity
     extentity *attached;
     lightshape emitter;
-    lightshadow shadow;
     lightanimation animation;
     lightattenuation attenuation;
     lightsecondary secondary;
@@ -117,19 +102,17 @@ struct extentity : entity                       // part of the entity that doesn
 struct entitysnapshot : entity
 {
     lightshape emitter;
-    lightshadow shadow;
     lightanimation animation;
     lightattenuation attenuation;
     lightsecondary secondary;
 
     entitysnapshot() {}
     entitysnapshot(const extentity &e)
-        : entity(e), emitter(e.emitter), shadow(e.shadow), animation(e.animation), attenuation(e.attenuation), secondary(e.secondary) {}
+        : entity(e), emitter(e.emitter), animation(e.animation), attenuation(e.attenuation), secondary(e.secondary) {}
 
     void applylight(extentity &e) const
     {
         e.emitter = emitter;
-        e.shadow = shadow;
         e.animation = animation;
         e.attenuation = attenuation;
         e.secondary = secondary;

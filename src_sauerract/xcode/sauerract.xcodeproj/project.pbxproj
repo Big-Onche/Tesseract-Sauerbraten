@@ -339,7 +339,6 @@
 		4C5A02456D0041A1B5011702 /* shadowgeometry.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = shadows/shadowgeometry.cpp; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011704 /* shadows.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shadows/shadows.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B5011706 /* shadowresources.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shadows/shadowresources.h; sourceTree = "<group>"; };
-		4C5A02456D0041A1B5011708 /* sampling.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shadows/sampling.h; sourceTree = "<group>"; };
 		4C5A02456D0041A1B501170A /* modelbatches.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = modelbatches.h; sourceTree = "<group>"; };
 		B76DCE40AE9D4A91A12F0000 /* blas.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = blas.cpp; sourceTree = "<group>"; };
 		B76DCE40AE9D4A91A12F0002 /* profiling.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = profiling.cpp; sourceTree = "<group>"; };
@@ -475,7 +474,6 @@
 				4C5A02456D0041A1B5011702 /* shadowgeometry.cpp */,
 				4C5A02456D0041A1B5011704 /* shadows.h */,
 				4C5A02456D0041A1B5011706 /* shadowresources.h */,
-				4C5A02456D0041A1B5011708 /* sampling.h */,
 				4C5A02456D0041A1B501160E /* lightprofile.h */,
 				4C5A02456D0041A1B5011610 /* lights.h */,
 				4C5A02456D0041A1B5011612 /* lighttypes.h */,

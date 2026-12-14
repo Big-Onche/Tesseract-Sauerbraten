@@ -1,5 +1,5 @@
 #include "../../engine/engine.h"
-#include "sampling.h"
+#include "shadowresources.h"
 #include "../lighting/deferred.h"
 #include "../lighting/baking/lightmap.h"
 #include "../lighting/lightprofile.h"
@@ -359,10 +359,10 @@ struct shadowcachekey
     vec o;
     float radius;
     vec dir;
-    int spot;
+    int spot, ent;
 
     shadowcachekey() {}
-    shadowcachekey(const lightinfo &l) : o(l.o), radius(l.radius), dir(l.dir), spot(l.spot) {}
+    shadowcachekey(const lightinfo &l) : o(l.o), radius(l.radius), dir(l.dir), spot(l.spot), ent(l.ent) {}
 };
 
 static inline uint hthash(const shadowcachekey &k)
@@ -372,18 +372,19 @@ static inline uint hthash(const shadowcachekey &k)
 
 static inline bool htcmp(const shadowcachekey &x, const shadowcachekey &y)
 {
-    return x.o == y.o && x.radius == y.radius && x.dir == y.dir && x.spot == y.spot;
+    return x.o == y.o && x.radius == y.radius && x.dir == y.dir && x.spot == y.spot && x.ent == y.ent;
 }
 
 struct shadowcacheval
 {
     ushort x, y, size;
     uchar sidemask, transparent;
+    float vsmsigma;
     renderer::hmm::shadowstate hmmstate;
 
     shadowcacheval() {}
     shadowcacheval(const shadowmapinfo &sm)
-        : x(sm.x), y(sm.y), size(sm.size), sidemask(sm.sidemask), transparent(sm.transparent), hmmstate(sm.hmmstate)
+        : x(sm.x), y(sm.y), size(sm.size), sidemask(sm.sidemask), transparent(sm.transparent), vsmsigma(sm.vsmsigma), hmmstate(sm.hmmstate)
     {
     }
 };
@@ -405,6 +406,48 @@ extern int smcache, smalphaprec;
 static GLuint shadowatlastex = 0, shadowatlasfbo = 0;
 static GLuint shadowcolortex = 0, shadowblanktex = 0;
 static GLuint shadowfiltertex = 0, shadowfilterfbo = 0;
+
+static GLuint localvsmtex = 0, localvsmfbo = 0, localvsmscratch[2] = {}, localvsmscratchfbo[2] = {};
+static Shader *localvsmprepare = NULL, *localvsmblur = NULL;
+static int localvsmdivisor = 2, localvsmscratchsize = 0;
+static bool localvsmfailed = false;
+static constexpr int LOCAL_VSM_RADIUS = 6;
+
+struct localvsmupdate
+{
+    int map;
+    float sigma;
+};
+
+static vector<localvsmupdate> localvsmupdates;
+
+static int localvsmsize(const shadowmapinfo &sm, bool spot)
+{
+    // Round down within the depth allocation. Even unaligned neighboring depth tiles cannot overlap here.
+    return (spot ? sm.size : 2*sm.size) / localvsmdivisor;
+}
+
+vec4 localshadowmomentparams(const shadowmapinfo &sm, bool spot)
+{
+    const float inset = max(0.5f*sm.size - 1.0f, 0.0f);
+    if(sm.vsmsigma <= 0) return vec4(0, 0, 0, inset);
+    const float halfsize = 0.5f * localvsmsize(sm, spot);
+    return vec4(sm.x/localvsmdivisor + halfsize, sm.y/localvsmdivisor + halfsize, halfsize - 1.0f, inset);
+}
+
+
+static float localshadowextent(const lightinfo &l)
+{
+    if(l.ent < 0) return 0;
+    const extentity &e = *entities::getents()[l.ent];
+    const lightshape &shape = e.emitter;
+    using namespace renderer::lighting;
+    if(l.spot) return spotemissionradius(e);
+    if(mappoint(e)) return pointemissionradius(e);
+    if(shape.type == LIGHT_RECTANGLE) return 0.5f * vec2(shape.width, shape.height).magnitude();
+    if(shape.type == LIGHT_CAPSULE) return shape.radius + 0.5f * shape.width;
+    return shape.type == LIGHT_DISK ? shape.radius : 0.0f;
+}
 
 static inline void calclocalshadowprojection(const lightinfo &l, lightshaderparams &p)
 {
@@ -431,7 +474,8 @@ static inline void calclocalshadowprojection(const lightinfo &l, lightshaderpara
                 sm.size,
                 0.5f + 0.5f * (smfarclip + smnearclip) / (smfarclip - smnearclip));
         }
-        p.shadowoffset = vec2(sm.x + 0.5f*sm.size, sm.y + 0.5f*sm.size);
+        const float halfsize = 0.5f * sm.size;
+        p.shadowoffset = vec2(sm.x + halfsize, sm.y + halfsize);
     }
 }
 
@@ -451,15 +495,6 @@ void calclightparams(const lightinfo &l, lightshaderparams &p)
     p.emitter = vec4(shape.type, shape.radius/l.radius, shape.width*0.5f/l.radius, shape.height*0.5f/l.radius);
     p.emitterx = vec4(x, sidedness);
     p.emittery = vec4(y, 0);
-    p.shadowshape = p.emitter;
-    if(localshapes && l.ent >= 0)
-    {
-        const extentity &e = *entities::getents()[l.ent];
-        if(l.spot) p.shadowshape = vec4(LIGHT_DISK, renderer::lighting::spotemissionradius(e)/l.radius, 0, 0);
-        else if(renderer::lighting::mappoint(e))
-            p.shadowshape = vec4(LIGHT_SPHERE, renderer::lighting::pointemissionradius(e)/l.radius, 0, 0);
-    }
-    calclocalshadowfilter(l, p);
     p.attenuation = vec4(l.attenuation.exponent, l.attenuation.mindistance/l.radius, l.attenuation.edge, localattenuation && l.attenuation.enabled);
     p.position = vec4(l.o, 1).div(l.radius);
     if(glslversion >= 130)
@@ -508,7 +543,7 @@ void loadsmshaders()
 
 void clearsmshaders()
 {
-    smalphaworldshader = NULL;
+    smalphaworldshader = localvsmprepare = localvsmblur = NULL;
 }
 
 VAR(debugshadowatlas, 0, 0, 3);
@@ -546,6 +581,7 @@ void setupshadowatlas()
 {
     int size = min((1<<smsize), hwtexsize);
     shadowatlaspacker.resize(size, size);
+    localvsmdivisor = max(2, (size + 2047)/2048);
 
     if(!shadowatlastex) glGenTextures(1, &shadowatlastex);
 
@@ -611,6 +647,15 @@ void cleanupshadowatlas()
     if(shadowatlasfbo) { glDeleteFramebuffers_(1, &shadowatlasfbo); shadowatlasfbo = 0; }
     if(shadowfiltertex) { glDeleteTextures(1, &shadowfiltertex); shadowfiltertex = 0; }
     if(shadowfilterfbo) { glDeleteFramebuffers_(1, &shadowfilterfbo); shadowfilterfbo = 0; }
+    if(localvsmtex) { glDeleteTextures(1, &localvsmtex); localvsmtex = 0; }
+    if(localvsmfbo) { glDeleteFramebuffers_(1, &localvsmfbo); localvsmfbo = 0; }
+    loopi(2)
+    {
+        if(localvsmscratch[i]) { glDeleteTextures(1, &localvsmscratch[i]); localvsmscratch[i] = 0; }
+        if(localvsmscratchfbo[i]) { glDeleteFramebuffers_(1, &localvsmscratchfbo[i]); localvsmscratchfbo[i] = 0; }
+    }
+    localvsmscratchsize = 0;
+    localvsmfailed = false;
     clearshadowcache();
     clearsmshaders();
 }
@@ -631,7 +676,7 @@ FVAR(smpolyoffset, -1e3f, 0, 1e3f);
 FVAR(smbias, -1e6f, 0.01f, 1e6f);
 FVAR(smpolyfactor2, -1e3f, 1.5f, 1e3f);
 FVAR(smpolyoffset2, -1e3f, 0, 1e3f);
-FVAR(smbias2, -1e6f, 0.02f, 1e6f);
+FVAR(smbias2, -1e6f, 0.03f, 1e6f);
 FVAR(smprec, 1e-3f, 1, 1e3f);
 FVAR(smcubeprec, 1e-3f, 1, 1e3f);
 FVAR(smspotprec, 1e-3f, 1, 1e3f);
@@ -670,6 +715,7 @@ vector<shadowmapinfo> shadowmaps;
 void clearshadowcache()
 {
     shadowmaps.setsize(0);
+    localvsmupdates.setsize(0);
 
     clearradiancehintscache();
     clearshadowmeshes();
@@ -686,6 +732,7 @@ static shadowmapinfo *addshadowmap(ushort x, ushort y, int size, int &idx, int l
     sm->sidemask = 0;
     sm->transparent = 0;
     sm->cacheable = 1;
+    sm->vsmsigma = 0;
     sm->cached = cached;
     return sm;
 }
@@ -1283,6 +1330,7 @@ void rebuildshadowcache()
 void resetshadowatlas()
 {
     shadowmaps.setsize(0);
+    localvsmupdates.setsize(0);
     shadowatlaspacker.reset();
 }
 
@@ -2070,7 +2118,7 @@ static void rendercsmshadowmaps(SunShadowDemand demand, bool &atlasbound)
 
 int calcshadowinfo(const extentity &e, vec &origin, float &radius, vec &spotloc, int &spotangle, float &bias)
 {
-    if(authoredlightflags(e)&L_NOSHADOW || e.attr1 <= smminradius) return SM_NONE;
+    if(e.attr5&L_NOSHADOW || e.attr1 <= smminradius) return SM_NONE;
 
     origin = e.o;
     radius = e.attr1;
@@ -2105,6 +2153,18 @@ int calcshadowinfo(const extentity &e, vec &origin, float &radius, vec &spotloc,
 matrix4 shadowmatrix;
 
 VAR(smcubemodelbatch, 0, 1, 1);
+
+static float localvsmsigma(const lightinfo &l, const shadowmapinfo &sm)
+{
+    if(localvsmfailed || !hasTF || !hasTRG || glslversion < 130 || l.radius <= 1.0f) return 0;
+    const int size = localvsmsize(sm, l.spot != 0);
+    if(size < 10 || (!l.spot && sm.size <= (smfilter > 2 ? smborder2 : smborder))) return 0;
+    const float extent = localshadowextent(l);
+    if(extent <= 0) return 0;
+    const float footprint = 0.25f*(size - 2)*extent/l.radius;
+    // Approach the blur limit gradually as the emitter grows. The support stays fixed.
+    return 0.35f + 2.45f*footprint/(footprint + 2.0f);
+}
 
 static void rendershadowmaps(int offset, bool &atlasbound)
 {
@@ -2148,6 +2208,7 @@ static void rendershadowmaps(int offset, bool &atlasbound)
         lightinfo &l = lights[sm.light];
         extentity *e = l.ent >= 0 ? ents[l.ent] : NULL;
 
+        const float sigma = localvsmsigma(l, sm);
         int border, sidemask;
         if(l.spot)
         {
@@ -2159,18 +2220,10 @@ static void rendershadowmaps(int offset, bool &atlasbound)
         {
             shadowmapping = SM_CUBEMAP;
             border = smfilter > 2 ? smborder2 : smborder;
-            sidemask = drawtex == DRAWTEX_MINIMAP ? 0x2F : (smsidecull ? cullfrustumsides(l.o, l.radius, sm.size, border) : 0x3F);
+            sidemask = sigma > 0 ? 0x3F : (drawtex == DRAWTEX_MINIMAP ? 0x2F :
+                                          (smsidecull ? cullfrustumsides(l.o, l.radius, sm.size, border) : 0x3F));
         }
 
-        if(!l.spot && localshapes && l.ent >= 0)
-        {
-            const lightshaderparams &p = getlightparams(l);
-            const vec4 &shape = p.shadowshape;
-            bool shaped = shape.x == LIGHT_RECTANGLE ? shape.z > 0 && shape.w > 0 : shape.y > 0;
-            // Only active wide filters need off-frustum faces for seam-crossing taps.
-            // Normal, disabled and distant shaped lights retain ordinary face culling.
-            if(shaped && ((p.pcss.x > 0 && p.pcss.y >= 0.5f) || (p.soft.x > 0 && p.soft.y >= 0.5f))) sidemask = 0x3F;
-        }
         sm.sidemask = sidemask;
 
         shadoworigin = l.o;
@@ -2223,14 +2276,19 @@ static void rendershadowmaps(int offset, bool &atlasbound)
                 if(cachemask & (1<<side)) ++renderer::hmm::profile->cachehits;
                 else ++renderer::hmm::profile->cachemisses;
             }
-            if(!sidemask)
-            {
-                {
-                    lightdebug::scope cleartimer(lightdebug::SM_CLEARBATCH);
-                    clearbatchedmapmodels();
-                }
-                continue;
-            }
+        }
+
+        sm.vsmsigma = 0;
+        if(sigma > 0)
+        {
+            if(!sidemask && cached && cached->vsmsigma == sigma) sm.vsmsigma = sigma;
+            else localvsmupdates.add(localvsmupdate{ i, sigma });
+        }
+        if(!sidemask)
+        {
+            lightdebug::scope cleartimer(lightdebug::SM_CLEARBATCH);
+            clearbatchedmapmodels();
+            continue;
         }
 
         if(mesh) lightshadowmeshused++;
@@ -2475,6 +2533,139 @@ static void filtershadowcolors(bool atlasbound)
     glDepthMask(GL_TRUE);
 }
 
+static bool setuplocalvsmtarget(GLuint &tex, GLuint &fbo, int w, int h)
+{
+    if(!tex) glGenTextures(1, &tex);
+    createtexture(tex, w, h, NULL, 3, 1, GL_RG32F, GL_TEXTURE_RECTANGLE);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if(!fbo) glGenFramebuffers_(1, &fbo);
+    glBindFramebuffer_(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, tex, 0);
+    return glCheckFramebufferStatus_(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+static bool setuplocalvsm(int scratchsize)
+{
+    if(!localvsmprepare) localvsmprepare = useshaderbyname(usegatherforsm() ? "localvsmprepare2d" : "localvsmpreparerect");
+    if(!localvsmblur) localvsmblur = useshaderbyname("localvsmblur");
+    if(!localvsmprepare || !localvsmprepare->loaded() || !localvsmblur || !localvsmblur->loaded()) return false;
+    const int width = shadowatlaspacker.w/localvsmdivisor, height = shadowatlaspacker.h/localvsmdivisor;
+    if(!localvsmtex && !setuplocalvsmtarget(localvsmtex, localvsmfbo, width, height))
+    {
+        if(localvsmtex) { glDeleteTextures(1, &localvsmtex); localvsmtex = 0; }
+        return false;
+    }
+    if(scratchsize <= localvsmscratchsize) return true;
+    localvsmscratchsize = 0;
+    loopi(2) if(!setuplocalvsmtarget(localvsmscratch[i], localvsmscratchfbo[i], scratchsize, scratchsize)) return false;
+    localvsmscratchsize = scratchsize;
+    return true;
+}
+
+static void filterlocalshadowmoments()
+{
+    if(localvsmupdates.empty()) return;
+    lightdebug::scope lighttimer(lightdebug::SHADOWFILTER);
+
+    int maxsize = 0;
+    loopv(localvsmupdates)
+    {
+        const shadowmapinfo &sm = shadowmaps[localvsmupdates[i].map];
+        if(sm.light >= 0) maxsize = max(maxsize, localvsmsize(sm, lights[sm.light].spot != 0));
+    }
+    if(!maxsize)
+    {
+        localvsmupdates.setsize(0);
+        return;
+    }
+
+    GLint fbo, viewport[4];
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glActiveTexture_(GL_TEXTURE0);
+    if(setuplocalvsm(maxsize + 2*LOCAL_VSM_RADIUS))
+    {
+        const bool depthtest = glIsEnabled(GL_DEPTH_TEST) != 0, cullface = glIsEnabled(GL_CULL_FACE) != 0;
+        const bool blend = glIsEnabled(GL_BLEND) != 0;
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        glBindTexture(shadowatlastarget, shadowatlastex);
+        setsmnoncomparemode();
+
+        const int border = smfilter > 2 ? smborder2 : smborder;
+        static LocalShaderParam kernelparam("vsmkernel"), blurparam("vsmblur"), originparam("vsmblurorigin");
+        loopv(localvsmupdates)
+        {
+            const localvsmupdate &update = localvsmupdates[i];
+            shadowmapinfo &sm = shadowmaps[update.map];
+            if(sm.light < 0) continue;
+
+            const lightinfo &l = lights[sm.light];
+            const int size = localvsmsize(sm, l.spot != 0), scratchsize = size + 2*LOCAL_VSM_RADIUS;
+            const int x = sm.x/localvsmdivisor, y = sm.y/localvsmdivisor;
+            const float nearplane = SQRT3/l.radius, farplane = SQRT3, depthscale = farplane/(farplane - nearplane);
+
+            glBindFramebuffer_(GL_FRAMEBUFFER, localvsmscratchfbo[0]);
+            glViewport(0, 0, scratchsize, scratchsize);
+            glBindTexture(shadowatlastarget, shadowatlastex);
+            localvsmprepare->set();
+            LOCALPARAMF(vsmsource, sm.x + 0.5f*sm.size, sm.y + 0.5f*sm.size, sm.size, l.spot ? 0.0f : 0.5f*(sm.size - border));
+            LOCALPARAMF(vsmdecode, depthscale, nearplane*depthscale, 0.5f*scratchsize, 2.0f/(size - 2));
+            LOCALPARAMF(vsmatlasscale, 1.0f/shadowatlaspacker.w, 1.0f/shadowatlaspacker.h);
+            screenquad();
+
+            // Pair adjacent Gaussian coefficients so one bilinear fetch supplies both taps.
+            float weights[LOCAL_VSM_RADIUS + 1], sum = 1.0f;
+            weights[0] = 1.0f;
+            for(int j = 1; j <= LOCAL_VSM_RADIUS; ++j)
+            {
+                weights[j] = expf(-0.5f*j*j/(update.sigma*update.sigma));
+                sum += 2.0f*weights[j];
+            }
+            vec2 kernel[LOCAL_VSM_RADIUS/2];
+            loopj(LOCAL_VSM_RADIUS/2)
+            {
+                const int tap = 2*j + 1;
+                const float weight = weights[tap] + weights[tap+1];
+                kernel[j] = vec2(tap + weights[tap+1]/max(weight, 1e-20f), weight/sum);
+            }
+
+            localvsmblur->set();
+            kernelparam.setv(kernel, LOCAL_VSM_RADIUS/2);
+            blurparam.setf(1, 0, 1.0f/sum);
+            originparam.setf(0, 0);
+            glBindFramebuffer_(GL_FRAMEBUFFER, localvsmscratchfbo[1]);
+            glViewport(LOCAL_VSM_RADIUS, 0, size, scratchsize);
+            glBindTexture(GL_TEXTURE_RECTANGLE, localvsmscratch[0]);
+            screenquad();
+
+            blurparam.setf(0, 1, 1.0f/sum);
+            originparam.setf(LOCAL_VSM_RADIUS - x, LOCAL_VSM_RADIUS - y);
+            glBindFramebuffer_(GL_FRAMEBUFFER, localvsmfbo);
+            glViewport(x, y, size, size);
+            glBindTexture(GL_TEXTURE_RECTANGLE, localvsmscratch[1]);
+            screenquad();
+            sm.vsmsigma = update.sigma;
+        }
+
+        glBindTexture(shadowatlastarget, shadowatlastex);
+        if(usesmcomparemode()) setsmcomparemode();
+        if(depthtest) glEnable(GL_DEPTH_TEST);
+        if(cullface) glEnable(GL_CULL_FACE);
+        if(blend) glEnable(GL_BLEND);
+    }
+    else
+    {
+        localvsmfailed = true;
+        conoutf(CON_WARN, "Local variance shadow maps unavailable. Using hard local shadows.");
+    }
+    glBindFramebuffer_(GL_FRAMEBUFFER, fbo);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    localvsmupdates.setsize(0);
+}
+
 void rendershadowatlas(SunShadowDemand sunlight, bool deferlocals)
 {
     renderer::hmm::profiletimer profiletimer(renderer::hmm::PROFILE_SHADOW);
@@ -2521,6 +2712,7 @@ void rendershadowatlas(SunShadowDemand sunlight, bool deferlocals)
     }
 
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    filterlocalshadowmoments();
 
     if(shadowcolorclears.length() || shadowcolorblurs.length())
     {
@@ -2565,21 +2757,6 @@ void renderqueryshadows(SunShadowDemand sunlight)
     }
 }
 
-VARFP(localpcss, 0, 1, 1, cleardeferredlightshaders());
-VARP(localpcssadaptive, 0, 1, 1);
-VARP(localpcssquality, 0, 1, 2);
-VARP(localpcssblockers, 1, 6, 32);
-VARP(localpcsssamples, 1, 6, 64);
-FVARP(localpcssmaxpenumbra, 0, 16, 128);
-FVARP(localpcssdist, 0, 128, 16384);
-FVARP(localpcssminpixels, 0, 24, 1024);
-VARFP(localsoftshadow, 0, 1, 1, cleardeferredlightshaders());
-FVARP(localsoftshadowsoftness, 0, 1, 64);
-FVARP(localsoftshadowmaxradius, 0, 16, 256);
-VARP(localsoftshadowsamples, 1, 4, 8);
-FVARP(localsoftshadowdist, 0, 256, 16384);
-FVARP(localsoftshadowminpixels, 0, 12, 1024);
-
 void binddeferredshadowatlas()
 {
     glActiveTexture_(GL_TEXTURE4);
@@ -2603,13 +2780,18 @@ void binddeferredshadowauxtextures()
     }
 }
 
+void bindlocalshadowmoments()
+{
+    glActiveTexture_(GL_TEXTURE14);
+    glBindTexture(GL_TEXTURE_RECTANGLE, localvsmtex);
+}
+
 void setdeferredshadowglobals()
 {
-    GLOBALPARAMF(localpcssadaptive, localpcssadaptive);
     GLOBALPARAMF(shadowatlasscale, 1.0f/shadowatlaspacker.w, 1.0f/shadowatlaspacker.h);
 }
 
-void binddeferredpcsssampler()
+void bindcsmpcsssampler()
 {
     if(!csmpcsssampler)
     {
@@ -2623,9 +2805,6 @@ void binddeferredpcsssampler()
     glActiveTexture_(GL_TEXTURE13);
     glBindTexture(shadowatlastarget, shadowatlastex);
     glBindSampler_(13, csmpcsssampler);
-    glActiveTexture_(GL_TEXTURE14);
-    glBindTexture(shadowatlastarget, shadowatlastex);
-    glBindSampler_(14, csmpcsssampler);
 }
 
 void setupshadowresources()

@@ -625,7 +625,6 @@ renderer/particles.o renderer/particles/lighting.o renderer/shadows/shadows.o re
 renderer/lighting/deferred.o renderer/lighting/lightculling.o renderer/shadows/shadows.o renderer/shadows/shadowgeometry.o: \
     renderer/lighting/lighttypes.h renderer/shadows/shadowresources.h renderer/hmm.h
 renderer/lighting/deferred.o renderer/lighting/lightculling.o renderer/shadows/shadows.o: renderer/lighting/lightprofile.h
-renderer/lighting/deferred.o renderer/shadows/shadows.o: renderer/shadows/sampling.h
 renderer/shadows/shadows.o: renderer/lighting/probes/probes.h renderer/lighting/lighting.h renderer/particles/particles.h \
     renderer/profiler.h renderer/skylight.h
 renderer/renderva.o renderer/shadows/shadowgeometry.o: engine/varender.h renderer/hmm.h renderer/lighting/lights.h

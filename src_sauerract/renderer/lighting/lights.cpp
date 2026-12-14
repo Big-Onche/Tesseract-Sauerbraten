@@ -307,7 +307,7 @@ namespace renderer
                 case LIGHT_CAPSULE: type = CAPSULE; break;
             }
 
-            uint32_t properties = legacyflags(authoredlightflags(e));
+            uint32_t properties = legacyflags(e.attr5);
             if(moving) properties |= DYNAMIC;
             if(!(e.flags & EF_NOVIS)) properties |= VISIBLE;
             const float range = max(float(e.attr1), 0.0f);

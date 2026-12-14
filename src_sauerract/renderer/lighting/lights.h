@@ -39,13 +39,6 @@ inline float getdirectionallightpitch()
 
 extern float getdirectionallightvisibility(vec4 *disk = NULL);
 
-inline int authoredlightflags(const extentity &e)
-{
-    if(e.shadow.enabled == 0) return e.attr5 | L_NOSHADOW;
-    if(e.shadow.enabled > 0) return e.attr5 & ~L_NOSHADOW;
-    return e.attr5;
-}
-
 // A deterministic snapshot. Render passes consume the collected lightinfo made from this state.
 struct animatedlightstate
 {

@@ -513,9 +513,6 @@
     <ClInclude Include="..\renderer\shadows\shadowresources.h">
       <Filter>renderer</Filter>
     </ClInclude>
-    <ClInclude Include="..\renderer\shadows\sampling.h">
-      <Filter>renderer</Filter>
-    </ClInclude>
     <ClInclude Include="..\renderer\lighting\lightprofile.h">
       <Filter>renderer</Filter>
     </ClInclude>

@@ -43,7 +43,7 @@ namespace renderer
                     if(light.attr1 <= 0 || !(light.attr2 || light.attr3 || light.attr4 || light.secondary.radius > 0))
                         continue;
                     mappedlocals = true;
-                    if(light.shadow.enabled > 0 || (light.shadow.enabled < 0 && !(light.attr5 & L_NOSHADOW))) return true;
+                    if(!(light.attr5 & L_NOSHADOW)) return true;
                 }
                 return false;
             }

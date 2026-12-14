@@ -447,7 +447,6 @@
     <ClInclude Include="..\renderer\lighting\deferred.h" />
     <ClInclude Include="..\renderer\shadows\shadows.h" />
     <ClInclude Include="..\renderer\shadows\shadowresources.h" />
-    <ClInclude Include="..\renderer\shadows\sampling.h" />
     <ClInclude Include="..\renderer\lighting\lightprofile.h" />
     <ClInclude Include="..\renderer\lighting\lights.h" />
     <ClInclude Include="..\renderer\lighting\lighttypes.h" />
