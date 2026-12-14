@@ -154,7 +154,7 @@ VAR(smnodraw, 0, 0, 1);
 
 vec shadoworigin(0, 0, 0), shadowdir(0, 0, 0);
 float shadowradius = 0, shadowbias = 0;
-int shadowside = 0, shadowspot = 0, shadowtransparent = 0;
+int shadowside = 0, shadowspot = 0, shadowtransparent = 0, shadowmaterial = 0;
 
 vtxarray *shadowva = NULL;
 
@@ -189,17 +189,34 @@ void sortshadowvas()
     }
 }
 
-static inline void getshadowvabb(vtxarray &v, ivec &bbmin, ivec &bbmax, bool transparent = false)
+static inline void getshadowvabb(const vtxarray &v, ivec &bbmin, ivec &bbmax)
 {
     if(v.children.length() || v.mapmodels.length()) { bbmin = v.bbmin; bbmax = v.bbmax; }
     else { bbmin = v.geommin; bbmax = v.geommax; }
-    if(transparent && v.alphatris) { bbmin.min(v.alphamin); bbmax.max(v.alphamax); }
 }
 
-static inline void getshadowalphabb(vtxarray &v, ivec &bbmin, ivec &bbmax)
+static inline bool getshadowcasterbb(const vtxarray &v, ivec &bbmin, ivec &bbmax, ivec &matmin, ivec &matmax, bool transparent)
 {
-    bbmin = v.alphamin;
-    bbmax = v.alphamax;
+    getshadowvabb(v, bbmin, bbmax);
+    if(!transparent) return false;
+
+    if(v.alphatris)
+    {
+        bbmin.min(v.alphamin);
+        bbmax.max(v.alphamax);
+    }
+    if(!v.matsurfs) return false;
+
+    bool water = v.watermin.x <= v.watermax.x, glass = v.glassmin.x <= v.glassmax.x;
+    if(!water && !glass) return false;
+    matmin = water ? v.watermin : v.glassmin;
+    matmax = water ? v.watermax : v.glassmax;
+    if(water && glass)
+    {
+        matmin.min(v.glassmin);
+        matmax.max(v.glassmax);
+    }
+    return true;
 }
 
 void findshadowvas(vector<vtxarray *> &vas, bool transparent)
@@ -210,20 +227,13 @@ void findshadowvas(vector<vtxarray *> &vas, bool transparent)
         float dist = vadist(&v, shadoworigin);
         if(dist < shadowradius || !smdistcull)
         {
-            ivec bbmin, bbmax;
-            getshadowvabb(v, bbmin, bbmax, transparent);
+            ivec bbmin, bbmax, matmin, matmax;
+            const bool materials = getshadowcasterbb(v, bbmin, bbmax, matmin, matmax, transparent);
             v.shadowmask = smbbcull ? calcbbsidemask(bbmin, bbmax, shadoworigin, shadowbias) : 0x3F;
-            if(transparent)
-            {
-                if(v.alphatris)
-                {
-                    ivec alphamin, alphamax;
-                    getshadowalphabb(v, alphamin, alphamax);
-                    v.shadowtransparent = v.shadowmask & calcbbsidemask(alphamin, alphamax, shadoworigin, shadowbias);
-                    shadowtransparent |= v.shadowtransparent;
-                }
-                else v.shadowtransparent = 0;
-            }
+            v.shadowtransparent = transparent && v.alphatris ? (v.shadowmask & calcbbsidemask(v.alphamin, v.alphamax, shadoworigin, shadowbias)) : 0;
+            v.shadowmaterial = materials ? calcbbsidemask(matmin, matmax, shadoworigin, shadowbias) : 0;
+            shadowtransparent |= v.shadowtransparent | v.shadowmaterial;
+            shadowmaterial |= v.shadowmaterial;
             addshadowva(&v, dist);
             if(v.children.length()) findshadowvas(v.children, transparent);
         }
@@ -235,24 +245,17 @@ void findcsmshadowvas(vector<vtxarray *> &vas, bool transparent)
     loopv(vas)
     {
         vtxarray &v = *vas[i];
-        ivec bbmin, bbmax;
-        getshadowvabb(v, bbmin, bbmax, transparent);
+        ivec bbmin, bbmax, matmin, matmax;
+        const bool materials = getshadowcasterbb(v, bbmin, bbmax, matmin, matmax, transparent);
         v.shadowmask = calcbbcsmsplits(bbmin, bbmax);
-        if(v.shadowmask)
+        v.shadowmaterial = materials ? calcbbcsmsplits(matmin, matmax) : 0;
+        if(v.shadowmask || v.shadowmaterial)
         {
-            if(transparent)
-            {
-                if(v.alphatris)
-                {
-                    ivec alphamin, alphamax;
-                    getshadowalphabb(v, alphamin, alphamax);
-                    v.shadowtransparent = v.shadowmask & calcbbcsmsplits(alphamin, alphamax);
-                    shadowtransparent |= v.shadowtransparent;
-                }
-                else v.shadowtransparent = 0;
-            }
-            float dist = shadowdir.project_bb(bbmin, bbmax) - shadowbias;
-            addshadowva(&v, dist);
+            v.shadowtransparent = transparent && v.alphatris ? (v.shadowmask & calcbbcsmsplits(v.alphamin, v.alphamax)) : 0;
+            shadowtransparent |= v.shadowtransparent | v.shadowmaterial;
+            shadowmaterial |= v.shadowmaterial;
+            float dist = v.shadowmask ? shadowdir.project_bb(bbmin, bbmax) : shadowdir.project_bb(matmin, matmax);
+            addshadowva(&v, dist - shadowbias);
             if(v.children.length()) findcsmshadowvas(v.children, transparent);
         }
     }
@@ -283,21 +286,15 @@ void findspotshadowvas(vector<vtxarray *> &vas, bool transparent)
         float dist = vadist(&v, shadoworigin);
         if(dist < shadowradius || !smdistcull)
         {
-            ivec bbmin, bbmax;
-            getshadowvabb(v, bbmin, bbmax, transparent);
+            ivec bbmin, bbmax, matmin, matmax;
+            const bool materials = getshadowcasterbb(v, bbmin, bbmax, matmin, matmax, transparent);
             bool insidespot = bbinsidespot(shadoworigin, shadowdir, shadowspot, bbmin, bbmax);
             v.shadowmask = !smbbcull || insidespot ? 1 : 0;
-            if(transparent)
-            {
-                if(v.alphatris)
-                {
-                    ivec alphamin, alphamax;
-                    getshadowalphabb(v, alphamin, alphamax);
-                    v.shadowtransparent = v.shadowmask && bbinsidespot(shadoworigin, shadowdir, shadowspot, alphamin, alphamax) ? 1 : 0;
-                    shadowtransparent |= v.shadowtransparent;
-                }
-                else v.shadowtransparent = 0;
-            }
+            v.shadowtransparent = transparent && v.alphatris && v.shadowmask &&
+                                  bbinsidespot(shadoworigin, shadowdir, shadowspot, v.alphamin, v.alphamax) ? 1 : 0;
+            v.shadowmaterial = materials && bbinsidespot(shadoworigin, shadowdir, shadowspot, matmin, matmax) ? 1 : 0;
+            shadowtransparent |= v.shadowtransparent | v.shadowmaterial;
+            shadowmaterial |= v.shadowmaterial;
             addshadowva(&v, dist);
             if(v.children.length()) findspotshadowvas(v.children, transparent);
         }
@@ -306,7 +303,7 @@ void findspotshadowvas(vector<vtxarray *> &vas, bool transparent)
 
 void findshadowvas(bool transparent)
 {
-    shadowtransparent = 0;
+    shadowtransparent = shadowmaterial = 0;
     memclear(vasort);
     switch(shadowmapping)
     {

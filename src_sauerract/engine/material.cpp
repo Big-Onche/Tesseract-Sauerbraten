@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "../renderer/lighting/lights.h"
 #include "../renderer/raytracing/raytracing.h"
+#include "../renderer/shadows/shadows.h"
 
 struct QuadNode
 {
@@ -650,8 +651,9 @@ void rendermaterialmask()
 }
 
 #define GLASSVARS(name) \
-    CVAR0R(name##colour, 0xB0D8FF); \
+    CVAR0FR(name##colour, 0xB0D8FF, clearshadowcache()); \
     FVARR(name##refract, 0, 0.1f, 1e3f); \
+    FVARFR(name##shadowopacity, 0, 2, 2, clearshadowcache()); \
     VARR(name##spec, 0, 150, 200);
 
 GLASSVARS(glass)
@@ -660,8 +662,72 @@ GLASSVARS(glass3)
 GLASSVARS(glass4)
 
 GETMATIDXVAR(glass, colour, const bvec &)
+GETMATIDXVAR(glass, shadowopacity, float)
 GETMATIDXVAR(glass, refract, float)
 GETMATIDXVAR(glass, spec, int)
+
+void rendermaterialshadows()
+{
+    bool drawing = false, cull = false;
+    for(const vtxarray *va = shadowva; va; va = va->rnext)
+    {
+        if(!(va->shadowmaterial & (1 << shadowside))) continue;
+
+        for(int i = 0; i < va->matsurfs; )
+        {
+            const materialsurface &first = va->matbuf[i];
+            const int end = i + first.skip + 1;
+            const int mat = first.material, volume = mat & MATF_VOLUME;
+            if((volume != MAT_GLASS && volume != MAT_WATER) || first.visible == MATSURF_EDIT_ONLY)
+            {
+                i = end;
+                continue;
+            }
+
+            const bool glass = volume == MAT_GLASS, top = first.orient == O_TOP;
+            const float opacity = glass ? getglassshadowopacity(mat) : getwatershadowopacity(mat);
+            if(opacity <= 0.0f)
+            {
+                i = end;
+                continue;
+            }
+
+            bvec tint = glass ? getglasscolour(mat) : (top ? getwatercolour(mat) : getwaterfallcolour(mat));
+            if(!glass && !top && tint.iszero()) tint = getwatercolour(mat);
+            if(opacity > 1.0f)
+            {
+                // Above full tint, apply a second tint in proportion to the excess opacity.
+                loopk(3) tint.v[k] = uchar(tint.v[k]*(1.0f - (opacity - 1.0f)*(1.0f - tint.v[k]/255.0f)) + 0.5f);
+            }
+            const bvec4 color(tint, uchar(min(opacity, 1.0f)*255.0f + 0.5f));
+            const int dim = dimension(first.orient);
+            const bool positive = dimcoord(first.orient) != 0;
+            const float offset = !glass && top ? WATER_OFFSET : 0.1f;
+            for(; i < end; ++i)
+            {
+                const materialsurface &m = va->matbuf[i];
+                // Count light entering the volume once and use a flat surface so water shadows stay cacheable.
+                const float position = m.o[dim] + (positive ? -offset : offset);
+                const float facing = shadowmapping == SM_CASCADE ? -shadowdir[dim] : shadoworigin[dim] - position;
+                if((positive ? facing : -facing) <= 0) continue;
+
+                if(!drawing)
+                {
+                    SETSHADER(smmaterial);
+                    cull = glIsEnabled(GL_CULL_FACE);
+                    if(cull) glDisable(GL_CULL_FACE);
+                    drawing = true;
+                }
+                drawmaterial(m, offset, color);
+            }
+        }
+    }
+    if(drawing)
+    {
+        xtraverts += gle::end();
+        if(cull) glEnable(GL_CULL_FACE);
+    }
+}
 
 VARFP(glassenv, 0, 1, 1, preloadglassshaders());
 

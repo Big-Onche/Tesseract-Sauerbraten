@@ -11,7 +11,7 @@ extern int shadowmapping;
 
 extern vec shadoworigin, shadowdir;
 extern float shadowradius, shadowbias;
-extern int shadowside, shadowspot, shadowtransparent;
+extern int shadowside, shadowspot, shadowtransparent, shadowmaterial;
 extern matrix4 shadowmatrix;
 
 extern void clearshadowcache();
@@ -88,6 +88,7 @@ extern vtxarray *shadowva;
 extern Shader *smalphaworldshader, *rsmworldshader;
 
 extern void renderalphashadow(bool cullside = false);
+extern void rendermaterialshadows();
 extern void rendershadowmodelbatches(bool dynmodel = true);
 extern void rendercubeshadowmodelbatches(int sidemask, const matrix4 *sidematrices, int x, int y, int size, int cullside);
 extern void shadowmaskbatchedmodels(bool dynshadow = true);

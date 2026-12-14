@@ -457,6 +457,7 @@ extern float watersx1, watersy1, watersx2, watersy2;
     }
 
 extern const bvec &getwatercolour(int mat);
+extern float getwatershadowopacity(int mat);
 extern const bvec &getwaterdeepcolour(int mat);
 extern const bvec &getwaterdeepfade(int mat);
 extern const bvec &getwaterrefractcolour(int mat);

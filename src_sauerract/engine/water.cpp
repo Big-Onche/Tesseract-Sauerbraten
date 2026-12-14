@@ -1,6 +1,7 @@
 #include "engine.h"
 #include "../renderer/profiler.h"
 #include "../renderer/raytracing/raytracing.h"
+#include "../renderer/shadows/shadows.h"
 
 #define NUMCAUSTICS 32
 
@@ -366,7 +367,7 @@ static inline void renderwater(const materialsurface &m, int mat = MAT_WATER)
 }
 
 #define WATERVARS(name) \
-    CVAR0R(name##colour, 0x01212C); \
+    CVAR0FR(name##colour, 0x01212C, clearshadowcache()); \
     CVAR0R(name##deepcolour, 0x010A10); \
     CVAR0R(name##deepfade, 0x60BFFF); \
     CVAR0R(name##refractcolour, 0xFFFFFF); \
@@ -374,7 +375,8 @@ static inline void renderwater(const materialsurface &m, int mat = MAT_WATER)
     VARR(name##deep, 0, 50, 10000); \
     VARR(name##spec, 0, 150, 200); \
     FVARR(name##refract, 0, 0.1f, 1e3f); \
-    CVARR(name##fallcolour, 0); \
+    FVARFR(name##shadowopacity, 0, 1, 1, clearshadowcache()); \
+    CVARFR(name##fallcolour, 0, clearshadowcache()); \
     CVARR(name##fallrefractcolour, 0); \
     VARR(name##fallspec, 0, 150, 200); \
     FVARR(name##fallrefract, 0, 0.1f, 1e3f);
@@ -385,6 +387,7 @@ WATERVARS(water3)
 WATERVARS(water4)
 
 GETMATIDXVAR(water, colour, const bvec &)
+GETMATIDXVAR(water, shadowopacity, float)
 GETMATIDXVAR(water, deepcolour, const bvec &)
 GETMATIDXVAR(water, deepfade, const bvec &)
 GETMATIDXVAR(water, refractcolour, const bvec &)

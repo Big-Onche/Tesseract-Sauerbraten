@@ -497,6 +497,7 @@ void loadsmshaders()
     if(smalpha && alphashadow)
     {
         smalphaworldshader = useshaderbyname("smalphaworld");
+        useshaderbyname("smmaterial");
         if(smfilter)
         {
             useshaderbyname("smalphaclear");
@@ -657,7 +658,7 @@ VARF(smalpha, 0, 2, 2, { cleardeferredlightshaders(); cleanupshadowatlas(); });
 VARFP(smalphaprec, 0, 0, 2, cleanupshadowatlas());
 VAR(lightshadowmeshused, 1, 0, 0);
 VAR(lightshadowfaces, 1, 0, 0);
-VARFR(alphashadow, 0, 0, 2, { cleardeferredlightshaders(); cleanupshadowatlas(); });
+VARFP(alphashadow, 0, 1, 2, { cleardeferredlightshaders(); cleanupshadowatlas(); });
 FVARFR(alphashadowscale, 0, 1, 2, clearshadowcache());
 FVAR(avatarshadowdist, 0, 12, 100);
 FVAR(avatarshadowbias, 0, 8, 100);
@@ -1950,6 +1951,7 @@ void rendershadowtransparent(int idx, int side, bool cullside = false)
     shadowside = side;
 
     renderalphashadow(cullside);
+    if(shadowmaterial & (1 << side)) rendermaterialshadows();
 
     if(smfilter) shadowcolorblurs.add(idx * 6 + side);
 }

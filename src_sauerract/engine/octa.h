@@ -200,7 +200,7 @@ struct vtxarray
     vector<grass::Patch> grassPatches;
     vector<uint> hmmtjoints;
     int hasmerges, mergelevel;
-    int shadowmask, shadowtransparent;
+    int shadowmask, shadowtransparent, shadowmaterial;
 };
 
 struct cube;
