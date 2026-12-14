@@ -497,20 +497,7 @@ void calclightparams(const lightinfo &l, lightshaderparams &p)
     p.emittery = vec4(y, 0);
     p.attenuation = vec4(l.attenuation.exponent, l.attenuation.mindistance/l.radius, l.attenuation.edge, localattenuation && l.attenuation.enabled);
     p.position = vec4(l.o, 1).div(l.radius);
-    if(glslversion >= 130)
-    {
-        using namespace renderer::lighting;
-        // The raster color uniforms already include animated intensity and HDR scaling.
-        if(l.ent >= 0) p.physical = makemaplight(*entities::getents()[l.ent], 0, l.o, 1, false);
-        else
-        {
-            p.physical = makelight(0, l.spot ? SPOT : renderer::lighting::POINT, ENABLED | DELTA, vec(1, 1, 1), 1);
-            const float range2 = l.radius*l.radius;
-            p.physical.shapeInner[2] = 1.0f/max(range2, 1e-8f);
-            if(l.spot) setspotcone(p.physical, l.dir, l.spot);
-        }
-    }
-    const float colorscale = 2*ldrscaleb*locallightscale;
+    const float colorscale = 2*ldrscaleb*(locallightscale >= 0 ? locallightscale : 0.25f);
     p.color = vec4(vec(l.color).mul(colorscale), l.nospec() ? 0 : 1);
     p.secondary = vec4(vec(l.secondarycolor).mul(colorscale), l.secondaryradius/l.radius);
     if(l.spot > 0) p.spot = vec4(vec(l.dir).neg(), 1/(1 - cos360(l.spot)));

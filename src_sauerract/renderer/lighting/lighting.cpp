@@ -40,7 +40,7 @@ namespace renderer
                 {
                     const extentity &light = *lights[i];
                     if(!(lightingpoint && mappoint(light)) && !(lightingspot && mapspot(light)) && !(lightingarea && maparea(light))) continue;
-                    if(light.attr1 <= 0 || !(light.attr2 || light.attr3 || light.attr4 || light.secondary.radius > 0))
+                    if(light.attr1 < 0 || !(light.attr2 || light.attr3 || light.attr4 || light.secondary.radius > 0))
                         continue;
                     mappedlocals = true;
                     if(!(light.attr5 & L_NOSHADOW)) return true;

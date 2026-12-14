@@ -67,7 +67,7 @@ namespace renderer
                     const GPULight &light = lights[i];
                     const uint32_t flags = light.metadata[2];
                     const uint32_t type = light.metadata[1];
-                    if(!(flags & ENABLED) || (flags & SECONDARY) || type == SUN || type == SKY) continue;
+                    if(!(flags & (ENABLED | UNBOUNDED)) || (flags & SECONDARY) || type == SUN || type == SKY) continue;
                     const bool point = (flags & POINT_RT) != 0;
                     const bool spot = (flags & SPOT_RT) != 0;
                     const bool area = (flags & AREA_RT) != 0;
@@ -76,11 +76,14 @@ namespace renderer
                     float radius = emitterbounds ? max(light.shapeInner[0], light.positionRange[3]) : light.positionRange[3];
                     if(area && lightingareadebug == 2)
                         radius = max(radius, point ? light.shapeInner[0] : light.directionOuter[3]);
-                    if(radius <= 0) continue;
-                    vec center(light.positionRange[0], light.positionRange[1], light.positionRange[2]);
-                    if(spot && lightingspotdebug != 1 && lightingspotdebug != 2) tightenspotbounds(light, center, radius);
-                    float sx1, sy1, sx2, sy2, sz1, sz2;
-                    if(!calcspherescissor(center, radius, sx1, sy1, sx2, sy2, sz1, sz2)) continue;
+                    float sx1 = -1, sy1 = -1, sx2 = 1, sy2 = 1, sz1, sz2;
+                    if(!(flags & UNBOUNDED))
+                    {
+                        if(radius <= 0) continue;
+                        vec center(light.positionRange);
+                        if(spot && lightingspotdebug != 1 && lightingspotdebug != 2) tightenspotbounds(light, center, radius);
+                        if(!calcspherescissor(center, radius, sx1, sy1, sx2, sy2, sz1, sz2)) continue;
+                    }
 
                     // Allow for projection rounding at the bounds and for samples near a pixel edge.
                     const int x1 = max(0, int(floorf((sx1*0.5f + 0.5f)*vieww)) - 1);

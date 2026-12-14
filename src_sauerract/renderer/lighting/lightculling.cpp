@@ -200,7 +200,7 @@ void viewlightscissor()
     }
 }
 
-VARR(keeplargelights, 0 , 0, 1);
+VARR(keeplargelights, 0, 1, 1);
 
 void resetlights()
 {
@@ -227,7 +227,7 @@ void collectlights(bool deferlocals)
     if(!editmode || !fullbright) loopv(ents)
     {
         const extentity *e = ents[i];
-        if(e->type != ET_LIGHT || e->attr1 <= 0) continue;
+        if(e->type != ET_LIGHT || e->attr1 < 0) continue;
         if(e->attr1 > 1250 && !keeplargelights)
         {
             // Skip oversized local lights. Maps can configure sunlight directly.
@@ -240,7 +240,7 @@ void collectlights(bool deferlocals)
             continue;
         }
 
-        if(smviscull)
+        if(smviscull && e->attr1 > 0)
         {
             float bounds = e->attr1 + lightmovementbounds(*e).magnitude();
             if(isfoggedsphere(bounds, e->o) || pvsoccludedsphere(e->o, bounds))
@@ -252,7 +252,7 @@ void collectlights(bool deferlocals)
 
         lightinfo candidate(i, *e);
         if(candidate.color.iszero() && (candidate.secondaryradius <= 0 || candidate.secondarycolor.iszero())) continue;
-        if(smviscull && candidate.o != e->o)
+        if(smviscull && !candidate.unbounded && candidate.o != e->o)
         {
             if(isfoggedsphere(candidate.radius, candidate.o)) continue;
             if(pvsoccludedsphere(candidate.o, candidate.radius)) continue;

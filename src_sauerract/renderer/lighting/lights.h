@@ -6,6 +6,11 @@
 extern bvec ambient, sunlight, moonlight;
 extern float ambientscale, sunlightscale, moonlightscale;
 extern float locallightscale;
+
+inline float cameralocallightscale()
+{
+    return locallightscale >= 0 ? locallightscale : 1.0f;
+}
 extern float sunlightyaw, sunlightpitch, moonlightyaw, moonlightpitch;
 extern vec sunlightdir, moonlightdir;
 extern bool getatmospheremoon(vec &direction, float &halfangle);

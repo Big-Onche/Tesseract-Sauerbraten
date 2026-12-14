@@ -184,7 +184,7 @@ namespace renderer
 
             void addlightregion(const GPULight *light)
             {
-                if(!light || (light->metadata[2] & (ENABLED | SECONDARY)) == 0) return;
+                if(!light || (light->metadata[2] & (ENABLED | SECONDARY | UNBOUNDED)) == 0) return;
                 if(light->metadata[1] == SUN)
                 {
                     sunchanges.emplace_back(vec(light->directionOuter), sinf(light->shapeInner[2]));
@@ -192,8 +192,9 @@ namespace renderer
                 }
                 const bool spot = (light->metadata[2] & SPOT_RT) != 0;
                 vec center(light->positionRange);
-                float radius = light->positionRange[3];
-                if(spot && radius > 0) tightenspotbounds(*light, center, radius);
+                bool unbounded = (light->metadata[2] & UNBOUNDED) != 0;
+                float radius = unbounded ? 2.0f*worldsize : light->positionRange[3];
+                if(spot && !unbounded && radius > 0) tightenspotbounds(*light, center, radius);
                 if(radius > 0) localchanges.emplace_back(center, radius);
             }
 

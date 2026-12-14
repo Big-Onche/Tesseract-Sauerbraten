@@ -160,10 +160,10 @@ namespace renderer
                     GPULight secondary = primary;
                     const vec tint = bvec::hexcolor(e.secondary.color).tocolor();
                     secondary.metadata[0] |= SECONDARY_ID;
-                    secondary.metadata[2] = (secondary.metadata[2] & ~(ENABLED | HAS_SECONDARY)) | SECONDARY;
-                    setlocalrange(secondary, state.o, min(e.secondary.radius, range));
+                    secondary.metadata[2] = (secondary.metadata[2] & ~(ENABLED | HAS_SECONDARY | UNBOUNDED)) | SECONDARY;
+                    setlocalrange(secondary, state.o, (primary.metadata[2] & UNBOUNDED) ? e.secondary.radius : min(e.secondary.radius, range));
                     setvalues(secondary.colorIntensity, tint, primary.colorIntensity[3]);
-                    if(secondary.positionRange[3] > 0 && state.intensity > 0 && !tint.iszero()) secondary.metadata[2] |= ENABLED;
+                    if(range > 0 && secondary.positionRange[3] > 0 && state.intensity > 0 && !tint.iszero()) secondary.metadata[2] |= ENABLED;
                     buffer.write(slot + 1, secondary);
                 }
             }
@@ -320,13 +320,16 @@ namespace renderer
             const bool sized = point || spotlight ? emissionradius > 0 : area || (type == CAPSULE && e.emitter.radius > 0);
             GPULight primary = makelight(id, type, properties | (sized ? 0u : uint32_t(DELTA)), color, intensity);
             setlocalrange(primary, position, range);
-            if(range > 0)
-                setvalues(primary.localAttenuation, vec(e.attenuation.exponent, e.attenuation.mindistance/range, e.attenuation.edge),
-                          e.attenuation.enabled);
+            const float core = e.attenuation.mindistance/(range > 0 ? range : 1.0f);
+            setvalues(primary.localAttenuation, vec(e.attenuation.exponent, core, e.attenuation.edge), e.attenuation.enabled);
             const bool hassecondary = e.secondary.radius > 0;
             if(hassecondary) primary.metadata[2] |= HAS_SECONDARY;
-            if(range > 0 && intensity > 0 && (!color.iszero() || hassecondary) &&
-               (area || (type != DISK && type != RECTANGLE))) primary.metadata[2] |= ENABLED;
+            if(intensity > 0 && (!color.iszero() || hassecondary) && (area || (type != DISK && type != RECTANGLE)))
+            {
+                if(range > 0) primary.metadata[2] |= ENABLED;
+                // Zero in Sauerbraten means unlimited reach. Keep the existing bake eligibility.
+                else if(e.attr1 == 0) primary.metadata[2] |= UNBOUNDED;
+            }
             if(spotlight) setspotcone(primary, vec(e.attached->o).sub(position), e.attached->attr1);
             if(point || spotlight) primary.shapeInner[0] = emissionradius;
             else if(area) setareashape(primary, e.emitter);

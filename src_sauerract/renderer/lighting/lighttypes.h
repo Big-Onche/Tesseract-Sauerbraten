@@ -13,7 +13,6 @@ struct lightshaderparams
     // emitterx.w stores planar sidedness: 1 for front only, -1 for both, 0 for no plane.
     vec4 emitter, emitterx, emittery, attenuation, position, color, secondary, spot, shadow;
     vec2 shadowoffset;
-    renderer::lighting::GPULight physical;
     int shadowmap;
     bool ready;
 
@@ -28,6 +27,7 @@ struct lightinfo
     float secondaryradius;
     lightattenuation attenuation;
     float radius, dist;
+    bool unbounded;
     vec dir, spotx, spoty;
     int spot;
     float sx1, sy1, sx2, sy2, sz1, sz2;
@@ -37,7 +37,7 @@ struct lightinfo
     lightinfo() {}
     lightinfo(const vec &o, const vec &color, float radius, ushort flags = 0, const vec &dir = vec(0, 0, 0), int spot = 0)
       : ent(-1), shadowmap(-1), flags(flags), batched(~0),
-        o(o), color(color), secondarycolor(0, 0, 0), secondaryradius(0), radius(radius), dist(camera1->o.dist(o)),
+        o(o), color(color), secondarycolor(0, 0, 0), secondaryradius(0), radius(radius), dist(camera1->o.dist(o)), unbounded(false),
         dir(dir), spot(spot), query(NULL)
     {
         if(spot > 0) calcspot();
@@ -45,8 +45,9 @@ struct lightinfo
     }
     lightinfo(int i, const extentity &e)
       : ent(i), shadowmap(-1), flags(e.attr5), batched(~0),
-        o(e.o), color(0, 0, 0), secondarycolor(0, 0, 0), secondaryradius(clamp(e.secondary.radius, 0.0f, float(max(int(e.attr1), 0)))),
-        attenuation(e.attenuation), radius(e.attr1), dist(0),
+        o(e.o), color(0, 0, 0), secondarycolor(0, 0, 0),
+        secondaryradius(e.attr1 == 0 ? max(e.secondary.radius, 0.0f) : clamp(e.secondary.radius, 0.0f, float(e.attr1))),
+        attenuation(e.attenuation), radius(e.attr1 == 0 ? 2.0f*worldsize : float(e.attr1)), dist(0), unbounded(e.attr1 == 0),
         dir(0, 0, 0), spot(0), query(NULL)
     {
         const animatedlightstate state = evaluatelight(e, lastmillis);
